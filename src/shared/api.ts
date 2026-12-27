@@ -28,3 +28,29 @@ export const sessionSchema = z.strictObject({
   csrfToken: z.string(),
 })
 export type Session = z.infer<typeof sessionSchema>
+
+export const projectSchema = z.strictObject({
+  id: z.string(),
+  name: z.string(),
+  path: z.string(),
+  available: z.boolean(),
+})
+export type Project = z.infer<typeof projectSchema>
+
+export const previewInputSchema = z.strictObject({
+  path: z.string().min(1).refine(path => !path.includes("\0")),
+  create: z.boolean(),
+})
+export type PreviewInput = z.infer<typeof previewInputSchema>
+
+export const previewSchema = previewInputSchema.extend({ handle: z.string().min(1) })
+export type Preview = z.infer<typeof previewSchema>
+
+export const renameProjectSchema = z.strictObject({ name: z.string().trim().min(1) })
+export type RenameProject = z.infer<typeof renameProjectSchema>
+
+export const registerProjectSchema = renameProjectSchema.extend({ preview: previewSchema })
+export type RegisterProject = z.infer<typeof registerProjectSchema>
+
+export const reconnectProjectSchema = z.strictObject({ preview: previewSchema })
+export type ReconnectProject = z.infer<typeof reconnectProjectSchema>

@@ -16,6 +16,17 @@ const migrations = [
       expires_at INTEGER NOT NULL
     );
   `,
+  `
+    CREATE TABLE projects (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      source TEXT NOT NULL,
+      path TEXT NOT NULL UNIQUE,
+      device TEXT NOT NULL,
+      inode TEXT NOT NULL,
+      UNIQUE (device, inode)
+    );
+  `,
 ]
 
 function migrate(db: DatabaseSync) {

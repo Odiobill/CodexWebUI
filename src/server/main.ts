@@ -4,7 +4,7 @@ import { openStore } from "./store.js"
 
 const config = readConfig(process.env)
 const db = openStore(config.stateDir)
-const app = buildApp(config, db)
+const app = buildApp(config, db, { runtime: true })
 
 async function shutdown() {
   try {

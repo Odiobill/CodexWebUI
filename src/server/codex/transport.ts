@@ -1,0 +1,292 @@
+import { spawn } from "node:child_process"
+import { randomUUID } from "node:crypto"
+import type { Config } from "../config.js"
+import { account, clientInfo, decode, initialized } from "./protocol.js"
+
+type Id = string | number
+export type Frame =
+  | { kind: "notification"; method: string; params: unknown }
+  | { kind: "request"; id: Id; method: string; params: unknown }
+  | { kind: "exit" }
+
+export interface Rpc {
+  readonly generation: string
+  call(method: string, params: unknown): Promise<unknown>
+  reply(id: Id, value: unknown): void
+  replyError(id: Id, code: number, message: string): void
+  onFrame(fn: (frame: Frame) => void): () => void
+  close(): Promise<void>
+}
+
+const maxBytes = 64 * 1024 * 1024
+const maxPending = 256
+const setup = "Check the Codex installation and configuration over SSH."
+const login = "Sign in over SSH as the service user with codex login, then retry."
+
+function lost(uncertain: boolean) {
+  return Object.assign(new Error("Codex connection lost"), { code: "runtime_lost", uncertain })
+}
+
+class Connection implements Rpc {
+  readonly generation = randomUUID()
+  private readonly child
+  private readonly closed: Promise<void>
+  private readonly listeners = new Set<(frame: Frame) => void>()
+  private readonly pending = new Map<number, PromiseWithResolvers<unknown>>()
+  private readonly requests = new Set<Id>()
+  private nextId = 0
+  private ended = false
+  private chunks: Buffer[] = []
+  private bytes = 0
+  private queue: string[] = []
+  private queuedBytes = 0
+  private blocked = false
+
+  constructor(config: Config) {
+    const child = this.child = spawn(config.codexPath, ["app-server"], { shell: false, stdio: "pipe" })
+    this.closed = new Promise(resolve => child.once("close", resolve))
+    child.stderr.resume()
+    child.on("error", () => this.stop())
+    child.on("exit", () => this.stop())
+    child.stdin.on("error", () => this.stop())
+    child.stdin.on("close", () => this.stop())
+    child.stdout.on("error", () => this.stop())
+    child.stdout.on("end", () => this.stop())
+    child.stdout.on("data", (chunk: Buffer) => {
+      try {
+        this.receive(chunk)
+      } catch {
+        this.stop()
+      }
+    })
+    child.stdin.on("drain", () => {
+      this.blocked = false
+      this.flush()
+    })
+  }
+
+  async initialize() {
+    const timeout = setTimeout(() => this.stop(), 15000)
+    try {
+      initialized.parse(await this.call("initialize", { clientInfo }))
+      this.send({ method: "initialized" })
+      const state = account.parse(await this.call("account/read", { refreshToken: false }))
+      if (state.requiresOpenaiAuth && !state.account) throw new Error(login)
+      if (this.ended) throw lost(false)
+      return this
+    } catch (error) {
+      await this.close()
+      if (error instanceof Error && error.message === login) throw error
+      throw new Error(setup)
+    } finally {
+      clearTimeout(timeout)
+    }
+  }
+
+  private receive(chunk: Buffer) {
+    let start = 0
+    while (!this.ended && start < chunk.length) {
+      const end = chunk.indexOf(10, start)
+      const part = chunk.subarray(start, end === -1 ? undefined : end)
+      this.bytes += part.length
+      if (this.bytes > maxBytes) throw new Error("Oversized Codex frame")
+      this.chunks.push(part)
+      if (end === -1) return
+      const frame = decode(Buffer.concat(this.chunks, this.bytes))
+      this.chunks = []
+      this.bytes = 0
+      this.dispatch(frame)
+      start = end + 1
+    }
+  }
+
+  private dispatch(frame: ReturnType<typeof decode>) {
+    if ("method" in frame) {
+      const { method, params } = frame
+      if ("id" in frame) {
+        if (this.requests.has(frame.id) || this.requests.size >= maxPending) throw new Error("Invalid request")
+        this.requests.add(frame.id)
+        this.emit({ kind: "request", id: frame.id, method, params })
+      } else {
+        this.emit({ kind: "notification", method, params })
+      }
+      return
+    }
+    if (typeof frame.id !== "number") throw new Error("Unexpected Codex response ID")
+    const pending = this.pending.get(frame.id)
+    if (!pending) throw new Error("Unexpected Codex response")
+    this.pending.delete(frame.id)
+    if ("error" in frame) {
+      pending.reject(Object.assign(new Error("Codex rejected the request"), { code: frame.error.code }))
+    } else {
+      pending.resolve(frame.result)
+    }
+  }
+
+  private send(frame: object) {
+    if (this.ended) throw lost(false)
+    const line = JSON.stringify(frame) + "\n"
+    const size = Buffer.byteLength(line)
+    if (this.queue.length >= maxPending || this.queuedBytes + this.child.stdin.writableLength + size > maxBytes) {
+      throw new Error("Codex write limit exceeded")
+    }
+    this.queue.push(line)
+    this.queuedBytes += size
+    this.flush()
+  }
+
+  private flush() {
+    while (!this.ended && !this.blocked && this.queue.length) {
+      const line = this.queue.shift()!
+      this.queuedBytes -= Buffer.byteLength(line)
+      this.blocked = !this.child.stdin.write(line)
+    }
+  }
+
+  async call(method: string, params: unknown) {
+    if (this.pending.size >= maxPending) throw new Error("Too many pending Codex calls")
+    const id = ++this.nextId
+    const pending = Promise.withResolvers<unknown>()
+    this.send({ id, method, params })
+    this.pending.set(id, pending)
+    return pending.promise
+  }
+
+  private respond(id: Id, response: object) {
+    if (this.ended) throw lost(false)
+    if (!this.requests.has(id)) throw new Error("Unknown Codex request")
+    this.send({ id, ...response })
+    this.requests.delete(id)
+  }
+
+  reply(id: Id, value: unknown) {
+    this.respond(id, { result: value ?? null })
+  }
+
+  replyError(id: Id, code: number, message: string) {
+    this.respond(id, { error: { code, message } })
+  }
+
+  onFrame(fn: (frame: Frame) => void) {
+    this.listeners.add(fn)
+    return () => this.listeners.delete(fn)
+  }
+
+  private emit(frame: Frame) {
+    for (const fn of this.listeners) fn(frame)
+  }
+
+  private stop(graceful = false) {
+    if (this.ended) return
+    this.ended = true
+    if (this.child.pid && this.child.exitCode === null && this.child.signalCode === null) {
+      if (graceful) {
+        this.child.kill("SIGTERM")
+        const timer = setTimeout(() => this.child.kill("SIGKILL"), 2000)
+        void this.closed.then(() => clearTimeout(timer))
+      } else {
+        this.child.kill("SIGKILL")
+      }
+    }
+    this.child.stdin.destroy()
+    this.child.stdout.destroy()
+    this.child.stderr.destroy()
+    this.queue = []
+    this.chunks = []
+    for (const pending of this.pending.values()) pending.reject(lost(true))
+    this.pending.clear()
+    this.requests.clear()
+    this.emit({ kind: "exit" })
+    this.listeners.clear()
+  }
+
+  close() {
+    this.stop(true)
+    return this.closed
+  }
+}
+
+export async function connect(config: Config): Promise<Rpc> {
+  return new Connection(config).initialize()
+}
+
+export class Runtime {
+  private rpc: Rpc | null = null
+  private child?: Connection
+  private starting?: Promise<void>
+  private timer?: NodeJS.Timeout
+  private attempts = 0
+  private stopped = false
+  private message = "Codex is offline"
+  private readonly listeners = new Set<(frame: Frame, rpc: Rpc) => void>()
+
+  constructor(private readonly config: Config) {}
+
+  get current() {
+    return this.rpc
+  }
+
+  get status() {
+    return { generation: this.rpc?.generation ?? null, message: this.message }
+  }
+
+  onFrame(fn: (frame: Frame, rpc: Rpc) => void) {
+    this.listeners.add(fn)
+    return () => this.listeners.delete(fn)
+  }
+
+  retry() {
+    if (this.stopped || this.rpc || this.starting) return this.starting
+    clearTimeout(this.timer)
+    this.attempts = 0
+    return this.start()
+  }
+
+  private start() {
+    this.message = "Connecting to Codex"
+    this.starting = this.launch().finally(() => {
+      this.starting = undefined
+    })
+    return this.starting
+  }
+
+  private async launch() {
+    // A retry can arrive while the previous process is still exiting.
+    await this.child?.close()
+    if (this.stopped) return
+    try {
+      const child = this.child = new Connection(this.config)
+      await child.initialize()
+      if (this.stopped) return
+      this.rpc = child
+      this.message = "Connected"
+      const started = Date.now()
+      child.onFrame(frame => {
+        if (frame.kind === "exit") {
+          this.rpc = null
+          if (Date.now() - started > 60000) this.attempts = 0
+          this.restart("Codex connection lost")
+        }
+        for (const fn of this.listeners) fn(frame, child)
+      })
+    } catch (error) {
+      if (error instanceof Error && error.message === login) this.message = login
+      else this.restart(setup)
+    }
+  }
+
+  private restart(message: string) {
+    this.message = message
+    if (this.stopped || this.attempts >= 5) return
+    const delay = 250 * 2 ** this.attempts++
+    this.timer = setTimeout(() => this.start(), delay)
+  }
+
+  async close() {
+    this.stopped = true
+    clearTimeout(this.timer)
+    await this.child?.close()
+    await this.starting
+    this.listeners.clear()
+  }
+}

@@ -1,0 +1,228 @@
+import { createHash, randomBytes } from "node:crypto"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import { buildApp } from "../../src/server/app.js"
+import { Runtime, type Rpc, type Frame } from "../../src/server/codex/transport.js"
+import { readConfig } from "../../src/server/config.js"
+import { openStore } from "../../src/server/store.js"
+
+const origin = "https://example.test"
+const child = (generation: string) => ({
+  generation, reply: vi.fn(), replyError: vi.fn(), forget: vi.fn(), call: vi.fn(),
+  onFrame: () => () => {}, async close() {},
+})
+let root: string
+let db: ReturnType<typeof openStore>
+let app: ReturnType<typeof buildApp>
+let rpc: ReturnType<typeof child>
+let headers: Record<string, string>
+let projectId: string
+let emit: (frame: Frame, source?: Rpc) => void
+const threadId = "thread"
+const common = { threadId, turnId: "turn", itemId: "item", startedAtMs: 1 }
+const mcp = "mcpServer/elicitation/request"
+const form = { threadId, serverName: "CrossReview", message: "Proceed?", mode: "form",
+  requestedSchema: { type: "object", properties: { consent: { type: "boolean", default: false } }, required: ["consent"] } }
+const ask = (method = mcp, params: object = form, id: number | string = 1) => emit({ kind: "request", method, params, id })
+const key = (requestId: string | number = 1) => ({ generation: rpc.generation, threadId, projectId, requestId })
+const post = async (decision: object, target = key()) =>
+  (await app.inject({ method: "POST", url: "/api/answers", headers, payload: { key: target, decision } })).statusCode
+
+beforeEach(async () => {
+  root = mkdtempSync(join(tmpdir(), "codex-requests-"))
+  const config = readConfig({ ORIGIN: origin, STATE_DIR: join(root, "state") })
+  db = openStore(config.stateDir)
+  rpc = child("a")
+  const observers = new Set<(frame: Frame, rpc: Rpc) => void>()
+  vi.spyOn(Runtime.prototype, "onFrame").mockImplementation(fn => {
+    observers.add(fn)
+    return () => observers.delete(fn)
+  })
+  emit = (frame, source = rpc) => observers.forEach(fn => fn(frame, source))
+  app = buildApp(config, db)
+  vi.spyOn(app.runtime, "current", "get").mockImplementation(() => rpc)
+  const token = randomBytes(32).toString("base64url")
+  const digest = (value: string) => createHash("sha256").update(value).digest("base64url")
+  db.prepare("INSERT INTO sessions VALUES (?, ?, ?)").run("owner", digest(token), Date.now() + 60000)
+  headers = { origin, cookie: "__Host-session=" + token, "x-csrf-token": digest("csrf:" + token) }
+  const session = app.projects.forSession("owner")
+  projectId = (await session.register("Work", await session.preview(root, false))).id
+  vi.spyOn(app.turns, "target").mockImplementation(id => id === threadId ? { projectId, threadId } : undefined)
+  vi.spyOn(app.turns, "active").mockReturnValue("turn")
+})
+
+afterEach(async () => {
+  await app.close()
+  vi.restoreAllMocks()
+  db.close()
+  rmSync(root, { recursive: true, force: true })
+})
+
+it("rejects a stale phone after a request ID is reused", async () => {
+  ask()
+  const previous = rpc
+  const old = key()
+  emit({ kind: "exit" })
+  rpc = child("b")
+  ask()
+  emit({ kind: "notification", method: "serverRequest/resolved", params: { threadId, requestId: 1 } }, previous)
+  const decision = { action: "accept", values: { consent: false } }
+  const replyFromOldChild = () => post(decision, old)
+  const concurrentReplies = () => Promise.all([post(decision), post(decision)])
+  const repliesToNewChild = rpc.reply.mock.calls
+  expect(await replyFromOldChild()).toBe(409)
+  const pending = app.requests.pending()[0]
+  const defaultConsent = pending.kind === "mcp" ? pending.fields.properties.consent.default : undefined
+  expect((await concurrentReplies()).sort()).toEqual([200,409])
+  expect(repliesToNewChild).toHaveLength(1)
+  expect(defaultConsent).toBe(false)
+  expect(repliesToNewChild[0]).toEqual([1, { action: "accept", content: { consent: false } }])
+})
+
+it("keeps typed MCP values and validates required fields, limits and choices", async () => {
+  ask(mcp, { ...form, requestedSchema: { ...form.requestedSchema, properties: {
+    ...form.requestedSchema.properties, n: { type: "integer", minimum: 1 },
+    color: { type: "string", oneOf: [{ const: "r", title: "Red" }] },
+    tags: { type: "array", items: { type: "string", enum: ["A", "B"] } },
+  } } })
+  const values = { consent: false, n: 1, color: "r", tags: ["A"] }
+  for (const invalid of [{}, ...[{ n: 0 }, { n: 1.1 }, { consent: "false" }, { color: "Red" }, { tags: ["C"] }, { extra: 1 }].map(p => ({ ...values, ...p }))]) {
+    expect(await post({ action: "accept", values: invalid })).toBe(400)
+  }
+  expect(await post({ action: "accept", values })).toBe(200)
+  expect(rpc.reply).toHaveBeenCalledWith(1, { action: "accept", content: values })
+})
+
+it.each(["decline", "cancel"])("preserves MCP %s", async action => {
+  ask()
+  expect(await post({ action })).toBe(200)
+  expect(rpc.reply).toHaveBeenCalledWith(1, { action })
+})
+
+it("binds approvals to their proposed scope and keeps RPC ID types distinct", async () => {
+  const amendment = { host: "example.test", action: "deny" }
+  const command = "item/commandExecution/requestApproval"
+  ask(command, { ...common, command: "test", proposedNetworkPolicyAmendments: [amendment] })
+  ask("item/fileChange/requestApproval", { ...common, grantRoot: root }, "1")
+  expect(await post({ action: "network", index: 1 })).toBe(400)
+  expect(await post({ action: "network", index: 0 }, key("1"))).toBe(400)
+  expect(await post({ action: "network", index: 0 })).toBe(200)
+  expect(await post({ action: "acceptForSession" }, key("1"))).toBe(200)
+  ask(command, { ...common, command: "test", proposedExecpolicyAmendment: ["test"] }, 2)
+  expect(await post({ action: "execpolicy" }, key(2))).toBe(200)
+  expect(rpc.reply.mock.calls).toEqual([
+    [1, { decision: { applyNetworkPolicyAmendment: { network_policy_amendment: amendment } } }],
+    ["1", { decision: "acceptForSession" }],
+    [2, { decision: { acceptWithExecpolicyAmendment: { execpolicy_amendment: ["test"] } } }],
+  ])
+})
+
+it("grants only requested permissions or denies with an empty profile", async () => {
+  const permissions = { network: { enabled: true }, fileSystem: { write: [root] } }
+  for (const action of ["turn", "session", "decline"]) {
+    ask("item/permissions/requestApproval", { ...common, permissions, cwd: root }, action)
+    expect(await post({ action, permissions: {} }, key(action))).toBe(400)
+    expect(await post({ action }, key(action))).toBe(200)
+    expect(rpc.reply).toHaveBeenCalledWith(action, action === "decline" ? { permissions: {}, scope: "turn" } : { permissions, scope: action })
+  }
+})
+
+it("preserves typed answers and enforces closed questions", async () => {
+  const q = { header: "Plan", question: "Which?" }
+  ask("item/tool/requestUserInput", { threadId, turnId: "turn", itemId: "item", isBlocking: true, questions: [
+    { ...q, id: "q", options: [{ label: "yes", description: "Go" }] }, { ...q, id: "text", isSecret: true },
+  ] })
+  expect(await post({ action: "submit", values: { q: "no", text: "more" } })).toBe(400)
+  expect(await post({ action: "submit", values: { q: "yes", text: "more" } })).toBe(200)
+  expect(rpc.reply).toHaveBeenCalledWith(1, { answers: { q: { answers: ["yes"] }, text: { answers: ["more"] } } })
+})
+
+it("disconnects without answering and prevents project removal until expiry", async () => {
+  const unsubscribe = app.requests.subscribe(vi.fn())
+  ask()
+  unsubscribe()
+  expect(rpc.reply).not.toHaveBeenCalled()
+  const remove = () => app.inject({ method: "DELETE", url: "/api/projects/" + projectId, headers })
+  expect((await remove()).statusCode).toBe(409)
+  emit({ kind: "notification", method: "serverRequest/resolved", params: { threadId, requestId: 1 } })
+  expect(await post({ action: "cancel" })).toBe(409)
+  expect(rpc.forget).toHaveBeenCalledWith(1)
+  expect((await remove()).statusCode).toBe(204)
+})
+
+it("rejects invalid scope and expires only the matching turn", async () => {
+  ask(mcp, { ...form, turnId: "other" }, 2)
+  expect(rpc.replyError).toHaveBeenCalled()
+  ask()
+  expect(await post({ action: "decline" }, { ...key(), projectId: "other" })).toBe(409)
+  const complete = (id: string) => emit({ kind: "notification", method: "turn/completed", params: { threadId, turn: { id } } })
+  complete("other")
+  expect(app.requests.pending()).toHaveLength(1)
+  complete("turn")
+  expect(app.requests.pending()).toHaveLength(0)
+})
+
+it("explains unsupported requests and explicitly cancels unsupported forms", () => {
+  const notify = vi.fn()
+  app.requests.subscribe(notify)
+  ask(mcp, { ...form, mode: "url" })
+  expect(rpc.reply).toHaveBeenCalledWith(1, { action: "cancel" })
+  expect(notify).toHaveBeenCalledWith(expect.objectContaining({ type: "unsupported", message: expect.any(String) }))
+  ask("future", common, 2)
+  expect(rpc.replyError).toHaveBeenCalled()
+  expect(app.requests.pending()).toEqual([])
+})
+
+it("never retries a failed write", async () => {
+  ask()
+  rpc.reply.mockImplementation(() => { throw new Error("private") })
+  expect(await post({ action: "cancel" })).toBe(503)
+  expect(await post({ action: "cancel" })).toBe(409)
+  expect(rpc.reply).toHaveBeenCalledTimes(1)
+})
+
+it.each(["rejected", "completed"])("expires early prompts when turn/start is %s without a notification", async status => {
+  vi.mocked(app.turns.target).mockRestore()
+  vi.mocked(app.turns.active).mockRestore()
+  rpc.call.mockImplementation(async method => {
+    if (method === "thread/start") return { thread: { id: threadId, cwd: root } }
+    if (method === "turn/start") {
+      ask()
+      if (status === "rejected") throw Object.assign(new Error(), { code: -32602 })
+      return { turn: { id: "turn", status } }
+    }
+    return {}
+  })
+  const observed = vi.fn()
+  app.requests.subscribe(observed)
+  await app.turns.submit({ opId: crypto.randomUUID(), projectId, text: "start" })
+  expect(observed).toHaveBeenCalledWith(expect.objectContaining({ type: "pending" }))
+  expect(app.requests.pending()).toEqual([])
+  expect(rpc.forget).toHaveBeenCalledWith(1)
+})
+
+it("ignores stale completions and resolutions from another thread or child", async () => {
+  const previous = rpc
+  rpc = child("new")
+  ask()
+  emit({ kind: "notification", method: "serverRequest/resolved", params: { threadId: "other", requestId: 1 } })
+  emit({ kind: "notification", method: "turn/completed", params: { threadId, turn: { id: "turn" } } }, previous)
+  emit({ kind: "exit" }, previous)
+  expect(rpc.forget).not.toHaveBeenCalled()
+  expect(await post({ action: "cancel" })).toBe(200)
+  ask(mcp, form, 2)
+  emit({ kind: "exit" })
+  expect(app.requests.pending()).toEqual([])
+})
+
+it("accepts only validated fields on simple OpenAI MCP forms", async () => {
+  ask(mcp, { ...form, mode: "openai/form", requestedSchema: {
+    type: "object", properties: { code: { type: "string", minLength: 2, maxLength: 3 },
+      answer: { type: "string", enum: ["A", "B"], enumNames: ["First", "Second"], default: "A" } },
+  } })
+  expect(await post({ action: "accept", values: { code: "x" } })).toBe(400)
+  expect(await post({ action: "accept", values: { answer: "First" } })).toBe(400)
+  expect(await post({ action: "accept", values: { answer: "A", code: "123" } })).toBe(200)
+})

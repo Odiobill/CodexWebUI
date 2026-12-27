@@ -1,5 +1,7 @@
 import type { DatabaseSync } from "node:sqlite"
 import { createOperations } from "./operations.js"
+import { answerSchema } from "../shared/events.js"
+import { createRequests } from "./codex/requests.js"
 import { createTurns } from "./codex/turns.js"
 import type { FastifyInstance } from "fastify"
 import { historyQuerySchema, operationIdSchema, stopSchema, threadSearchSchema, type Send } from "../shared/api.js"
@@ -7,6 +9,7 @@ import { createHistory, HistoryError } from "./codex/history.js"
 
 declare module "fastify" {
   interface FastifyInstance {
+    requests: ReturnType<typeof createRequests>
     turns: ReturnType<typeof createTurns>
     history: ReturnType<typeof createHistory>
   }
@@ -17,6 +20,7 @@ export function installHistory(app: FastifyInstance, db: DatabaseSync) {
   app.decorate("history", history)
   const turns = createTurns(app, createOperations(db))
   app.decorate("turns", turns)
+  app.decorate("requests", createRequests(app))
   app.register(async routes => {
     routes.setErrorHandler((error, _request, reply) => {
       if (error instanceof HistoryError) {
@@ -26,6 +30,12 @@ export function installHistory(app: FastifyInstance, db: DatabaseSync) {
         return reply.code(error.statusCode).send({ code: "project", message: error.message, retryable: false })
       }
       throw error
+    })
+    routes.post("/api/answers", async request => {
+      const input = answerSchema.safeParse(request.body)
+      if (!input.success) throw new HistoryError(400, "Invalid answer")
+      app.requests.answer(input.data.key, input.data.decision)
+      return { ok: true }
     })
     routes.post<{ Body: Send }>("/api/turns", { bodyLimit: 256 * 1024 }, async request => turns.submit(request.body))
     routes.get<{ Params: { id: string } }>("/api/operations/:id", async request => {

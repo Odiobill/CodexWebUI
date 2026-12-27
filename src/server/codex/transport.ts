@@ -12,6 +12,7 @@ export type Frame =
 export interface Rpc {
   readonly generation: string
   call(method: string, params: unknown): Promise<unknown>
+  forget?(id: Id): void
   reply(id: Id, value: unknown): void
   replyError(id: Id, code: number, message: string): void
   onFrame(fn: (frame: Frame) => void): () => void
@@ -182,6 +183,10 @@ class Connection implements Rpc {
     if (this.ended) throw lost(false)
     if (!this.requests.has(id)) throw new Error("Unknown Codex request")
     this.send({ id, ...response })
+    this.requests.delete(id)
+  }
+
+  forget(id: Id) {
     this.requests.delete(id)
   }
 

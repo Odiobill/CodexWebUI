@@ -34,6 +34,7 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
   async function release(current: Work) {
     if (work.get(current.threadId) !== current) return
     work.delete(current.threadId)
+    app.requests.release(current.rpc, current.threadId)
     if (app.runtime.current === current.rpc) {
       // The mutation already completed. A cleanup error must never turn it into a retry.
       await app.history.release(current).catch(() => {})

@@ -202,7 +202,7 @@ export function installProjects(app: FastifyInstance, db: DatabaseSync, busy = (
   // Keep the busy check and mutation synchronous in the service's single event loop.
   function mutable(id: string) {
     const row = lookup(id)
-    if (busy(id)) throw new ProjectError(409, "Project has active work")
+    if (busy(id) || app.requests.busy(id)) throw new ProjectError(409, "Project has active work")
     return row
   }
 

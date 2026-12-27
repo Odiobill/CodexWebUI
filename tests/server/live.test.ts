@@ -430,3 +430,35 @@ it("retires durable terminal overlays and limits inactive summaries to the nativ
   emit({ kind: "exit" })
   expect((await app.live.snapshot()).summaries).toHaveLength(0)
 })
+
+it("prefers an unselected native CLI summary from the same second as a cached completion", async () => {
+  app.live.publish({ type: "turn", target: a, turn: { id: turnId, state: "completed", items: [] }, updatedAt: 1899 })
+  const native = { ...a, title: "Later CLI turn", state: "idle" as const, updatedAt: 1000 }
+  vi.spyOn(app.history, "list").mockImplementation(async id => ({
+    items: id === a.projectId ? [native] : [], next: null,
+  }))
+  const result = await snapshot(b)
+  expect(result.summaries.find(s => s.threadId === a.threadId)).toMatchObject({
+    ...native, unread: true, unreadTurnId: turnId,
+  })
+})
+
+it("keeps a selected completion during indexing lag outside the first sidebar page", async () => {
+  await submit()
+  delta("final output")
+  complete()
+  vi.spyOn(app.history, "list").mockImplementation(async id => id === a.projectId ? {
+    items: [{ ...b, title: "Another chat", state: "idle", updatedAt: 1000 }], next: "older",
+  } : { items: [], next: null })
+  vi.spyOn(app.history, "read").mockResolvedValue({
+    items: [{ id: turnId, state: "inProgress", items: [] }], next: "earlier-turns",
+  })
+  const sidebar = await app.live.snapshot()
+  expect(sidebar.summaries.map(s => s.threadId)).toEqual(["b"])
+  for (const result of [await snapshot(), await snapshot()]) {
+    expect(result.turns.items[0].state).toBe("completed")
+    expect(result.turns.items[0].items.at(-1)?.text).toBe("final output")
+    expect(result.next[a.projectId]).toBe("older")
+    expect(result.summaries.map(s => s.threadId)).toEqual(["b"])
+  }
+})

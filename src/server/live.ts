@@ -242,8 +242,10 @@ export function createLive(app: FastifyInstance, db: DatabaseSync, origin: strin
           if (state.seq - start.seq > buffer.length) continue
         }
         const next = Object.fromEntries(pages.map((page, i) => [available[i].id, page.next]))
+        const oldest = new Map(pages.map((page, i) => [available[i].id, page.items.at(-1)?.updatedAt]))
         const summaries: LiveSummary[] = pages.flatMap(page => page.items.map(s => ({ ...s, unread: false })))
         const retired = new Set<Snapshot["partials"][number]>()
+        const partials: Snapshot["partials"] = []
         let items: LiveTurn[] = history.items
         for (const live of start.summaries) {
           const partial = start.partials.find(p => sameTarget(p, live))
@@ -251,20 +253,33 @@ export function createLive(app: FastifyInstance, db: DatabaseSync, origin: strin
           const index = summaries.findIndex(s => sameTarget(s, live))
           const native = summaries[index]
           const selected = target && sameTarget(target, live)
+          let includeRow = true
           if (partial.turn.state !== "inProgress" && partial.turn.state !== "unknown") {
-            // A missing ID on a paginated page may already be on an older page.
-            // Only bridge an empty/stale index or a matching, still-running native turn.
-            const first = history.items[0]
-            const lagging = first?.id === partial.turn.id ? first.state === "inProgress"
-              : !history.next && !history.items.some(t => t.id === partial.turn.id) &&
-                (!first || (native && native.updatedAt + 1000 <= live.updatedAt))
-            if ((native && native.updatedAt > live.updatedAt) || (!native && next[live.projectId]) ||
-                (selected && !lagging)) {
-              retired.add(partial)
+            includeRow = !!native || !next[live.projectId]
+            // Native summaries have second precision. A tie cannot establish
+            // that a cached completion is newer than subsequent CLI activity.
+            const nativeCurrent = native && native.updatedAt >= Math.floor(live.updatedAt / 1000) * 1000
+            if (!selected && (nativeCurrent || !includeRow)) {
+              // Hide ambiguous rows but keep the bounded partial until a
+              // selected read or a strictly newer index confirms the handoff.
+              const indexedAt = native?.updatedAt ?? oldest.get(live.projectId)
+              if (indexedAt !== undefined && indexedAt > live.updatedAt) retired.add(partial)
               continue
             }
+            if (selected) {
+              const first = history.items[0]
+              const stillRunning = first?.id === partial.turn.id && first.state === "inProgress"
+              const missing = !history.next && !history.items.some(t => t.id === partial.turn.id)
+              const staleIndex = missing && !nativeCurrent && (!first || !!native)
+              if (!stillRunning && !staleIndex) {
+                retired.add(partial)
+                continue
+              }
+            }
           }
+          partials.push(partial)
           if (selected) items = overlayTurn(items, partial.turn)
+          if (!includeRow) continue
           if (index < 0) summaries.push(live)
           else summaries[index] = { ...live, title: native.title }
         }
@@ -272,7 +287,7 @@ export function createLive(app: FastifyInstance, db: DatabaseSync, origin: strin
         if (retired.size) retain(state.partials.filter(p => !retired.has(p)))
         let result: Snapshot = {
           ...start, projects, summaries, target: target ?? null, turns: { items, next: history.next },
-          next, partials: start.partials.filter(p => !retired.has(p)),
+          next, partials,
           warning: siblingWarning(summaries, target ?? null),
         }
         for (const { event } of buffer) {

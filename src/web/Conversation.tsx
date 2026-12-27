@@ -42,15 +42,22 @@ const components: Components = {
   },
 }
 
+function activityLabel(value: string) {
+  if (value === "commandExecution") return "Command"
+  if (value === "mcpToolCall") return "MCP tool call"
+  const words = value.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[_-]/g, " ").toLowerCase()
+  return words.charAt(0).toUpperCase() + words.slice(1)
+}
+
 const TranscriptItem = memo(function TranscriptItem({ item }: { item: Item }) {
   if (item.type === "userMessage") return <div className="user">
     {item.images?.map((url, i) => url && /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+=*$/.test(url)
-      ? <img key={i} alt="Attached image" src={url} /> : <small key={i}>Image unavailable</small>)}
+      ? <img key={i} alt="Attached image" width={320} height={200} src={url} /> : <small key={i}>Image unavailable</small>)}
     {item.text}
   </div>
   if (item.type === "agentMessage") return <Markdown skipHtml components={components}
     urlTransform={(url, attr) => attr === "href" && /^https?:\/\//i.test(url) ? url : ""}>{item.text}</Markdown>
-  const description = <>{item.text || item.type}{item.status && " · " + item.status}
+  const description = <>{item.text || activityLabel(item.type)}{item.status && " · " + activityLabel(item.status)}
     {item.exitCode != null && " · Exit " + item.exitCode}</>
   return item.output ? <details className="activity">
     <summary>{description}</summary><pre>{item.output}</pre>

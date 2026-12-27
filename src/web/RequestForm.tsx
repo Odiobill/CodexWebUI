@@ -58,7 +58,7 @@ function FormField({ name, field, value, change, required }: {
       onChange={event => change(event.target.value)} /> :
       <input id={id} type="number" step={field.type === "integer" ? 1 : "any"}
         min={field.minimum ?? undefined} max={field.maximum ?? undefined} value={String(value ?? "")}
-        onChange={event => change(event.target.value === "" ? undefined : event.target.valueAsNumber)} />}
+        onChange={event => change(event.target.value || undefined)} />}
   </div>
 }
 
@@ -135,7 +135,16 @@ function Prompt({ request: p, onAnswer }: RequestProps) {
   function choose(action: Exclude<Decision["action"], "network">) {
     if (action === "accept" && p.kind === "mcp") {
       if (p.fields.required?.some(name => !Object.hasOwn(values, name))) return setError("Complete the required fields.")
-      return send({ action, values })
+      const typed = { ...values }
+      for (const [name, field] of Object.entries(p.fields.properties)) {
+        if ((field.type !== "number" && field.type !== "integer") || !Object.hasOwn(values, name)) continue
+        const value = Number(values[name])
+        if (!Number.isFinite(value) || ((field.type === "integer" || Number.isInteger(value)) && !Number.isSafeInteger(value))) {
+          return setError("Enter a valid " + field.type + " within the safe numeric range for " + (field.title || name) + ".")
+        }
+        typed[name] = value
+      }
+      return send({ action, values: typed })
     }
     if (action === "submit" && p.kind === "input") {
       const answers: Record<string, string> = {}
@@ -162,7 +171,7 @@ function Prompt({ request: p, onAnswer }: RequestProps) {
       {p.decisions.map(action => action === "network" ?
         p.kind === "command" && p.scope.proposedNetworkPolicyAmendments?.map(({ host, action }, index) =>
           <button type="button" key={index} onClick={() => void send({ action: "network", index })}>
-            {action === "allow" ? "Allow" : "Deny"} {host}
+            Update network policy to {action} {host}
           </button>) :
         <button type="button" key={action} className={action === "submit" || action === "accept" ? "primary" : ""}
           onClick={() => void choose(action)}>{labels[action]}</button>)}

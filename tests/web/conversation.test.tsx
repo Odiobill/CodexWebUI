@@ -73,7 +73,8 @@ it("shows command scope, posts the offered amendment index and reconciles stale 
   expect(screen.getByText("Directory · /tmp/example")).toBeVisible()
   expect(screen.getByText("Unsupported request")).toBeVisible()
   expect(screen.queryByText("Accept")).toBeNull()
-  click("Deny b.test")
+  expect(screen.getByRole("button", { name: "Update network policy to allow a.test" })).toBeVisible()
+  click("Update network policy to deny b.test")
   expect(fetch.mock.calls[0][0]).toBe("/api/answers")
   expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ key, decision: { action: "network", index: 1 } })
   await waitFor(() => expect(ws.refresh).toHaveBeenCalled())
@@ -123,8 +124,18 @@ it("preserves the visible turn while paging backwards and reading above live out
   click("Load older turns")
   expect(ws.loadTurns).toHaveBeenCalledOnce()
   top += 200
-  const older = { ...result, id: "old" }
+  const older = { ...result, id: "old", items: [
+    { type: "userMessage", id: "photo", text: "Image", images: ["data:image/png;base64,QQ=="] },
+  ] }
   view.rerender(<Conversation target={target} workspace={workspace({ turns: { items: [result, older], next: null } })} />)
+  expect(article.scrollTop).toBe(290)
+  const photo = screen.getByRole<HTMLImageElement>("img", { name: "Attached image" })
+  const reserved = [photo.width, photo.height]
+  expect(reserved[0]).toBeGreaterThan(0)
+  expect(reserved[1]).toBeGreaterThan(0)
+  Object.defineProperties(photo, { naturalWidth: { value: 720 }, naturalHeight: { value: 1440 } })
+  fireEvent.load(photo)
+  expect([photo.width, photo.height]).toEqual(reserved)
   expect(article.scrollTop).toBe(290)
   view.rerender(<Conversation target={target} workspace={workspace({ turns: { items: [{ ...result, id: "live" }, result, older], next: null } })} />)
   expect(article.scrollTop).toBe(290)
@@ -200,4 +211,32 @@ it("keeps an empty-string choice distinct from a missing selection", () => {
   expect(screen.getByLabelText(/mode/)).toHaveDisplayValue("Off")
   click("Accept")
   expect(submit).toHaveBeenCalledWith(key, { action: "accept", values: { mode: "" } })
+})
+
+it.each(["number", "integer"] as const)("rejects unsafe integer input before submitting a %s", type => {
+  const submit = vi.fn(() => new Promise<void>(() => {}))
+  render(<RequestForm request={{ ...mcp, fields: { type: "object", properties: { count: { type } } } }} onAnswer={submit} />)
+  const input = screen.getByLabelText("count")
+  for (const value of ["9007199254740992", "-9007199254740993"]) {
+    fireEvent.change(input, { target: { value } })
+    click("Accept")
+    expect(submit).not.toHaveBeenCalled()
+    expect(screen.getByRole("alert")).toHaveTextContent(/count/)
+    expect((input as HTMLInputElement).value).toBe(value)
+  }
+  fireEvent.change(input, { target: { value: "9007199254740991" } })
+  click("Accept")
+  expect(submit).toHaveBeenCalledWith(key, { action: "accept", values: { count: Number.MAX_SAFE_INTEGER } })
+})
+
+it("shows readable tool names and progress labels", () => {
+  const turn = { ...result, items: [
+    { type: "commandExecution", id: "a", text: "", status: "inProgress" },
+    { type: "fileChange", id: "b", text: "", status: "completed", output: "updated" },
+    { type: "mcpToolCall", id: "c", text: "", status: "failed" },
+  ] }
+  render(<Conversation target={target} workspace={workspace({ turns: { items: [turn], next: null } })} />)
+  expect(screen.getByText("Command · In progress")).toBeVisible()
+  expect(screen.getByText("File change · Completed")).toBeVisible()
+  expect(screen.getByText("MCP tool call · Failed")).toBeVisible()
 })

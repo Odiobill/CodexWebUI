@@ -142,6 +142,7 @@ article {
   border-radius: 19px 19px 5px 19px; background: var(--fog); padding: 13px 18px;
   margin: 10px 0 0 auto; max-width: 81%; width: fit-content; white-space: pre-wrap;
 }
+.user img { object-fit: contain }
 .user img, .user small { display: block; max-width: 100%; max-height: 300px; border-radius: 10px }
 .by { font-size: 14px; font-weight: 620; margin: 23px 0 12px }
 .by .logo { width: 24px; height: 24px; border-radius: 7px }

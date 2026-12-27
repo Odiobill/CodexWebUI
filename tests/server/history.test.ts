@@ -363,3 +363,21 @@ for await (const line of createInterface({ input: process.stdin })) {
     await child.close()
   }
 })
+
+it("retains a user message clientId distinct from its native item ID", async () => {
+  threads[7].history[0].items[0].clientId = "client-operation"
+  const first = (await read("pwa")).json().items[0].items[0]
+  expect(first).toMatchObject({ id: "first-input", clientId: "client-operation" })
+})
+
+it("recovers a release deferred while native status was still active", async () => {
+  const target = { projectId, threadId: "pwa" }
+  await app.history.resume(target)
+  threads[7].status.type = "active"
+  await app.history.release(target)
+  await expect(app.history.resume(target)).rejects.toMatchObject({ statusCode: 409 })
+  threads[7].status.type = "idle"
+  await app.history.resume(target)
+  expect(released).toEqual(["pwa"])
+  expect(resumedIds).toEqual(["pwa", "pwa"])
+})

@@ -155,7 +155,7 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
         await app.history.list(projectId, "")
         return null
       })
-      const match = history?.items.find(t => t.items.some(item => item.type === "userMessage" && item.id === opId))
+      const match = history?.items.find(t => t.items.some(item => item.type === "userMessage" && item.clientId === opId))
       if (match) return operations.save(opId, "reviewed", "accepted", threadId, match.id)
     } else {
       await app.history.list(projectId, "")

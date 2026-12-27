@@ -20,6 +20,7 @@ export const summarySchema = targetSchema.extend({
 export type Summary = z.infer<typeof summarySchema>
 
 export const itemSchema = z.strictObject({
+  clientId: z.string().optional(),
   id: z.string().min(1),
   type: z.string().min(1),
   text: z.string(),

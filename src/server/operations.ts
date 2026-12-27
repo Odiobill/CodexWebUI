@@ -23,7 +23,8 @@ export function createOperations(db: DatabaseSync) {
   db.exec("UPDATE operations SET state='uncertain' WHERE state='pending'")
   const find = db.prepare("SELECT * FROM operations WHERE opId=?")
   const prune = db.prepare("DELETE FROM operations WHERE settledAt < ?")
-  const record = db.prepare("UPDATE operations SET phase=?, threadId=?, turnId=?, state=?, settledAt=? WHERE opId=?")
+  const record = db.prepare(`UPDATE operations SET phase=?, threadId=?, turnId=?, state=?, settledAt=?
+    WHERE opId=? AND state=?`)
   const reserve = db.prepare(`INSERT INTO operations
     (opId,projectId,originalThread,threadId,fingerprint,generation,phase,state)
     VALUES (?,?,?,?,?,?,'reserved','pending')`)
@@ -39,7 +40,8 @@ export function createOperations(db: DatabaseSync) {
 
   function save(id: string, phase: string, state: Entry["state"], threadId?: string, turnId?: string) {
     const settled = state === "accepted" || state === "rejected" || phase === "reviewed"
-    record.run(phase, threadId ?? null, turnId ?? null, state, settled ? Date.now() : null, id)
+    record.run(phase, threadId ?? null, turnId ?? null, state, settled ? Date.now() : null, id,
+      phase === "reviewed" ? "uncertain" : "pending")
     return receipt(lookup(id)!)
   }
 

@@ -17,6 +17,7 @@ let headers: Record<string, string>
 let projectId: string
 let calls: [string, Record<string, string>][]
 let failure: "lost" | "reject" | "early" | null
+let nativeTurns: object[]
 let emit: (frame: Frame) => void
 const count = (name: string) => calls.filter(([m]) => m === name).length
 const post = (payload: object, url = "/api/turns") => app.inject({ method: "POST", url, headers, payload })
@@ -28,6 +29,7 @@ beforeEach(async () => {
   const config = readConfig({ ORIGIN: origin, STATE_DIR: join(root, "state") })
   db = openStore(config.stateDir)
   calls = []
+  nativeTurns = []
   failure = null
   const rpc: Rpc = {
     generation: "test",
@@ -37,7 +39,7 @@ beforeEach(async () => {
       const id = p.threadId ?? "created"
       const thread = { id, source: "appServer", cwd: root, updatedAt: 1, ephemeral: false, status: { type: "idle" }, preview: "" }
       if (method === "thread/list") return { data: p.includedThreadIds ? [{ ...thread, id: p.includedThreadIds[0] }] : [] }
-      if (method === "thread/turns/list") return { data: [] }
+      if (method === "thread/turns/list") return { data: nativeTurns }
       if (method === "thread/unsubscribe") return { status: "unsubscribed" }
       if (method.startsWith("thread/")) return { thread }
       if (method === "turn/start") {
@@ -144,20 +146,19 @@ it("releases idle work even if completion precedes the reply", async () => {
   expect((await post(send("a"))).statusCode).toBe(200)
 })
 
-it("reconciles an interrupted start by user message ID without replay", async () => {
+it("reconciles an interrupted start by native clientId without replay", async () => {
   const request = send()
   await post(request)
   db.prepare("UPDATE operations SET state='pending', turnId=NULL, settledAt=NULL").run()
+  const previous = app.runtime.current!
   await app.close()
   app = buildApp(readConfig({ ORIGIN: origin, STATE_DIR: join(root, "state") }), db)
   vi.spyOn(app.runtime, "current", "get").mockReturnValue({
-    generation: "restarted", async call() { throw new Error("unexpected RPC") },
-    reply() {}, replyError() {}, onFrame() { return () => {} }, async close() {},
+    ...previous, generation: "restarted",
   })
-  vi.spyOn(app.history, "read").mockResolvedValue({
-    items: [{ id: "original", state: "completed", items: [{ id: request.opId, type: "userMessage", text: request.text }] }],
-    next: null,
-  })
+  nativeTurns = [{ id: "original", status: "completed", items: [
+    { id: "server-id", clientId: request.opId, type: "userMessage", content: [{ type: "text", text: request.text }] },
+  ] }]
   expect((await post(request)).json()).toMatchObject({ state: "uncertain", threadId: "created" })
   expect((await lookup(request.opId)).json()).toMatchObject({ state: "accepted", turnId: "original" })
   expect((await post(request)).json()).toMatchObject({ state: "accepted", turnId: "original" })
@@ -202,4 +203,43 @@ it("reviews project history if an interrupted first send left no visible thread"
   expect(calls.at(-1)?.[0]).toBe("thread/list")
   expect((await post(input)).json()).toMatchObject({ state: "uncertain" })
   expect(count("turn/start")).toBe(1)
+})
+
+it.each(["thread/read", "thread/unsubscribe"])("allows a later send after cleanup fails at %s", async method => {
+  await post(send("a"))
+  const rpc = app.runtime.current!
+  const call = rpc.call
+  let failed = false
+  vi.spyOn(rpc, "call").mockImplementation(async (name, params) => {
+    if (!failed && name === method) {
+      failed = true
+      throw new Error("temporary failure")
+    }
+    return call(name, params)
+  })
+  emit({ kind: "notification", method: "turn/completed", params: { threadId: "a", turn: { id: "turn-a" } } })
+  expect((await post(send("a"))).json()).toMatchObject({ state: "accepted" })
+  expect(failed).toBe(true)
+  expect(count("thread/unsubscribe")).toBe(1)
+  expect(count("turn/start")).toBe(2)
+})
+
+it("keeps a recovered receipt when a concurrent lookup misses after acceptance", async () => {
+  failure = "lost"
+  const { opId } = await app.turns.submit(send())
+  const delay = Promise.withResolvers<void>()
+  vi.spyOn(app.history, "read").mockImplementationOnce(async () => {
+    await delay.promise
+    return { items: [], next: null }
+  }).mockResolvedValueOnce({
+    items: [{ id: "accepted-turn", state: "completed", items: [
+      { id: opId, clientId: opId, type: "userMessage", text: "message" },
+    ] }], next: null,
+  })
+  const pending = app.turns.lookup(opId)
+  const recovered = await app.turns.lookup(opId)
+  delay.resolve()
+  expect(recovered).toMatchObject({ state: "accepted", turnId: "accepted-turn" })
+  expect(await pending).toEqual(recovered)
+  expect(await app.turns.lookup(opId)).toEqual(recovered)
 })

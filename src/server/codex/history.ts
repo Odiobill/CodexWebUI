@@ -23,6 +23,7 @@ const thread = z.object({
 const metadata = z.object({ thread })
 const input = z.object({ type: z.string(), text: z.string().optional(), url: z.string().optional() })
 const nativeItem = z.object({
+  clientId: z.string().nullish(),
   id: z.string().min(1), type: z.string().min(1), text: z.string().optional(),
   content: z.array(input).optional(), command: z.string().optional(),
   aggregatedOutput: z.string().nullish(), exitCode: z.int().nullish(), status: z.string().optional(),
@@ -91,7 +92,7 @@ function normalize(item: z.infer<typeof nativeItem>): Item {
     const text = parts.filter(part => part.type === "text").map(part => part.text).join("\n")
     const images = parts.filter(part => part.type === "image" || part.type === "localImage").map(part =>
       part.url && /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+=*$/.test(part.url) ? part.url : null)
-    return { id, type, text, ...(images.length && { images }) }
+    return { id, type, text, clientId: item.clientId ?? undefined, ...(images.length && { images }) }
   }
   const text = item.text ?? item.command ?? item.query ?? item.tool ?? item.summary?.join("\n") ?? ""
   return { id, type, text, status, exitCode, output: item.aggregatedOutput ?? undefined }
@@ -158,7 +159,8 @@ function identity({ id, path, source, device, inode }: Registration) {
 export function createHistory(current: () => Rpc | null, requireRegistration: (id: string) => Promise<Registration>) {
   const cursors = new Map<string, { scope: string; value: string }>()
   const pending = new Map<string, Promise<void>>()
-  const held = new WeakMap<Rpc, Set<string>>()
+  type Reservations = Map<string, "held" | "releasing">
+  const held = new WeakMap<Rpc, Reservations>()
 
   async function recheck(initial: Registration) {
     const latest = await requireRegistration(initial.id)
@@ -190,7 +192,7 @@ export function createHistory(current: () => Rpc | null, requireRegistration: (i
   }
 
   // A concurrent snapshot must never unsubscribe a thread between resume and turn/start.
-  async function serialized<T>(target: Target, action: (rpc: Rpc, reserved: Set<string>) => Promise<T>) {
+  async function serialized<T>(target: Target, action: (rpc: Rpc, reserved: Reservations) => Promise<T>) {
     const rpc = connection()
     const key = rpc.generation + ":" + target.threadId
     const previous = pending.get(key)
@@ -199,7 +201,7 @@ export function createHistory(current: () => Rpc | null, requireRegistration: (i
     try {
       await previous
       if (current() !== rpc) throw new HistoryError(503, "Codex restarted. Retry shortly.", true)
-      const reserved = held.get(rpc) ?? new Set<string>()
+      const reserved: Reservations = held.get(rpc) ?? new Map()
       held.set(rpc, reserved)
       return await action(rpc, reserved)
     } finally {
@@ -280,9 +282,12 @@ export function createHistory(current: () => Rpc | null, requireRegistration: (i
           }
           return pageSchema(turnSchema).parse({ items: turns, next: save(scope, result.next) })
         } finally {
-          if (candidate.status.type === "idle" && !reserved.has(threadId)) {
+          if (candidate.status.type === "idle" && reserved.get(threadId) !== "held") {
             const latest = await checkStarted(target, rpc, project)
-            if (latest.status.type === "idle") await unsubscribe(rpc, threadId)
+            if (latest.status.type === "idle") {
+              await unsubscribe(rpc, threadId)
+              reserved.delete(threadId)
+            }
           }
           await recheck(project)
         }
@@ -294,20 +299,27 @@ export function createHistory(current: () => Rpc | null, requireRegistration: (i
         const { threadId } = target
         const project = await requireRegistration(target.projectId)
         const candidate = await check(target, rpc, project)
-        if (reserved.has(threadId) || candidate.status.type === "active") {
+        if (reserved.get(threadId) === "held" || candidate.status.type === "active") {
           throw new HistoryError(409, "Thread has active work")
+        }
+        if (reserved.get(threadId) === "releasing") {
+          if (candidate.status.type === "idle") await unsubscribe(rpc, threadId)
+          reserved.delete(threadId)
+          await recheck(project)
         }
         const { thread: resumed } = await call(rpc, "thread/resume", { threadId, excludeTurns: true }, metadata)
         await recheck(project)
         if (resumed.id !== threadId || !belongs(resumed, project.path)) throw unknown()
         if (resumed.status.type === "active") throw new HistoryError(409, "Thread has active work")
-        reserved.add(threadId)
+        reserved.set(threadId, "held")
       })
     },
 
     async release(target: Target): Promise<void> {
       return serialized(target, async (rpc, reserved) => {
         const { threadId } = target
+        // An active status may lag the completion event. Retry cleanup on the next read or resume.
+        if (reserved.has(threadId)) reserved.set(threadId, "releasing")
         const candidate = await check(target, rpc)
         if (candidate.status.type === "active") return
         if (candidate.status.type === "idle") await unsubscribe(rpc, threadId)

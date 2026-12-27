@@ -233,7 +233,7 @@ function realTurns() {
 const command = "item/commandExecution/requestApproval"
 const turn = (id = "turn", status = "inProgress") => ({ id, status, items: [] })
 const started = (id = "turn") => emit({ kind: "notification", method: "turn/started", params: { threadId, turn: turn(id) } })
-const completed = () => emit({ kind: "notification", method: "turn/completed", params: { threadId, turn: turn("turn", "completed") } })
+const completed = (id = "turn") => emit({ kind: "notification", method: "turn/completed", params: { threadId, turn: turn(id, "completed") } })
 
 async function deferredStart(beforeDispatch?: () => void) {
   realTurns()
@@ -328,10 +328,26 @@ it.each(["response", "notification", "completion"])("retires confirmed approvals
   expect(rpc.reply).not.toHaveBeenCalled()
 })
 
-it("keeps an unrelated completion from expiring a held approval", async () => {
+it.each([true, false])("retains a matching completion across a delayed prior completion (started=%s)", async notified => {
+  const { receipt, response } = await deferredStart()
+  const accepted = vi.spyOn(app.live, "accepted")
+  ask(command, { ...common, ...pwdScope })
+  if (notified) started()
+  completed()
+  completed("prior")
+  response.resolve({ turn: turn() })
+  expect(await receipt).toMatchObject({ state: "accepted" })
+  expect(app.requests.pending()).toEqual([])
+  expect(app.turns.active(threadId)).toBeUndefined()
+  expect(app.turns.busy(projectId)).toBe(false)
+  expect(accepted).not.toHaveBeenCalled()
+})
+
+it("keeps unrelated completions from expiring a held approval", async () => {
   const { receipt, response } = await deferredStart()
   ask(command, { ...common, ...pwdScope })
-  emit({ kind: "notification", method: "turn/completed", params: { threadId, turn: turn("prior", "completed") } })
+  completed("prior")
+  completed("older")
   response.resolve({ turn: turn() })
   await receipt
   expect(app.requests.pending()).toHaveLength(1)

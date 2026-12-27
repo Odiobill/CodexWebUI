@@ -12,7 +12,10 @@ const started = z.object({ thread: z.object({ id, cwd: z.string() }) })
 const turn = z.object({ id, status: z.string().optional() })
 const turnEvent = z.object({ threadId: id, turn })
 type Start = { startId: string; confirmedTurnId?: string }
-type Work = Target & { rpc: Rpc; imageSize: number; turnId?: string; completed?: z.infer<typeof turn>; approval?: Start }
+type Work = Target & {
+  rpc: Rpc; imageSize: number; turnId?: string; approval?: Start
+  completed?: Map<string, z.infer<typeof turn>>
+}
 
 const config = z.object({ config: z.object({
   model: id.nullish(), model_reasoning_effort: id.nullish(), model_provider: id.nullish(),
@@ -148,7 +151,7 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
   function confirm(current: Work, evidence: z.infer<typeof turn>) {
     const { approval, threadId, rpc } = current
     if (!approval || work.get(threadId) !== current || app.runtime.current !== rpc) return
-    if (current.completed?.id === evidence.id || (current.turnId && current.turnId !== evidence.id) ||
+    if (current.completed?.has(evidence.id) || (current.turnId && current.turnId !== evidence.id) ||
       (approval.confirmedTurnId && approval.confirmedTurnId !== evidence.id)) return invalidate(current)
     if (evidence.status !== "inProgress") {
       if (evidence.status) {
@@ -175,14 +178,14 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
     if (!current || current.rpc !== rpc) return
     if (frame.method === "turn/started") return confirm(current, event.data.turn)
     if (!current.turnId) {
-      // The response can arrive after completion. Remember the terminal ID so
-      // neither source of confirmation can promote it, even on a late request.
-      if (current.approval?.confirmedTurnId === event.data.turn.id ||
-        (!current.approval?.confirmedTurnId && current.completed && current.completed.id !== event.data.turn.id)) {
+      // Until the start reply identifies the turn, a delayed prior completion
+      // must not overwrite the matching terminal state.
+      current.completed ??= new Map()
+      current.completed.set(event.data.turn.id, event.data.turn)
+      if (current.approval?.confirmedTurnId === event.data.turn.id) {
         app.requests.release(rpc, current.threadId, event.data.turn.id)
         invalidate(current)
       }
-      current.completed = event.data.turn
     } else if (current.turnId === event.data.turn.id) void release(current, event.data.turn.status)
   })
 
@@ -281,12 +284,14 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
       const response = z.object({ turn }).parse(result).turn
       current.turnId = response.id
       confirm(current, response)
+      const completed = current.completed?.get(response.id)
+      current.completed = undefined
       const receipt = operations.save(opId, phase, "accepted", threadId, response.id)
-      if (current.completed?.id !== response.id && app.runtime.current === rpc) {
+      if (!completed && app.runtime.current === rpc) {
         app.live.accepted(target, result, input)
       }
-      if (current.completed?.id === response.id || (response.status && response.status !== "inProgress")) {
-        await release(current, current.completed?.id === response.id ? current.completed.status : response.status)
+      if (completed || (response.status && response.status !== "inProgress")) {
+        await release(current, completed ? completed.status : response.status)
       }
       return receipt
     } catch (error) {

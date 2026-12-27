@@ -259,14 +259,14 @@ it("keeps command output and renders local or remote images as placeholders", as
   Object.assign(turn.items[0], { content: [
     { type: "text", text: "Check" }, { type: "localImage", path: "/private/file" },
     { type: "image", url: "https://example.test/secret" },
-    { type: "image", url: "data:image/png;base64,AAAA" },
+    { type: "image", url: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAE0lEQVQImWP4z8DwnwGM/zMwAAAf7gP9qS/A4gAAAABJRU5ErkJggg==" },
   ] })
   turn.items.push({ id: "cmd", type: "commandExecution",
     command: "ls", aggregatedOutput: "file", status: "completed", exitCode: 0,
   })
   const result = await read("pwa")
   expect(result.json().items[0].items).toMatchObject([
-    { id: "first-input", text: "Check", images: [null, null, "data:image/png;base64,AAAA"] },
+    { id: "first-input", text: "Check", images: [null, null, "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAE0lEQVQImWP4z8DwnwGM/zMwAAAf7gP9qS/A4gAAAABJRU5ErkJggg=="] },
     { id: "first-reply", text: "Response" },
     { id: "cmd", text: "ls", output: "file", status: "completed", exitCode: 0 },
   ])

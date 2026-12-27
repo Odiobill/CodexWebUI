@@ -159,6 +159,8 @@ function putItem(items: Item[], next: Item) {
   }
   if (pos < 0) return [...items, next]
   const old = items[pos]
+  // Live placeholders must not overwrite inline images already hydrated by HTTP.
+  if (old.images && next.images) next = { ...next, images: next.images.map((url, i) => url ?? old.images![i] ?? null) }
   // A native read or completion can already include some or all of a streamed prefix.
   const text = old.text.startsWith(next.text) ? old.text : next.text
   const output = old.output?.startsWith(next.output ?? "") ? old.output : next.output

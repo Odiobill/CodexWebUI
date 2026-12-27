@@ -1,7 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState } from "react"
 import Markdown, { type Components } from "react-markdown"
 import { Check, Copy, LoaderCircle, Terminal } from "lucide-react"
-import type { Item, Target } from "../shared/api"
+import { imageBytes, type Item, type Target } from "../shared/api"
 import { sameTarget, unreadTurnId, type LiveTurn, type Snapshot } from "../shared/events"
 import { ApiError, message, request } from "./client"
 import { Logo } from "./Navigation"
@@ -49,10 +49,18 @@ function activityLabel(value: string) {
   return words.charAt(0).toUpperCase() + words.slice(1)
 }
 
+const HistoryImage = memo(function HistoryImage({ url }: { url: string | null }) {
+  const [failed, setFailed] = useState<string>()
+  if (!url || url === failed || url.length > 32 + Math.ceil(imageBytes / 3) * 4 ||
+      !/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(url)) {
+    return <small>Image unavailable</small>
+  }
+  return <img alt="Attached image" width={320} height={200} src={url} onError={() => setFailed(url)} />
+})
+
 const TranscriptItem = memo(function TranscriptItem({ item }: { item: Item }) {
   if (item.type === "userMessage") return <div className="user">
-    {item.images?.map((url, i) => url && /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+=*$/.test(url)
-      ? <img key={i} alt="Attached image" width={320} height={200} src={url} /> : <small key={i}>Image unavailable</small>)}
+    {item.images?.map((url, i) => <HistoryImage key={i} url={url} />)}
     {item.text}
   </div>
   if (item.type === "agentMessage") return <Markdown skipHtml components={components}

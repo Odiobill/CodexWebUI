@@ -146,7 +146,8 @@ export function createLive(app: FastifyInstance, db: DatabaseSync, origin: strin
     if (!native) return
     const previous = state.partials.find(p => sameTarget(p, target) && p.turn.id === native.id)
     if (![...(previous?.turn.items ?? []), ...native.items].some(i => i.type === "userMessage")) {
-      native.items.unshift({ type: "userMessage", id: input.opId, clientId: input.opId, text: input.text })
+      native.items.unshift({ type: "userMessage", id: input.opId, clientId: input.opId, text: input.text,
+        images: input.images?.map(() => null) })
     }
     progress(target, native, false)
   }

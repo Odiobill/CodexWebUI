@@ -4,8 +4,13 @@ import { answerSchema, readSchema, snapshotQuerySchema } from "../shared/events.
 import { createLive } from "./live.js"
 import { createRequests } from "./codex/requests.js"
 import { createTurns } from "./codex/turns.js"
-import type { FastifyInstance } from "fastify"
-import { historyQuerySchema, modelQuerySchema, operationIdSchema, setChoiceSchema, stopSchema, threadSearchSchema, type Send } from "../shared/api.js"
+import multipart from "@fastify/multipart"
+import type { FastifyInstance, FastifyRequest } from "fastify"
+import { decodeImages, fieldBytes, ImageError, multipartLimits } from "./images.js"
+import {
+  historyQuerySchema, modelQuerySchema, operationIdSchema, setChoiceSchema, stopSchema, threadSearchSchema,
+  sendFieldsSchema, imageBytes, imageLimit, type Send,
+} from "../shared/api.js"
 import { createHistory, HistoryError } from "./codex/history.js"
 
 declare module "fastify" {
@@ -17,17 +22,61 @@ declare module "fastify" {
   }
 }
 
+async function submission(request: FastifyRequest): Promise<Send> {
+  const invalid = () => new HistoryError(400, "Invalid submission")
+  if (!request.isMultipart()) {
+    const input = sendFieldsSchema.safeParse(request.body)
+    if (!input.success) throw invalid()
+    return input.data
+  }
+  // Multipart streams bypass Fastify's JSON body limit. Allow a bounded amount
+  // of framing in addition to the files and the one JSON metadata field.
+  const length = Number(request.headers["content-length"])
+  if (!Number.isSafeInteger(length)) throw invalid()
+  if (length > imageLimit * imageBytes + fieldBytes + 65536) throw new ImageError(413)
+  let fields: unknown
+  async function* uploads() {
+    for await (const part of request.parts()) {
+      if (part.type === "file") {
+        if (part.fieldname !== "image") throw invalid()
+        yield part
+      } else {
+        if (part.valueTruncated) throw new ImageError(413)
+        if (part.fieldname !== "send" || typeof part.value !== "string") throw invalid()
+        if (Buffer.byteLength(part.value) > fieldBytes) throw new ImageError(413)
+        fields = JSON.parse(part.value)
+      }
+    }
+  }
+  try {
+    const images = await decodeImages(uploads())
+    const input = sendFieldsSchema.safeParse(fields)
+    if (!input.success || !images.length) throw invalid()
+    return { ...input.data, images }
+  } catch (error) {
+    if (error instanceof ImageError) throw error
+    if (error instanceof Error && "statusCode" in error && error.statusCode === 413) {
+      throw new ImageError(413)
+    }
+    throw invalid()
+  }
+}
+
 export function installHistory(app: FastifyInstance, db: DatabaseSync, origin: string, verifiedPredictions = false) {
-  const history = createHistory(() => app.runtime.current, app.projects.requireRegistration)
+  const operations = createOperations(db)
+  const history = createHistory(() => app.runtime.current, app.projects.requireRegistration, operations.largestTurnImages)
   app.decorate("history", history)
   // Observe terminal frames while the submission still owns its target.
   app.decorate("live", createLive(app, db, origin))
-  const turns = createTurns(app, createOperations(db), db, verifiedPredictions)
+  const turns = createTurns(app, operations, db, verifiedPredictions)
   app.decorate("turns", turns)
   app.decorate("requests", createRequests(app))
   app.requests.subscribe(app.live.publish)
   app.register(async routes => {
     routes.setErrorHandler((error, _request, reply) => {
+      if (error instanceof ImageError) {
+        return reply.code(error.statusCode).send({ code: "image", message: error.message, retryable: false })
+      }
       if (error instanceof HistoryError) {
         return reply.code(error.statusCode).send({ code: "history", message: error.message, retryable: error.retryable })
       }
@@ -67,7 +116,14 @@ export function installHistory(app: FastifyInstance, db: DatabaseSync, origin: s
       app.requests.answer(input.data.key, input.data.decision)
       return { ok: true }
     })
-    routes.post<{ Body: Send }>("/api/turns", { bodyLimit: 256 * 1024 }, async request => turns.submit(request.body))
+    routes.register(async uploads => {
+      await uploads.register(multipart, { limits: multipartLimits })
+      uploads.post("/api/turns", { bodyLimit: fieldBytes }, async request => {
+        const input = await submission(request)
+        if (!app.auth.valid(request.session!.id)) throw new HistoryError(401, "Sign in required")
+        return turns.submit(input)
+      })
+    })
     routes.get<{ Params: { id: string } }>("/api/operations/:id", async request => {
       const id = operationIdSchema.safeParse(request.params.id)
       if (!id.success) throw new HistoryError(400, "Invalid operation ID")

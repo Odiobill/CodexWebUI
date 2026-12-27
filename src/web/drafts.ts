@@ -1,4 +1,7 @@
-import { operationIdSchema, pageSchema, receiptSchema, turnSchema, type Choice, type Receipt, type Send, type Target } from "../shared/api"
+import {
+  imageBytes, imageLimit, imageTypes, operationIdSchema, pageSchema, receiptSchema, turnSchema,
+  type Choice, type Receipt, type Send, type Target,
+} from "../shared/api"
 import { ApiError, message, request } from "./client"
 import type { Workspace } from "./workspace"
 
@@ -13,6 +16,8 @@ export type ComposerProps = {
 
 type Draft = {
   text: string
+  files: File[]
+  imageError?: string
   choice?: Choice
   saving?: boolean
   touched?: string
@@ -56,9 +61,16 @@ function receipt(opId: string, data: unknown) {
   return result
 }
 
-export async function sendDraft(input: Send): Promise<Receipt> {
+export async function sendDraft(input: Send, files: File[] = []): Promise<Receipt> {
+  const metadata = JSON.stringify(input)
+  let body: string | FormData = metadata
+  if (files.length) {
+    body = new FormData()
+    body.append("send", metadata)
+    for (const file of files) body.append("image", file)
+  }
   const result = await request("/api/turns", {
-    method: "POST", body: JSON.stringify(input), signal: AbortSignal.timeout(60000),
+    method: "POST", body, signal: AbortSignal.timeout(60000),
   })
   return receipt(input.opId, result)
 }
@@ -72,7 +84,8 @@ export function createDrafts(render: () => void) {
   let recoveryNotice = ""
   const selected = () => view && keyOf(view.projectId, view.threadId)
   const ready = () => view?.workspace.connection === "connected" && !!view.workspace.snapshot?.runtime.generation
-  const get = (key: string) => drafts.get(key) ?? { text: "" }
+  const get = (key: string): Draft => drafts.get(key) ?? { text: "", files: [] }
+  const empty = (key: string) => !get(key).text && !get(key).files.length
   const busy = (key: string) => get(key).stopping || operations.some(op => !op.key || op.key === key)
 
   function finish(op: Operation, result: Receipt, failure?: string, visibleHistory = false) {
@@ -95,10 +108,10 @@ export function createDrafts(render: () => void) {
     const first = op.input ? !!draft.retryThread || !op.input.threadId : result.firstSend
     if (state === "accepted" && threadId) {
       drafts.delete(key)
-      if (draft.text && draft.text !== op.input?.text) {
+      if ((draft.text && draft.text !== op.input?.text) || (!op.input && draft.files.length)) {
         const destination = keyOf(projectId, threadId)
-        const move = current && first && !get(destination).text
-        drafts.set(move ? destination : key, { text: draft.text })
+        const move = current && first && empty(destination)
+        drafts.set(move ? destination : key, { text: draft.text, files: op.input ? [] : draft.files })
       }
       if (current && (first || !op.input)) {
         view.onCreated({ projectId, threadId })
@@ -182,7 +195,7 @@ export function createDrafts(render: () => void) {
     const { projectId, threadId, activeTurnId } = view
     const key = keyOf(projectId, threadId)
     const draft = get(key)
-    if (!draft.text.trim() || draft.reviewThread || busy(key) || (draft.saving && !activeTurnId)) return
+    if ((!draft.text.trim() && !(threadId && draft.files.length)) || draft.reviewThread || busy(key) || (draft.saving && !activeTurnId)) return
     const opId = crypto.randomUUID()
     const input = { opId, projectId, threadId: threadId ?? draft.retryThread, expectedTurnId: activeTurnId, text: draft.text,
       choice: threadId || activeTurnId ? undefined : draft.choice }
@@ -192,7 +205,7 @@ export function createDrafts(render: () => void) {
     drafts.set(key, { ...draft, retry: false, notice: undefined })
     render()
     try {
-      const result = await sendDraft(input)
+      const result = await sendDraft(input, draft.files)
       if (result.state === "accepted" || result.state === "rejected") return finish(op, result)
     } catch (e) {
       if (e instanceof ApiError && e.status >= 400 && e.status < 500) {
@@ -246,7 +259,7 @@ export function createDrafts(render: () => void) {
         abandonRetry() {
           const draft = get(key)
           if (!draft.reviewThread || busy(key)) return
-          drafts.set(key, { text: draft.text })
+          drafts.set(key, { text: draft.text, files: draft.files })
           render()
         },
         review() {
@@ -254,7 +267,7 @@ export function createDrafts(render: () => void) {
           const threadId = draft.reviewThread
           if (!view || !threadId || !ready()) return
           const destination = keyOf(projectId, threadId)
-          if (!get(destination).text && !busy(destination)) {
+          if (empty(destination) && !busy(destination)) {
             drafts.set(destination, { ...draft, reviewThread: undefined })
             drafts.delete(key)
           }
@@ -265,6 +278,15 @@ export function createDrafts(render: () => void) {
         saving(saving: boolean) { drafts.set(key, { ...get(key), saving }); render() },
         touch(turnId?: string) {
           if (turnId && get(key).touched !== turnId) { drafts.set(key, { ...get(key), touched: turnId }); render() }
+        },
+        attach(files: File[]) {
+          if (busy(key)) return
+          const draft = get(key)
+          const imageError = files.length > imageLimit ? "Attach up to 4 images."
+            : files.some(file => !imageTypes.includes(file.type)) ? "Choose PNG, JPEG or WebP images."
+            : files.some(file => file.size > imageBytes) ? "Choose images up to 10 MiB each." : undefined
+          drafts.set(key, { ...draft, files: imageError ? draft.files : files, imageError })
+          render()
         },
         edit(text: string) { drafts.set(key, { ...get(key), text }); render() },
         recheck() { if (pending) { pending.failed = false; void check(pending); render() } },

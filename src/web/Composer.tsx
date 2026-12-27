@@ -2,6 +2,7 @@ import { useLayoutEffect, useReducer, useRef, useState } from "react"
 import { ArrowUp, Info, Square } from "lucide-react"
 import { sameTarget, siblingWarning } from "../shared/events"
 import { createDrafts, type ComposerProps } from "./drafts"
+import { Attachments, Previews } from "./Attachments"
 import { ModelPicker } from "./ModelPicker"
 
 export type { ComposerProps } from "./drafts"
@@ -13,17 +14,18 @@ export function Composer(props: ComposerProps) {
   useLayoutEffect(() => drafts.sync(props))
   useLayoutEffect(() => drafts.close, [drafts])
   const { draft, busy, pending, recoveryNotice, submit, stop, edit, recheck, dismiss, review, abandonRetry,
-    touch, select, saving } = drafts.read(props)
+    touch, select, saving, attach } = drafts.read(props)
   const composing = useRef(false)
   const editor = useRef<HTMLTextAreaElement>(null)
   const project = snapshot?.projects.find(p => p.id === projectId)
   const visible = !!snapshot && !!project && (!threadId || sameTarget(snapshot.target, { projectId, threadId }))
   const ready = project?.available && connection === "connected" && !!snapshot?.runtime.generation
-  const canSend = ready && !busy && (!draft.saving || activeTurnId) && !draft.reviewThread && !!draft.text.trim()
+  const canSend = ready && !busy && (!draft.saving || activeTurnId) && !draft.reviewThread &&
+    (!!draft.text.trim() || !!(threadId && draft.files.length))
   const warning = snapshot && siblingWarning(snapshot.summaries, { projectId, threadId: threadId ?? "" })
   const latest = snapshot?.turns.items[0]
   const prediction = snapshot?.prediction
-  const suggestion = ready && !activeTurnId && !busy && !draft.text && prediction && threadId &&
+  const suggestion = ready && !activeTurnId && !busy && !draft.text && !draft.files.length && prediction && threadId &&
     sameTarget(prediction.target, { projectId, threadId }) && latest?.state === "completed" &&
     latest.id === prediction.sourceTurnId && latest.id !== draft.touched ? prediction.text : undefined
   function accept() {
@@ -41,6 +43,14 @@ export function Composer(props: ComposerProps) {
     input.style.height = input.scrollHeight + "px"
   }, [draft.text, visible])
 
+  const attachments = { files: draft.files, disabled: !!busy, onChange(files: File[]) { touch(latest?.id); attach(files) } }
+  function add(data: DataTransfer, event: { preventDefault(): void }) {
+    const files = data.files?.length ? [...data.files] : Array.from(data.items ?? [])
+      .filter(item => item.kind === "file").map(item => item.getAsFile()).filter(file => file !== null)
+    if (!files.length) return
+    event.preventDefault()
+    attachments.onChange([...draft.files, ...files])
+  }
   const status = pending?.failed ? "Could not check delivery. Reconnect or check again."
     : pending && !pending.posting ? "Checking delivery…" : recoveryNotice || draft.notice
   if (!visible && !status) return null
@@ -53,7 +63,11 @@ export function Composer(props: ComposerProps) {
       {!pending && !recoveryNotice && draft.reviewThread &&
         <button onClick={abandonRetry} title="Keep this text for a new chat">Abandon retry</button>}
     </div>}
-    {visible && <div className="compose">
+    {visible && <div className="compose" onPaste={event => add(event.clipboardData, event)}
+      onDragOver={event => { if (event.dataTransfer.types.includes("Files")) event.preventDefault() }}
+      onDrop={event => add(event.dataTransfer, event)}>
+      {draft.imageError && <div className="delivery" role="alert">{draft.imageError}</div>}
+      <Previews {...attachments} />
       {suggestion && <button className="tip" aria-label="Accept suggested prompt" tabIndex={-1} onClick={accept}>
         <span className="cut">{suggestion}</span><kbd>Tab</kbd><kbd>Tap</kbd></button>}
       <textarea key={JSON.stringify([projectId, threadId])} ref={editor} aria-label="Message Codex"
@@ -70,6 +84,7 @@ export function Composer(props: ComposerProps) {
           if (canSend && !draft.retry && !event.repeat) void submit()
         }} />
       <div className="row composer-actions">
+        <Attachments {...attachments} />
         <ModelPicker key={JSON.stringify([projectId, threadId])} projectId={projectId} threadId={threadId}
           update={snapshot?.choiceChange} local={threadId ? undefined : draft.choice} select={select} saving={saving}
           ready={!!ready} busy={!!busy || !!draft.saving} />

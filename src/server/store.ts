@@ -50,6 +50,7 @@ const migrations = [
       PRIMARY KEY (projectId, threadId)
     );
   `,
+  "ALTER TABLE operations ADD COLUMN imageBytes INTEGER NOT NULL DEFAULT 0",
 ]
 
 function migrate(db: DatabaseSync) {

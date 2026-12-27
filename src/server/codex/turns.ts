@@ -1,7 +1,7 @@
 import type { DatabaseSync } from "node:sqlite"
 import type { FastifyInstance } from "fastify"
 import { z } from "zod"
-import { sendSchema, type Choice, type ModelOptions, type Receipt, type Send, type Target } from "../../shared/api.js"
+import { imageBytes, imageLimit, sendSchema, type Choice, type ModelOptions, type Receipt, type Send, type Target } from "../../shared/api.js"
 import type { createOperations } from "../operations.js"
 import { HistoryError } from "./history.js"
 import { createPredictions } from "./predictions.js"
@@ -11,7 +11,7 @@ const id = z.string().min(1)
 const started = z.object({ thread: z.object({ id, cwd: z.string() }) })
 const turn = z.object({ id, status: z.string().optional() })
 const completed = z.object({ threadId: id, turn })
-type Work = Target & { rpc: Rpc; turnId?: string; completed?: z.infer<typeof turn> }
+type Work = Target & { rpc: Rpc; imageSize: number; turnId?: string; completed?: z.infer<typeof turn> }
 
 const config = z.object({ config: z.object({
   model: id.nullish(), model_reasoning_effort: id.nullish(), model_provider: id.nullish(),
@@ -120,6 +120,7 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
     if (!current || current.rpc !== rpc || current.projectId !== target.projectId || current.turnId !== turnId) {
       throw stale()
     }
+    return current
   }
 
   async function release(current: Work, status?: string) {
@@ -154,15 +155,18 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
     const parsed = sendSchema.safeParse(raw)
     if (!parsed.success) throw new HistoryError(400, "Invalid submission")
     const input = parsed.data
-    const { projectId, opId, expectedTurnId, text, choice } = input
+    const { projectId, opId, expectedTurnId, text, choice, images = [] } = input
+    const imageSize = images.reduce((size, image) =>
+      size + Buffer.byteLength(image.url.slice(image.url.indexOf(",") + 1), "base64"), 0)
     const rpc = app.runtime.current
-    const previous = operations.begin(input, rpc?.generation)
+    const previous = operations.begin(input, rpc?.generation, imageSize)
     if (previous) return previous
     if (!rpc) throw new HistoryError(503, "Codex is offline", true)
     projects.set(opId, projectId)
     let threadId = input.threadId
     let locked = false
     let current: Work | undefined
+    let steering: Work | undefined
     let phase = "reserved"
     let sent = false
     try {
@@ -188,12 +192,18 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
         locked = true
       }
       const target = { projectId, threadId }
-      const params = { threadId, input: [{ type: "text", text }], clientUserMessageId: opId }
+      const parts = text.trim() ? [{ type: "text", text }, ...images] : images
+      const params = { threadId, input: parts, clientUserMessageId: opId }
       if (expectedTurnId) {
-        requireActive(target, expectedTurnId, rpc)
+        steering = requireActive(target, expectedTurnId, rpc)
+        // The entire active turn can be echoed back in a single 64 MiB Codex frame.
+        if (steering.imageSize + imageSize > imageLimit * imageBytes) {
+          throw new HistoryError(413, "This turn has a 40 MiB image limit. Send the image in the next turn.")
+        }
         phase = "steer"
         operations.save(opId, phase, "pending", threadId, expectedTurnId)
         sent = true
+        steering.imageSize += imageSize
         const response = z.object({ turnId: id }).parse(await rpc.call("turn/steer", { ...params, expectedTurnId }))
         if (response.turnId !== expectedTurnId) throw stale()
         return operations.save(opId, phase, "accepted", threadId, response.turnId)
@@ -203,14 +213,15 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
       let native: NativeSettings | undefined
       if (input.threadId) {
         if (operations.retryEmpty(target)) {
+          if (!text.trim()) throw new HistoryError(400, "Enter a message to start a conversation")
           const thread = await app.history.checkStarted(target, rpc)
           native = thread.status.type !== "idle" || thread.preview.trim() ? await app.history.resume(target) : thread
         } else {
-          native = await app.history.resume(target)
+          native = await app.history.resume(target, !text.trim())
         }
       }
       verify(rpc)
-      current = { ...target, rpc }
+      current = { ...target, rpc, imageSize }
       work.set(threadId, current)
       let override = choice
       let fallback = false
@@ -244,6 +255,7 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
     } catch (error) {
       const known = error instanceof Error && (("code" in error && typeof error.code === "number") ||
         ("uncertain" in error && error.uncertain === false))
+      if (sent && known && steering) steering.imageSize -= imageSize
       const state = sent && !known ? "uncertain" : "rejected"
       const receipt = operations.save(opId, phase, state, threadId, sent ? expectedTurnId : undefined)
       if (current) await release(current)

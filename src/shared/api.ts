@@ -94,14 +94,24 @@ export const reconnectProjectSchema = z.strictObject({ preview: previewSchema })
 export type ReconnectProject = z.infer<typeof reconnectProjectSchema>
 
 export const operationIdSchema = z.uuid().toLowerCase()
-export const sendSchema = z.strictObject({
+export const imageLimit = 4
+export const imageBytes = 10 * 1024 * 1024
+export const imageTypes = ["image/png", "image/jpeg", "image/webp"]
+const imageInputSchema = z.strictObject({ type: z.literal("image"), url: z.string() })
+export type ImageInput = z.infer<typeof imageInputSchema>
+
+export const sendFieldsSchema = z.strictObject({
   opId: operationIdSchema,
   projectId: z.string().min(1),
   threadId: z.string().min(1).optional(),
   expectedTurnId: z.string().min(1).optional(),
-  text: z.string().refine(text => !!text.trim()),
+  text: z.string(),
   choice: choiceSchema.optional(),
-}).refine(value => !value.expectedTurnId || !!value.threadId)
+})
+export const sendSchema = sendFieldsSchema.extend({
+  images: z.array(imageInputSchema).min(1).max(imageLimit).optional(),
+}).refine(value => (!value.expectedTurnId || !!value.threadId) &&
+  (!!value.text.trim() || !!(value.threadId && value.images)))
 export type Send = z.infer<typeof sendSchema>
 
 export const receiptSchema = z.strictObject({

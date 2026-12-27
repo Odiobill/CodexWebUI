@@ -184,7 +184,7 @@ footer .warning { margin: 0 0 12px }
 .delivery { font-size: 13px; color: var(--sub); margin-bottom: 8px; overflow-wrap: anywhere }
 .delivery button { color: var(--a); font-weight: 600 }
 .compose {
-  position: relative; border: 1px solid var(--line); border-radius: 19px; padding: 13px 13px 10px;
+  container-type: inline-size; position: relative; border: 1px solid var(--line); border-radius: 19px; padding: 13px 13px 10px;
   background: var(--paper); box-shadow: 0 3px 12px #071a2210;
 }
 .compose:focus-within { border-color: var(--a) }
@@ -223,4 +223,23 @@ footer .warning { margin: 0 0 12px }
   .choose { padding: 10px 4px; gap: 3px }
   .choose svg:first-child, .tip kbd:first-of-type { display: none }
   .tip kbd:last-child { display: block; color: var(--a); background: var(--sel); border-color: transparent }
+}
+.previews { margin: 0 0 7px }
+.previews > div { position: relative; width: min(22%, 70px); aspect-ratio: 1 }
+.previews img { width: 100%; height: 100%; object-fit: cover; border-radius: 10px; background: var(--fog) }
+.previews button {
+  position: absolute; top: 2px; right: 2px; color: var(--ink); background: var(--paper);
+  width: 25px; height: 25px; border-radius: 50%; border: 1px solid var(--line);
+}
+.previews button:enabled:hover { background: var(--fog) }
+.camera { display: none }
+@media (max-width: 720px), (pointer: coarse) {
+  .camera { display: inline-flex }
+  .composer-actions .ico { width: 38px; height: 40px }
+}
+@container (max-width: 470px) {
+  .composer-actions:has(.stop) .model-controls { order: 1; flex-basis: 100%; max-width: 100% }
+}
+@container (max-width: 335px) {
+  .composer-actions .model-controls { order: 1; flex-basis: 100%; max-width: 100% }
 }

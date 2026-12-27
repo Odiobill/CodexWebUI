@@ -3,9 +3,10 @@ import { realpathSync } from "node:fs"
 import { isAbsolute } from "node:path"
 import { z } from "zod"
 import {
-  itemSchema, pageSchema, summarySchema, turnSchema,
+  imageBytes, imageLimit, pageSchema, summarySchema, turnSchema,
   type Item, type Page, type Summary, type Target, type Turn,
 } from "../../shared/api.js"
+import { historyImage } from "../images.js"
 import type { Rpc } from "./transport.js"
 
 const sources = ["cli", "vscode", "appServer"]
@@ -97,8 +98,7 @@ function normalize(item: z.infer<typeof nativeItem>): Item {
   if (type === "userMessage") {
     const parts = item.content ?? []
     const text = parts.filter(part => part.type === "text").map(part => part.text).join("\n")
-    const images = parts.filter(part => part.type === "image" || part.type === "localImage").map(part =>
-      part.url && /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+=*$/.test(part.url) ? part.url : null)
+    const images = parts.filter(part => part.type === "image" || part.type === "localImage").map(() => null)
     return { id, type, text, clientId: item.clientId ?? undefined, ...(images.length && { images }) }
   }
   const text = item.text ?? item.command ?? item.query ?? item.tool ?? item.summary?.join("\n") ?? ""
@@ -107,14 +107,28 @@ function normalize(item: z.infer<typeof nativeItem>): Item {
 
 export const normalizedItem = nativeItem.transform(normalize)
 
+// Only authenticated history reads hydrate images. Live events and sidebar
+// previews use placeholders so neither the socket queue nor replay buffer keep bytes.
+async function historyItem(item: z.infer<typeof nativeItem>) {
+  const result = normalize(item)
+  if (result.images) {
+    let index = 0
+    for (const part of item.content ?? []) {
+      if (part.type === "image") result.images[index++] = await historyImage(part.url)
+      if (part.type === "localImage") index++
+    }
+  }
+  return result
+}
+
 async function* items(rpc: Rpc, threadId: string, turnId?: string): AsyncGenerator<Item> {
   let cursor: string | null = null
   do {
     const result: { data: z.infer<typeof entry>[]; next: string | null } =
-      await page(rpc, "thread/items/list", { threadId, turnId, cursor, sortDirection: "asc" }, entry)
+      await page(rpc, "thread/items/list", { threadId, turnId, cursor, sortDirection: "asc", limit: turnId ? pageSize : 1 }, entry)
     for (const row of result.data) {
       if (turnId && turnId !== row.turnId) throw new HistoryError(503, "Invalid Codex history", true)
-      yield normalize(row.item)
+      yield turnId ? await historyItem(row.item) : normalize(row.item)
     }
     cursor = result.next
   } while (cursor)
@@ -131,7 +145,7 @@ async function* firstInputs(rpc: Rpc, threadId: string): AsyncGenerator<Item> {
   let cursor: string | null = null
   do {
     const result: { data: z.infer<typeof nativeTurn>[]; next: string | null } =
-      await page(rpc, "thread/turns/list", { threadId, cursor, sortDirection: "asc", itemsView: "full" }, nativeTurn)
+      await page(rpc, "thread/turns/list", { threadId, cursor, sortDirection: "asc", itemsView: "full", limit: 1 }, nativeTurn)
     for (const turn of result.data) {
       for (const item of turn.items) yield normalize(item)
     }
@@ -165,7 +179,8 @@ function identity({ id, path, source, device, inode }: Registration) {
   return JSON.stringify([id, path, source, device, inode])
 }
 
-export function createHistory(current: () => Rpc | null, requireRegistration: (id: string) => Promise<Registration>) {
+export function createHistory(current: () => Rpc | null, requireRegistration: (id: string) => Promise<Registration>,
+  largestTurnImages: (target: Target) => number) {
   const cursors = new Map<string, { scope: string; value: string }>()
   const pending = new Map<string, Promise<void>>()
   type Reservations = Map<string, "held" | "releasing">
@@ -276,8 +291,12 @@ export function createHistory(current: () => Rpc | null, requireRegistration: (i
         const cursorValue = cursor(scope, key)
         const candidate = await check(target, rpc, project)
         try {
+          // A 40 MiB batch expands to ~54 MiB of the 64 MiB native frame.
+          // Keep the normal page for text or small attachments.
+          const largest = largestTurnImages(target)
+          const limit = largest ? Math.max(1, Math.min(pageSize, Math.floor(imageLimit * imageBytes / largest))) : pageSize
           const result = await page(rpc, "thread/turns/list", {
-            threadId, cursor: cursorValue, limit: pageSize, sortDirection: "desc", itemsView: "full",
+            threadId, cursor: cursorValue, limit, sortDirection: "desc", itemsView: "full",
           }, nativeTurn)
           const turns: Turn[] = []
           for (const turn of result.data) {
@@ -285,7 +304,7 @@ export function createHistory(current: () => Rpc | null, requireRegistration: (i
             if (turn.itemsView && turn.itemsView !== "full") {
               for await (const item of items(rpc, threadId, turn.id)) content.push(item)
             } else {
-              content.push(...turn.items.map(normalize))
+              for (const item of turn.items) content.push(await historyItem(item))
             }
             turns.push({ id: turn.id, state: turn.status, items: content })
           }
@@ -303,13 +322,16 @@ export function createHistory(current: () => Rpc | null, requireRegistration: (i
       })
     },
 
-    async resume(target: Target) {
+    async resume(target: Target, requireMessage = false) {
       return serialized(target, async (rpc, reserved) => {
         const { threadId } = target
         const project = await requireRegistration(target.projectId)
         const candidate = await check(target, rpc, project)
         if (reserved.get(threadId) === "held" || candidate.status.type === "active") {
           throw new HistoryError(409, "Thread has active work")
+        }
+        if (requireMessage && !await preview(rpc, candidate)) {
+          throw new HistoryError(400, "Enter a message to start a conversation")
         }
         if (reserved.get(threadId) === "releasing") {
           if (candidate.status.type === "idle") await unsubscribe(rpc, threadId)

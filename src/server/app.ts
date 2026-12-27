@@ -1,3 +1,4 @@
+import { readdir, readFile } from "node:fs/promises"
 import { resolve } from "node:path"
 import type { DatabaseSync } from "node:sqlite"
 import fastifyStatic from "@fastify/static"
@@ -39,6 +40,14 @@ export function buildApp(config: Config, db: DatabaseSync, options: {
     if (!db.isOpen) reply.code(503)
     return { ready: db.isOpen }
   })
-  app.register(fastifyStatic, { root: resolve(import.meta.dirname, "../../dist/web") })
+  const root = resolve(import.meta.dirname, "../../dist/web")
+  app.get("/sw.js", async (_request, reply) => {
+    const files = await readdir(resolve(root, "assets"))
+    const assets = files.filter(name => /^[\w-]+-[\w-]{8}\.(js|css)$/.test(name)).sort().map(name => "/assets/" + name)
+    const worker = await readFile(resolve(root, "sw.js"), "utf8")
+    return reply.type("text/javascript").header("Cache-Control", "no-cache")
+      .send("const assets = " + JSON.stringify(assets) + "\n" + worker)
+  })
+  app.register(fastifyStatic, { root })
   return app
 }

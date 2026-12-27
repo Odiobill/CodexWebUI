@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { closeSync, existsSync } from "node:fs"
+import { closeSync, existsSync, readFileSync } from "node:fs"
 import { createInterface } from "node:readline"
 
 if (process.argv[2] !== "app-server") process.exit(1)
@@ -7,6 +7,12 @@ let initializations = 0
 let initialized = false
 let first
 const send = frame => process.stdout.write(JSON.stringify(frame) + "\n")
+const fixture = process.argv[1] + ".e2e"
+const thread = existsSync(fixture) && {
+  id: "backup", cwd: readFileSync(fixture, "utf8"), source: "cli", updatedAt: Math.floor(Date.now() / 1000),
+  name: "Backup dry run " + "long-title-".repeat(10), ephemeral: false, status: { type: "idle" },
+  preview: "Add a dry-run flag so I can preview which backups would be deleted.",
+}
 const input = createInterface({ input: process.stdin })
 for await (const line of input) {
   const { id, method, params, result, error } = JSON.parse(line)
@@ -33,6 +39,25 @@ for await (const line of input) {
     } else {
       respond(result)
     }
+  } else if (thread && method === "thread/list") {
+    respond({ data: [thread] })
+  } else if (thread && method === "thread/read") {
+    respond({ thread })
+  } else if (thread && method === "thread/unsubscribe") {
+    respond({ status: "unsubscribed" })
+  } else if (thread && method === "thread/turns/list") {
+    respond({ data: [{ id: "preview", status: "completed", items: [
+      { type: "userMessage", id: "prompt", content: [{ type: "text", text: thread.preview }] },
+      { type: "agentMessage", id: "answer", text: [
+        "Added a private preview to the backup script.", "", "```bash", "$ ./backup.sh --dry-run",
+        "Would delete db-2026-11-18.sql.gz", "Would delete db-2026-11-19.sql.gz", "2 files · 148 MB · Nothing deleted", "```",
+      ].join("\n") },
+    ] }] })
+  } else if (thread && method === "model/list") {
+    respond({ data: [{ id: "astra", model: "astra", displayName: "GPT-6 Astra", isDefault: true,
+      supportedReasoningEfforts: [{ reasoningEffort: "high" }], defaultReasoningEffort: "high" }] })
+  } else if (thread && method === "config/read") {
+    respond({ config: { model: "astra", model_reasoning_effort: "high" } })
   } else if (method === "first") {
     first = id
   } else if (method === "second") {

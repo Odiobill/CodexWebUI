@@ -1,0 +1,99 @@
+import { execFileSync } from "node:child_process"
+import { once } from "node:events"
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { connect, type AddressInfo, type Socket } from "node:net"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { createServer } from "node:tls"
+import { test as base, type Page } from "@playwright/test"
+import { hash } from "argon2"
+import { buildApp } from "../../src/server/app.js"
+import { readConfig } from "../../src/server/config.js"
+import { openStore } from "../../src/server/store.js"
+
+export interface Fixture {
+  origin: string
+  root: string
+  app: ReturnType<typeof buildApp>
+  password: string
+  projectId: string
+  offline(value: boolean): void
+  close(): Promise<void>
+}
+
+export async function startFixture(): Promise<Fixture> {
+  const root = mkdtempSync(join(tmpdir(), "codex-browser-"))
+  const host = "127.0.0.1"
+  const sockets = new Set<Socket>()
+  let disconnected = false
+  let port: number
+  let app: Fixture["app"] | undefined
+  let db: ReturnType<typeof openStore> | undefined
+  const proxy = createServer(socket => {
+    if (disconnected) return socket.destroy()
+    const upstream = connect(port, host)
+    socket.on("error", () => socket.destroy()).on("close", () => upstream.destroy())
+    upstream.on("error", () => upstream.destroy()).on("close", () => socket.destroy())
+    socket.pipe(upstream).pipe(socket)
+  })
+  proxy.on("connection", socket => {
+    sockets.add(socket)
+    socket.on("close", () => sockets.delete(socket))
+  })
+
+  function offline(value: boolean) {
+    disconnected = value
+    if (value) for (const socket of sockets) socket.destroy()
+  }
+
+  async function close() {
+    offline(true)
+    if (proxy.listening) await new Promise<void>(resolve => proxy.close(() => resolve()))
+    await app?.close()
+    db?.close()
+    rmSync(root, { force: true, recursive: true })
+  }
+
+  try {
+    execFileSync("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+      "-nodes", "-days", "1", "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:" + host,
+      "-keyout", "key.pem", "-out", "cert.pem"], { cwd: root, stdio: "pipe" })
+    proxy.setSecureContext({ key: readFileSync(join(root, "key.pem")), cert: readFileSync(join(root, "cert.pem")) })
+    proxy.listen(0, host)
+    await once(proxy, "listening")
+    const origin = "https://" + host + ":" + (proxy.address() as AddressInfo).port
+    const cwd = join(root, "gateway")
+    mkdirSync(cwd)
+    const codex = join(root, "fake-codex.mjs")
+    copyFileSync("tests/fixtures/fake-codex.mjs", codex)
+    writeFileSync(codex + ".e2e", cwd)
+    const config = readConfig({ ORIGIN: origin, STATE_DIR: join(root, "state"), CODEX_PATH: codex })
+    db = openStore(config.stateDir)
+    const password = "browser-fixture"
+    db.prepare("INSERT INTO owner VALUES (1, ?)").run(await hash(password))
+    app = buildApp(config, db, { runtime: true })
+    const session = app.projects.forSession("fixture")
+    const project = await session.register("Gateway " + "extended-".repeat(10), await session.preview(cwd, false))
+    await app.listen({ host, port: 0 })
+    port = (app.server.address() as AddressInfo).port
+    return { origin, root, app, password, projectId: project.id, offline, close }
+  } catch (error) {
+    await close()
+    throw error
+  }
+}
+
+export const test = base.extend<{ fixture: Fixture }>({
+  fixture: async ({}, use) => {
+    const fixture = await startFixture()
+    try { await use(fixture) } finally { await fixture.close() }
+  },
+})
+
+export async function signIn(page: Page, fixture: Fixture) {
+  await page.goto(fixture.origin)
+  const password = page.getByLabel("Owner password")
+  await password.fill(fixture.password)
+  await password.press("Enter")
+  await page.getByRole("heading", { name: "Choose a project" }).waitFor()
+}

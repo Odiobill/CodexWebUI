@@ -1,5 +1,5 @@
 import { z } from "zod"
-import { itemSchema, pageSchema, projectSchema, summarySchema, targetSchema, turnSchema, type Item, type Target } from "./api.js"
+import { choiceSchema, itemSchema, pageSchema, projectSchema, summarySchema, targetSchema, turnSchema, type Item, type Target } from "./api.js"
 
 const id = z.string().min(1)
 export const requestKeySchema = targetSchema.extend({ generation: id, token: z.uuid(), requestId: z.union([z.string(), z.int()]) })
@@ -106,8 +106,12 @@ export type LiveSummary = z.infer<typeof liveSummarySchema>
 const index = z.int().nonnegative()
 const cursor = { generation: id, seq: index }
 const target = targetSchema
+const prediction = z.strictObject({ target, sourceTurnId: id, text: id })
+const choiceChange = z.strictObject({ type: z.literal("choice"), target, choice: choiceSchema, fallback: z.boolean().optional() })
 export const changeSchema = z.discriminatedUnion("type", [
   ...requestEventSchema.options,
+  choiceChange,
+  prediction.extend({ type: z.literal("prediction") }),
   z.strictObject({ type: z.literal("runtime"), runtime: runtimeSchema }),
   z.strictObject({ type: z.literal("projects"), projects: z.array(projectSchema) }),
   z.strictObject({ type: z.literal("read"), target, turnId: id }),
@@ -120,6 +124,7 @@ export type Change = z.infer<typeof changeSchema>
 export const envelopeSchema = z.strictObject({ ...cursor, change: changeSchema })
 export type Envelope = z.infer<typeof envelopeSchema>
 export const snapshotSchema = z.strictObject({
+  choiceChange: choiceChange.optional(), prediction: prediction.optional(),
   ...cursor, target: target.nullable(), projects: z.array(projectSchema), summaries: z.array(liveSummarySchema),
   unread: z.array(readSchema),
   next: z.record(id, z.string().nullable()), turns: pageSchema(liveTurnSchema),
@@ -184,8 +189,16 @@ function updateTurn(previous: LiveTurn | undefined, change: Progress): LiveTurn 
 
 function applyChange(state: Snapshot, change: Change): Snapshot {
   switch (change.type) {
+    case "choice":
+      return sameTarget(state.target, change.target) ? { ...state, choiceChange: change } : state
+    case "prediction": {
+      const { target, sourceTurnId, text } = change
+      const latest = state.turns.items[0]
+      return sameTarget(state.target, target) && latest?.id === sourceTurnId && latest.state === "completed" && text.trim()
+        ? { ...state, prediction: { target, sourceTurnId, text } } : state
+    }
     case "runtime":
-      return { ...state, runtime: change.runtime }
+      return { ...state, runtime: change.runtime, prediction: undefined }
     case "projects": {
       const registered = (t: Target) => change.projects.some(p => p.id === t.projectId)
       const selected = !state.target || registered(state.target)
@@ -237,7 +250,8 @@ function applyChange(state: Snapshot, change: Change): Snapshot {
   }
   const turns = sameTarget(state.target, target)
     ? { ...state.turns, items: overlayTurn(state.turns.items, turn) } : state.turns
-  return { ...state, unread, summaries: [summary, ...state.summaries.filter(s => !sameTarget(s, target))], partials, turns }
+  const prediction = turns === state.turns ? state.prediction : undefined
+  return { ...state, prediction, unread, summaries: [summary, ...state.summaries.filter(s => !sameTarget(s, target))], partials, turns }
 }
 
 // The caller checks generation and sequence continuity before applying a frame.

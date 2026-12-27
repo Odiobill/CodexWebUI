@@ -1,0 +1,135 @@
+// @vitest-environment jsdom
+import "@testing-library/jest-dom/vitest"
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import { applyEnvelope, type Change, type Snapshot } from "../../src/shared/events"
+import { Composer } from "../../src/web/Composer"
+
+const target = { projectId: "p", threadId: "chat" }
+const defaults = { model: "standard", effort: "medium" }
+const previous = { model: "custom", effort: "high" }
+const rows = [
+  { model: "standard", name: "Standard", efforts: ["medium", "low"], defaultEffort: "medium" },
+  { model: "custom", name: "Custom", efforts: ["high"], defaultEffort: "high" },
+]
+const posts: object[] = []
+const choices: object[] = []
+const input = () => screen.getByLabelText<HTMLTextAreaElement>("Message Codex")
+const type = (value: string) => fireEvent.change(input(), { target: { value } })
+const key = (key: string) => fireEvent.keyDown(input(), { key })
+const tip = () => screen.queryByLabelText("Accept suggested prompt")
+let effective = defaults
+let fallback = false
+
+beforeEach(() => {
+  vi.stubGlobal("matchMedia", () => ({ matches: false }))
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    if (url.startsWith("/api/models")) return Response.json({ models: rows, effective, fallback })
+    const body = JSON.parse(String(init.body))
+    if (url === "/api/choice" && init.method === "PUT") {
+      choices.push(body)
+      effective = body.choice
+      return Response.json({ models: rows, effective, fallback: false })
+    }
+    if (url === "/api/turns") {
+      posts.push(body)
+      return Response.json({ opId: body.opId, state: "accepted", threadId: "chat" })
+    }
+    throw new Error(url)
+  })
+})
+
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+  sessionStorage.clear()
+  posts.length = choices.length = 0
+  effective = defaults
+  fallback = false
+})
+
+async function open(newChat = false) {
+  let snapshot: Snapshot = {
+    generation: "g", seq: 1, target: newChat ? null : target,
+    projects: [{ id: "p", name: "Kit", path: "/test", available: true }], summaries: [],
+    next: {}, turns: { items: newChat ? [] : [{ id: "turn", state: "completed", items: [] }], next: null },
+    partials: [], pending: [], notices: [], unread: [], runtime: { generation: "g", message: "Ready" }, warning: null,
+  }
+  const created = vi.fn()
+  const draw = () => <Composer projectId="p" threadId={snapshot.target?.threadId} onCreated={created}
+    workspace={{ connection: "connected", snapshot, refresh: vi.fn(), loadThreads: vi.fn(), loadTurns: vi.fn() }} />
+  const view = render(draw())
+  function push(change: Change) {
+    snapshot = applyEnvelope(snapshot, { change, seq: snapshot.seq + 1, generation: "g" })
+    view.rerender(draw())
+  }
+  const predict = (sourceTurnId = "turn", threadId = "chat") =>
+    push({ type: "prediction", target: { ...target, threadId }, sourceTurnId, text: "Show me" })
+  return { push, predict, created }
+}
+
+it("keeps local choices off the server until first send", async () => {
+  const { created } = await open(true)
+  fireEvent.change(await screen.findByLabelText("Model"), { target: { value: "custom" } })
+  expect(screen.getByLabelText("Reasoning effort")).toHaveValue("high")
+  expect(choices).toEqual([])
+  expect(posts).toEqual([])
+  type("first")
+  key("Enter")
+  await waitFor(() => expect(created).toHaveBeenCalledWith(target))
+  expect(posts[0]).toMatchObject({ choice: previous })
+})
+
+it("applies changes from a second device and saves only an explicit selection", async () => {
+  fallback = true
+  const { push } = await open()
+  expect(await screen.findByText(/unavailable/i)).toBeVisible()
+  expect(screen.getByLabelText("Model")).toHaveValue("standard")
+  effective = previous
+  fallback = false
+  push({ type: "choice", target, choice: previous })
+  await waitFor(() => expect(screen.getByLabelText("Model")).toHaveValue("custom"))
+  expect(choices).toEqual([])
+  fireEvent.change(screen.getByLabelText("Model"), { target: { value: "standard" } })
+  await waitFor(() => expect(screen.getByLabelText("Reasoning effort")).toHaveValue("medium"))
+  expect(choices).toEqual([{ ...target, choice: defaults }])
+})
+
+it("keeps IME input when a prediction arrives during composition", async () => {
+  async function composeThenPredict(text: string) {
+    const { predict } = await open()
+    fireEvent.compositionStart(input())
+    predict()
+    expect(tip()).toBeNull()
+    type(text)
+    key("Enter")
+    fireEvent.compositionEnd(input())
+    return { draft: input().value, sent: posts.length }
+  }
+  expect(await composeThenPredict("東京")).toEqual({draft:"東京",sent:0})
+})
+
+it.each(["Tab", "tap"])("inserts editable text without sending on %s", async action => {
+  const { predict } = await open()
+  predict()
+  expect(tip()).toHaveTextContent("Show me")
+  if (action === "Tab") key("Tab")
+  else fireEvent.click(tip()!)
+  expect(input()).toHaveFocus()
+  expect(input()).toHaveValue("Show me")
+  type("Edited")
+  expect(input()).toHaveValue("Edited")
+  expect(posts).toEqual([])
+})
+
+it.each(["Escape", "typed", "changed", "different"])("dismisses or ignores a prediction after %s", async scenario => {
+  const { predict, push } = await open()
+  if (scenario === "Escape") { predict(); key("Escape") }
+  if (scenario === "typed") { type("x"); type("") }
+  if (scenario === "changed") push({ type: "turn", target, turn: { id: "next", state: "completed", items: [] }, updatedAt: 1 })
+  predict("turn", scenario === "different" ? "other" : "chat")
+  expect(tip()).toBeNull()
+  key("Tab")
+  expect(input()).toHaveValue("")
+  expect(posts).toEqual([])
+})

@@ -2,6 +2,7 @@ import { useLayoutEffect, useReducer, useRef, useState } from "react"
 import { ArrowUp, Info, Square } from "lucide-react"
 import { sameTarget, siblingWarning } from "../shared/events"
 import { createDrafts, type ComposerProps } from "./drafts"
+import { ModelPicker } from "./ModelPicker"
 
 export type { ComposerProps } from "./drafts"
 
@@ -11,14 +12,26 @@ export function Composer(props: ComposerProps) {
   const [drafts] = useState(() => createDrafts(render))
   useLayoutEffect(() => drafts.sync(props))
   useLayoutEffect(() => drafts.close, [drafts])
-  const { draft, busy, pending, recoveryNotice, submit, stop, edit, recheck, dismiss, review, abandonRetry } = drafts.read(props)
+  const { draft, busy, pending, recoveryNotice, submit, stop, edit, recheck, dismiss, review, abandonRetry,
+    touch, select, saving } = drafts.read(props)
   const composing = useRef(false)
   const editor = useRef<HTMLTextAreaElement>(null)
   const project = snapshot?.projects.find(p => p.id === projectId)
   const visible = !!snapshot && !!project && (!threadId || sameTarget(snapshot.target, { projectId, threadId }))
   const ready = project?.available && connection === "connected" && !!snapshot?.runtime.generation
-  const canSend = ready && !busy && !draft.reviewThread && !!draft.text.trim()
+  const canSend = ready && !busy && (!draft.saving || activeTurnId) && !draft.reviewThread && !!draft.text.trim()
   const warning = snapshot && siblingWarning(snapshot.summaries, { projectId, threadId: threadId ?? "" })
+  const latest = snapshot?.turns.items[0]
+  const prediction = snapshot?.prediction
+  const suggestion = ready && !activeTurnId && !busy && !draft.text && prediction && threadId &&
+    sameTarget(prediction.target, { projectId, threadId }) && latest?.state === "completed" &&
+    latest.id === prediction.sourceTurnId && latest.id !== draft.touched ? prediction.text : undefined
+  function accept() {
+    if (!suggestion || composing.current) return
+    touch(latest?.id)
+    edit(suggestion)
+    editor.current?.focus()
+  }
 
   useLayoutEffect(() => { composing.current = false }, [projectId, threadId])
   useLayoutEffect(() => {
@@ -41,18 +54,25 @@ export function Composer(props: ComposerProps) {
         <button onClick={abandonRetry} title="Keep this text for a new chat">Abandon retry</button>}
     </div>}
     {visible && <div className="compose">
+      {suggestion && <button className="tip" aria-label="Accept suggested prompt" tabIndex={-1} onClick={accept}>
+        <span className="cut">{suggestion}</span><kbd>Tab</kbd><kbd>Tap</kbd></button>}
       <textarea key={JSON.stringify([projectId, threadId])} ref={editor} aria-label="Message Codex"
-        placeholder={threadId ? "Ask for follow-up changes" : "Message Codex"} autoComplete="off"
-        value={draft.text} rows={1} onChange={event => edit(event.target.value)}
-        onCompositionStart={() => { composing.current = true }}
+        placeholder={suggestion ? "" : threadId ? "Ask for follow-up changes" : "Message Codex"} autoComplete="off"
+        value={draft.text} rows={1} onChange={event => { touch(latest?.id); edit(event.target.value) }}
+        onCompositionStart={() => { composing.current = true; touch(latest?.id) }}
         onCompositionEnd={() => { composing.current = false }}
         onKeyDown={event => {
-          if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229 ||
-            composing.current || matchMedia("(max-width: 720px), (pointer: coarse)").matches) return
+          if (event.nativeEvent.isComposing || event.keyCode === 229 || composing.current) return
+          if (event.key === "Escape") touch(latest?.id)
+          if (event.key === "Tab" && !event.shiftKey && suggestion) { event.preventDefault(); accept(); return }
+          if (event.key !== "Enter" || event.shiftKey || matchMedia("(max-width: 720px), (pointer: coarse)").matches) return
           event.preventDefault()
           if (canSend && !draft.retry && !event.repeat) void submit()
         }} />
-      <div className="row">
+      <div className="row composer-actions">
+        <ModelPicker key={JSON.stringify([projectId, threadId])} projectId={projectId} threadId={threadId}
+          update={snapshot?.choiceChange} local={draft.choice} select={select} saving={saving}
+          ready={!!ready} busy={!!busy || !!draft.saving} />
         <span className="fill" />
         {activeTurnId && <button className="stop" disabled={!ready || busy} onClick={stop}>
           <Square size={13} fill="currentColor" />Stop</button>}

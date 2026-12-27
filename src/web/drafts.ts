@@ -1,4 +1,4 @@
-import { operationIdSchema, pageSchema, receiptSchema, turnSchema, type Receipt, type Send, type Target } from "../shared/api"
+import { operationIdSchema, pageSchema, receiptSchema, turnSchema, type Choice, type Receipt, type Send, type Target } from "../shared/api"
 import { ApiError, message, request } from "./client"
 import type { Workspace } from "./workspace"
 
@@ -13,6 +13,9 @@ export type ComposerProps = {
 
 type Draft = {
   text: string
+  choice?: Choice
+  saving?: boolean
+  touched?: string
   notice?: string
   retry?: boolean
   retryThread?: string
@@ -179,9 +182,10 @@ export function createDrafts(render: () => void) {
     const { projectId, threadId, activeTurnId } = view
     const key = keyOf(projectId, threadId)
     const draft = get(key)
-    if (!draft.text.trim() || draft.reviewThread || busy(key)) return
+    if (!draft.text.trim() || draft.reviewThread || busy(key) || (draft.saving && !activeTurnId)) return
     const opId = crypto.randomUUID()
-    const input = { opId, projectId, threadId: threadId ?? draft.retryThread, expectedTurnId: activeTurnId, text: draft.text }
+    const input = { opId, projectId, threadId: threadId ?? draft.retryThread, expectedTurnId: activeTurnId, text: draft.text,
+      choice: threadId || activeTurnId ? undefined : draft.choice }
     const op: Operation = { opId, key, input, posting: true }
     operations.push(op)
     saveOutstanding(operations)
@@ -257,6 +261,11 @@ export function createDrafts(render: () => void) {
           view.onCreated({ projectId, threadId })
         },
         dismiss() { recoveryNotice = ""; render() },
+        select(choice?: Choice) { drafts.set(key, { ...get(key), choice }); render() },
+        saving(saving: boolean) { drafts.set(key, { ...get(key), saving }); render() },
+        touch(turnId?: string) {
+          if (turnId && get(key).touched !== turnId) { drafts.set(key, { ...get(key), touched: turnId }); render() }
+        },
         edit(text: string) { drafts.set(key, { ...get(key), text }); render() },
         recheck() { if (pending) { pending.failed = false; void check(pending); render() } },
       }

@@ -38,8 +38,17 @@ export const turnSchema = z.strictObject({
 })
 export type Turn = z.infer<typeof turnSchema>
 
-export const choiceSchema = z.strictObject({ model: z.string(), effort: z.string() })
+const option = z.string().min(1)
+export const choiceSchema = z.strictObject({ model: option, effort: option })
 export type Choice = z.infer<typeof choiceSchema>
+export const modelQuerySchema = z.strictObject({ projectId: option.optional(), threadId: option.optional() })
+  .refine(query => !query.threadId || !!query.projectId)
+export const setChoiceSchema = z.strictObject({ projectId: option, threadId: option, choice: choiceSchema })
+export const modelOptionsSchema = z.strictObject({
+  models: z.array(z.strictObject({ model: option, name: option, efforts: z.array(option).min(1), defaultEffort: option })),
+  effective: choiceSchema, fallback: z.boolean(),
+})
+export type ModelOptions = z.infer<typeof modelOptionsSchema>
 
 export const failureSchema = z.strictObject({
   code: z.string(),

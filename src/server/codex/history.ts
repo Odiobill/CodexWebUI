@@ -303,7 +303,7 @@ export function createHistory(current: () => Rpc | null, requireRegistration: (i
       })
     },
 
-    async resume(target: Target): Promise<void> {
+    async resume(target: Target) {
       return serialized(target, async (rpc, reserved) => {
         const { threadId } = target
         const project = await requireRegistration(target.projectId)
@@ -321,6 +321,7 @@ export function createHistory(current: () => Rpc | null, requireRegistration: (i
         if (resumed.id !== threadId || !belongs(resumed, project.path)) throw unknown()
         if (resumed.status.type === "active") throw new HistoryError(409, "Thread has active work")
         reserved.set(threadId, "held")
+        return candidate
       })
     },
 

@@ -5,7 +5,7 @@ import { createLive } from "./live.js"
 import { createRequests } from "./codex/requests.js"
 import { createTurns } from "./codex/turns.js"
 import type { FastifyInstance } from "fastify"
-import { historyQuerySchema, operationIdSchema, stopSchema, threadSearchSchema, type Send } from "../shared/api.js"
+import { historyQuerySchema, modelQuerySchema, operationIdSchema, setChoiceSchema, stopSchema, threadSearchSchema, type Send } from "../shared/api.js"
 import { createHistory, HistoryError } from "./codex/history.js"
 
 declare module "fastify" {
@@ -17,12 +17,12 @@ declare module "fastify" {
   }
 }
 
-export function installHistory(app: FastifyInstance, db: DatabaseSync, origin: string) {
+export function installHistory(app: FastifyInstance, db: DatabaseSync, origin: string, verifiedPredictions = false) {
   const history = createHistory(() => app.runtime.current, app.projects.requireRegistration)
   app.decorate("history", history)
   // Observe terminal frames while the submission still owns its target.
   app.decorate("live", createLive(app, db, origin))
-  const turns = createTurns(app, createOperations(db))
+  const turns = createTurns(app, createOperations(db), db, verifiedPredictions)
   app.decorate("turns", turns)
   app.decorate("requests", createRequests(app))
   app.requests.subscribe(app.live.publish)
@@ -35,6 +35,18 @@ export function installHistory(app: FastifyInstance, db: DatabaseSync, origin: s
         return reply.code(error.statusCode).send({ code: "project", message: error.message, retryable: false })
       }
       throw error
+    })
+    routes.get("/api/models", async request => {
+      const input = modelQuerySchema.safeParse(request.query)
+      if (!input.success) throw new HistoryError(400, "Invalid model request")
+      const { projectId, threadId } = input.data
+      return turns.choices(projectId ? { projectId, threadId } : undefined)
+    })
+    routes.put("/api/choice", async request => {
+      const input = setChoiceSchema.safeParse(request.body)
+      if (!input.success) throw new HistoryError(400, "Invalid choice")
+      const { choice, ...target } = input.data
+      return turns.choose(target, choice)
     })
     routes.get("/api/snapshot", async request => {
       const input = snapshotQuerySchema.safeParse(request.query)

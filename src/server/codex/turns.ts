@@ -1,27 +1,118 @@
+import type { DatabaseSync } from "node:sqlite"
 import type { FastifyInstance } from "fastify"
 import { z } from "zod"
-import { sendSchema, type Receipt, type Send, type Target } from "../../shared/api.js"
+import { sendSchema, type Choice, type ModelOptions, type Receipt, type Send, type Target } from "../../shared/api.js"
 import type { createOperations } from "../operations.js"
 import { HistoryError } from "./history.js"
+import { createPredictions } from "./predictions.js"
 import type { Rpc } from "./transport.js"
 
 const id = z.string().min(1)
 const started = z.object({ thread: z.object({ id, cwd: z.string() }) })
 const turn = z.object({ id, status: z.string().optional() })
 const completed = z.object({ threadId: id, turn })
-type Work = Target & { rpc: Rpc; turnId?: string; completed?: string }
+type Work = Target & { rpc: Rpc; turnId?: string; completed?: z.infer<typeof turn> }
+
+const config = z.object({ config: z.object({
+  model: id.nullish(), model_reasoning_effort: id.nullish(), model_provider: id.nullish(),
+}) })
+const modelPage = z.object({
+  data: z.array(z.object({
+    model: id, displayName: z.string().optional(), isDefault: z.boolean().optional(), hidden: z.boolean().optional(),
+    defaultReasoningEffort: id, supportedReasoningEfforts: z.array(z.object({ reasoningEffort: id })),
+  })),
+  nextCursor: id.nullish(),
+})
+
+type NativeSettings = { model?: string | null; reasoningEffort?: string | null }
+
+async function catalog(rpc: Rpc, cwd?: string, thread?: NativeSettings, saved?: Choice): Promise<ModelOptions> {
+  const models: ModelOptions["models"] = []
+  let preferred: string | undefined
+  let cursor: string | null = null
+  const seen = new Set<string>()
+  try {
+    const settings = config.parse(await rpc.call("config/read", { cwd, includeLayers: false })).config
+    do {
+      const page = modelPage.parse(await rpc.call("model/list", { cursor, modelProvider: settings.model_provider }))
+      for (const row of page.data) {
+        if (row.hidden) continue
+        const efforts = row.supportedReasoningEfforts.map(e => e.reasoningEffort)
+        if (!efforts.length) continue
+        if (row.isDefault) preferred = row.model
+        models.push({ model: row.model, name: row.displayName || row.model, efforts,
+          defaultEffort: efforts.includes(row.defaultReasoningEffort) ? row.defaultReasoningEffort : efforts[0] })
+      }
+      cursor = page.nextCursor ?? null
+      if (cursor && seen.has(cursor)) throw new Error()
+      if (cursor) seen.add(cursor)
+    } while (cursor)
+    if (!models.length) throw new Error()
+    const find = (model?: string | null) => models.find(m => m.model === model)
+    const model = find(saved?.model) ?? find(thread?.model) ?? find(settings.model) ?? find(preferred) ?? models[0]
+    const threadEffort = !thread?.model || thread.model === model.model ? thread?.reasoningEffort : null
+    const defaultEffort = !settings.model || settings.model === model.model ? settings.model_reasoning_effort : null
+    const effort = [saved?.model === model.model ? saved.effort : null, threadEffort, defaultEffort]
+      .find((e): e is string => !!e && model.efforts.includes(e)) ?? model.defaultEffort
+    const requested = saved ?? { model: thread?.model ?? settings.model, effort: thread?.reasoningEffort ?? defaultEffort }
+    const fallback = (!!requested.model && requested.model !== model.model) || (!!requested.effort && requested.effort !== effort)
+    return { models, effective: { model: model.model, effort }, fallback }
+  } catch {
+    throw new HistoryError(503, "Model list unavailable. Try again shortly.", true)
+  }
+}
+
+function validate(options: ModelOptions, choice: Choice) {
+  if (!options.models.some(m => m.model === choice.model && m.efforts.includes(choice.effort))) {
+    throw new HistoryError(400, "Model or reasoning effort unavailable. Refresh and choose again.")
+  }
+}
 
 function stale() {
   return new HistoryError(409, "Turn changed. Refresh the conversation.")
 }
 
-export function createTurns(app: FastifyInstance, operations: ReturnType<typeof createOperations>) {
+export function createTurns(app: FastifyInstance, operations: ReturnType<typeof createOperations>, db: DatabaseSync,
+  verifiedPredictions = false) {
+  const predictions = createPredictions(app, verifiedPredictions)
+  const stored = db.prepare("SELECT model, effort FROM choices WHERE projectId=? AND threadId=?")
+  const upsert = db.prepare(`INSERT INTO choices VALUES (?, ?, ?, ?)
+    ON CONFLICT(projectId, threadId) DO UPDATE SET model=excluded.model, effort=excluded.effort`)
   const work = new Map<string, Work>()
   const locks = new Set<string>()
   const projects = new Map<string, string>()
 
   function verify(rpc: Rpc) {
     if (app.runtime.current !== rpc) throw new HistoryError(503, "Codex restarted", true)
+  }
+
+  function remember(target: Target, choice: Choice) {
+    upsert.run(target.projectId, target.threadId, choice.model, choice.effort)
+    app.live.publish({ type: "choice", target, choice })
+  }
+
+  async function choices(target?: { projectId: string; threadId?: string }): Promise<ModelOptions> {
+    const rpc = app.runtime.current
+    if (!rpc) throw new HistoryError(503, "Codex is offline", true)
+    const project = target && await app.projects.requireProject(target.projectId)
+    const thread = target?.threadId && project
+      ? await app.history.check({ projectId: project.id, threadId: target.threadId }, rpc) : undefined
+    const saved = target?.threadId ? stored.get(target.projectId, target.threadId) as Choice | undefined : undefined
+    const options = await catalog(rpc, project?.path, thread, saved)
+    if (project) await app.projects.requireProject(project.id)
+    verify(rpc)
+    return options
+  }
+
+  async function choose(target: Target, choice: Choice) {
+    if (locks.has(target.threadId)) throw stale()
+    locks.add(target.threadId)
+    try {
+      const options = await choices(target)
+      validate(options, choice)
+      remember(target, choice)
+      return { ...options, effective: choice, fallback: false }
+    } finally { locks.delete(target.threadId) }
   }
 
   function requireActive(target: Target, turnId: string, rpc: Rpc) {
@@ -31,11 +122,15 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
     }
   }
 
-  async function release(current: Work) {
+  async function release(current: Work, status?: string) {
     if (work.get(current.threadId) !== current) return
     work.delete(current.threadId)
     app.requests.release(current.rpc, current.threadId)
     if (app.runtime.current === current.rpc) {
+      if (status === "completed" && current.turnId) {
+        const { threadId, projectId } = current
+        void predictions.predict({ threadId, projectId }, current.turnId)
+      }
       // The mutation already completed. A cleanup error must never turn it into a retry.
       await app.history.release(current).catch(() => {})
     }
@@ -51,8 +146,8 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
     if (!event.success) return
     const current = work.get(event.data.threadId)
     if (!current || current.rpc !== rpc) return
-    if (!current.turnId) current.completed = event.data.turn.id
-    else if (current.turnId === event.data.turn.id) void release(current)
+    if (!current.turnId) current.completed = event.data.turn
+    else if (current.turnId === event.data.turn.id) void release(current, event.data.turn.status)
   })
 
   async function submit(raw: Send): Promise<Receipt> {
@@ -78,6 +173,8 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
       }
       const project = await app.projects.requireProject(projectId)
       verify(rpc)
+      if (!threadId && choice) validate(await catalog(rpc, project.path), choice)
+      verify(rpc)
       if (!threadId) {
         phase = "create"
         operations.save(opId, phase, "pending")
@@ -102,31 +199,49 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
         return operations.save(opId, phase, "accepted", threadId, response.turnId)
       }
       if (work.has(threadId)) throw stale()
+      predictions.cancel(threadId)
+      let native: NativeSettings | undefined
       if (input.threadId) {
         if (operations.retryEmpty(target)) {
           const thread = await app.history.checkStarted(target, rpc)
-          if (thread.status.type !== "idle" || thread.preview.trim()) await app.history.resume(target)
+          native = thread.status.type !== "idle" || thread.preview.trim() ? await app.history.resume(target) : thread
         } else {
-          await app.history.resume(target)
+          native = await app.history.resume(target)
         }
       }
       verify(rpc)
       current = { ...target, rpc }
       work.set(threadId, current)
+      let override = choice
+      let fallback = false
+      if (native) {
+        const saved = stored.get(projectId, threadId) as Choice | undefined
+        if (choice) validate(await catalog(rpc, project.path), choice)
+        else if (saved || native.model || native.reasoningEffort) {
+          // Keep the native session's settings unless an explicit selection
+          // needs validating or a complete listing proves an option vanished.
+          const listing = catalog(rpc, project.path, native, saved)
+          const options = saved ? await listing : await listing.catch(() => undefined)
+          fallback = !!options?.fallback
+          if (saved || fallback) override = options?.effective
+        }
+      }
       await app.projects.requireProject(projectId)
       verify(rpc)
       phase = "start"
+      if (choice) remember(target, choice)
+      if (fallback && override) app.live.publish({ type: "choice", target, choice: override, fallback })
       operations.save(opId, phase, "pending", threadId)
       sent = true
-      const result = await rpc.call("turn/start", { ...params, ...choice })
+      const result = await rpc.call("turn/start", { ...params, ...override })
       const response = z.object({ turn }).parse(result).turn
       current.turnId = response.id
       const receipt = operations.save(opId, phase, "accepted", threadId, response.id)
-      if (current.completed !== response.id && app.runtime.current === rpc) {
+      if (current.completed?.id !== response.id && app.runtime.current === rpc) {
         app.live.accepted(target, result, input)
       }
-      if (current.completed === response.id || (response.status && response.status !== "inProgress")) {
-        await release(current)
+      if (current.completed?.id === response.id || (response.status && response.status !== "inProgress")) {
+        await release(current, current.completed?.id === response.id ? current.completed.status : response.status)
       }
       return receipt
     } catch (error) {
@@ -190,7 +305,7 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
   }
 
   return {
-    submit, stop, lookup,
+    submit, stop, lookup, choices, choose,
     active: (threadId: string) => work.get(threadId)?.turnId,
     target(threadId: string): Target | undefined {
       const current = work.get(threadId)

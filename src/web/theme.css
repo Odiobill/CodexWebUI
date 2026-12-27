@@ -202,3 +202,25 @@ footer .warning { margin: 0 0 12px }
   .compose textarea { min-height: 45px; font-size: 16px }
   .compose .send { width: 40px; height: 40px }
 }
+.composer-actions { flex-wrap: wrap }
+.model-controls { min-width: 0; flex: 1 1 115px; max-width: max-content }
+.choose {
+  position: relative; display: flex; align-items: center; min-width: 0; gap: 5px;
+  font-size: 13px; font-weight: 500; padding: 8px 6px; border-radius: 8px; color: var(--sub);
+}
+.choose:hover { background: var(--fog) }
+.choose:focus-within { outline: 2px solid var(--a); outline-offset: -2px }
+.choose select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer }
+.choose:has(:disabled) { opacity: .58 }
+.picker-note { flex-basis: 100%; order: 1; margin: 4px }
+.compose .tip {
+  position: absolute; max-width: calc(100% - 32px); padding: 3px 4px;
+  color: var(--muted); line-height: 1.45; font-size: 15.5px;
+}
+.tip kbd { font: inherit; font-size: 12px; border-radius: 5px; border: 1px solid var(--line); padding: 1px 5px }
+.tip kbd:last-child { display: none }
+@media (max-width: 720px), (pointer: coarse) {
+  .choose { padding: 10px 4px; gap: 3px }
+  .choose svg:first-child, .tip kbd:first-of-type { display: none }
+  .tip kbd:last-child { display: block; color: var(--a); background: var(--sel); border-color: transparent }
+}

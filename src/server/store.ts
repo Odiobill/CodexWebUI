@@ -43,6 +43,13 @@ const migrations = [
       PRIMARY KEY (projectId, threadId)
     );
   `,
+  `
+    CREATE TABLE choices (
+      projectId TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      threadId TEXT NOT NULL, model TEXT NOT NULL, effort TEXT NOT NULL,
+      PRIMARY KEY (projectId, threadId)
+    );
+  `,
 ]
 
 function migrate(db: DatabaseSync) {

@@ -17,13 +17,14 @@ declare module "fastify" {
 export function buildApp(config: Config, db: DatabaseSync, options: {
   busy?: (id: string) => boolean
   runtime?: boolean
+  verifiedPredictions?: boolean
 } = {}): FastifyInstance {
   const app = Fastify()
   installAuth(app, db, config)
   installProjects(app, db, id => app.turns.busy(id) || !!options.busy?.(id))
   const runtime = new Runtime(config)
   app.decorate("runtime", runtime)
-  installHistory(app, db, config.origin)
+  installHistory(app, db, config.origin, options.verifiedPredictions)
   app.addHook("onClose", () => runtime.close())
   if (options.runtime) {
     app.addHook("onReady", async () => { void runtime.retry() })

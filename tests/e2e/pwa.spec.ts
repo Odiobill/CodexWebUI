@@ -12,9 +12,14 @@ async function manifestDisplay(page: Page) {
   await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute("content", manifest.theme_color)
   expect(manifest.icons).toEqual(expect.arrayContaining([
     expect.objectContaining({ sizes: "192x192" }),
-    expect.objectContaining({ sizes: "512x512" }),
+    expect.objectContaining({ sizes: "512x512", src: expect.any(String) }),
     expect.objectContaining({ sizes: "512x512", purpose: "maskable" }),
   ]))
+  const large = manifest.icons.filter((icon: { sizes: string }) => icon.sizes === "512x512")
+  const standard = large.find((icon: { purpose?: string }) => (icon.purpose ?? "any") === "any")
+  const maskable = large.find((icon: { purpose?: string }) => icon.purpose === "maskable")
+  expect(standard?.src).toEqual(expect.any(String))
+  expect(standard.src).not.toBe(maskable.src)
   for (const { src, sizes } of manifest.icons) {
     expect(await page.evaluate(async url => {
       const icon = new Image()

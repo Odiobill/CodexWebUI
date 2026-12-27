@@ -120,12 +120,11 @@ it("issues a host-only opaque cookie and keeps credentials out of SQLite and log
   }
 })
 
-it("invalidates sessions on password reset and at day 30", async () => {
+it("invalidates sessions at day 30", async () => {
   await setPassword()
   const start = Date.now()
   vi.setSystemTime(start)
   const first = await device()
-  const second = await device()
   function validAfter(elapsed: number) {
     vi.setSystemTime(start + elapsed)
     return app.auth.valid(first.id)
@@ -134,12 +133,15 @@ it("invalidates sessions on password reset and at day 30", async () => {
   expect((await session(first.cookie)).statusCode).toBe(200)
   expect(validAfter(30 * 86400000)).toBe(false)
   expect((await session(first.cookie)).statusCode).toBe(401)
-  vi.useRealTimers()
-  async function statusesAfterReset() {
-    await setPassword()
-    return Promise.all([first, second].map(async item => (await session(item.cookie)).statusCode))
-  }
-  expect(await statusesAfterReset()).toEqual([401, 401])
+})
+
+it("revokes both live sessions on password reset", async () => {
+  await setPassword()
+  const devices = [await device(), await device()]
+  const statuses = () => Promise.all(devices.map(async item => (await session(item.cookie)).statusCode))
+  expect(await statuses()).toEqual([200, 200])
+  await setPassword()
+  expect(await statuses()).toEqual([401, 401])
 })
 
 it("requires the exact origin and the current device nonce for mutations", async () => {

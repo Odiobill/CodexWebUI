@@ -18,6 +18,7 @@ export interface Fixture {
   password: string
   projectId: string
   offline(value: boolean): void
+  restartAfterLostReceipt(): Promise<void>
   close(): Promise<void>
 }
 
@@ -76,7 +77,17 @@ export async function startFixture(): Promise<Fixture> {
     const project = await session.register("Gateway " + "extended-".repeat(10), await session.preview(cwd, false))
     await app.listen({ host, port: 0 })
     port = (app.server.address() as AddressInfo).port
-    return { origin, root, app, password, projectId: project.id, offline, close }
+    async function restartAfterLostReceipt() {
+      await app!.close()
+      // Model a service crash before it saved the native acknowledgement.
+      db!.exec("UPDATE operations SET state='pending', turnId=NULL, settledAt=NULL")
+      db!.close()
+      db = openStore(config.stateDir)
+      app = buildApp(config, db, { runtime: true })
+      await app.listen({ host, port: 0 })
+      port = (app.server.address() as AddressInfo).port
+    }
+    return { origin, root, get app() { return app! }, password, projectId: project.id, offline, restartAfterLostReceipt, close }
   } catch (error) {
     await close()
     throw error

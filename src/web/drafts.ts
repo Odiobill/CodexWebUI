@@ -24,6 +24,7 @@ type Draft = {
   notice?: string
   retry?: boolean
   retryThread?: string
+  missingThread?: boolean
   reviewThread?: string
   stopping?: boolean
 }
@@ -88,7 +89,7 @@ export function createDrafts(render: () => void) {
   const empty = (key: string) => !get(key).text && !get(key).files.length
   const busy = (key: string) => get(key).stopping || operations.some(op => !op.key || op.key === key)
 
-  function finish(op: Operation, result: Receipt, failure?: string, visibleHistory = false) {
+  function finish(op: Operation, result: Receipt, failure?: string, history?: "visible" | "missing") {
     if (!view || !operations.includes(op)) return
     window.clearTimeout(op.timer)
     const { state, threadId } = result
@@ -118,13 +119,16 @@ export function createDrafts(render: () => void) {
       } else view.workspace.refresh()
     } else {
       const destination = threadId && keyOf(projectId, threadId)
-      const reviewThread = first && visibleHistory ? threadId : undefined
+      const reviewThread = first && history === "visible" ? threadId : undefined
+      const missingThread = first && history === "missing"
       const move = current && reviewThread && destination && !drafts.has(destination)
       if (move) drafts.delete(key)
       drafts.set(move ? destination : key, { ...draft,
-        retryThread: first && !reviewThread ? threadId ?? draft.retryThread : undefined,
+        missingThread,
+        retryThread: first && !reviewThread && !missingThread ? threadId ?? draft.retryThread : undefined,
         reviewThread: move ? undefined : reviewThread, retry: true,
-        notice: failure ?? (state === "rejected" ? "Message rejected. Review and retry."
+        notice: missingThread ? "The original chat could not be found. Check history first. A new chat could duplicate your message."
+          : failure ?? (state === "rejected" ? "Message rejected. Review and retry."
           : "Delivery uncertain. Check history before retrying. A retry could duplicate your message.") })
       if (move && threadId) view.onCreated({ projectId, threadId })
       else if (current && !op.input && first) view.onDraft?.(projectId)
@@ -170,20 +174,21 @@ export function createDrafts(render: () => void) {
       // history by client ID, never by similar text or by timestamp.
       const projectId = input?.projectId ?? result.projectId
       const threadId = result.threadId ?? input?.threadId
-      let visibleHistory = false
+      let historyState: "visible" | "missing" | undefined
       if (result.state === "uncertain" && projectId && threadId &&
         view.workspace.snapshot?.projects.some(p => p.id === projectId && p.available)) {
         const path = "/api/projects/" + encodeURIComponent(projectId) + "/threads/" + encodeURIComponent(threadId)
         try {
           const history = pageSchema(turnSchema).parse(await request(path, { signal }))
-          visibleHistory = history.items.some(t => t.items.some(i => i.type === "userMessage"))
+          if (history.items.some(t => t.items.some(i => i.type === "userMessage"))) historyState = "visible"
           const match = history.items.find(t => t.items.some(i => i.type === "userMessage" && i.clientId === opId))
           if (match) result = { ...result, threadId, turnId: match.id, state: "accepted" }
         } catch (e) {
           if (!(e instanceof ApiError && e.status === 404)) throw e
+          historyState = "missing"
         }
       }
-      finish(op, result, undefined, visibleHistory)
+      finish(op, result, undefined, historyState)
     } catch {
       op.failed = true
       if (view) render()
@@ -195,7 +200,8 @@ export function createDrafts(render: () => void) {
     const { projectId, threadId, activeTurnId } = view
     const key = keyOf(projectId, threadId)
     const draft = get(key)
-    if ((!draft.text.trim() && !(threadId && draft.files.length)) || draft.reviewThread || busy(key) || (draft.saving && !activeTurnId)) return
+    if ((!draft.text.trim() && !(threadId && draft.files.length)) || draft.reviewThread || draft.missingThread ||
+        busy(key) || (draft.saving && !activeTurnId)) return
     const opId = crypto.randomUUID()
     const input = { opId, projectId, threadId: threadId ?? draft.retryThread, expectedTurnId: activeTurnId, text: draft.text,
       choice: threadId || activeTurnId ? undefined : draft.choice }
@@ -209,7 +215,7 @@ export function createDrafts(render: () => void) {
       if (result.state === "accepted" || result.state === "rejected") return finish(op, result)
     } catch (e) {
       if (e instanceof ApiError && e.status >= 400 && e.status < 500) {
-        return finish(op, { opId, state: "rejected" }, message(e))
+        return finish(op, { opId, state: "rejected" }, message(e), e.status === 404 ? "missing" : undefined)
       }
     }
     op.posting = false
@@ -251,15 +257,31 @@ export function createDrafts(render: () => void) {
       view = undefined
       for (const op of operations) window.clearTimeout(op.timer)
     },
-    read({ projectId, threadId }: ComposerProps) {
+    read({ projectId, threadId, workspace: { snapshot } }: ComposerProps) {
       const key = keyOf(projectId, threadId)
-      const pending = operations.find(op => !op.key || op.key === key)
+      const pending = operations.find(op => !op.key || op.key === key || (!op.input && op.origin === key))
+      const needsReview = snapshot?.unresolved?.some(row => row.projectId === projectId &&
+        (row.threadId === threadId || (!threadId && row.firstSend)))
+      const reviews = (snapshot?.unresolved ?? []).flatMap(row => {
+        const project = snapshot?.projects.find(p => p.id === row.projectId && p.available)
+        if (!project || operations.some(op => op.opId === row.opId)) return []
+        const destination = keyOf(project.id, row.firstSend ? undefined : row.threadId)
+        const title = snapshot?.summaries.find(s => s.projectId === project.id && s.threadId === row.threadId)?.title
+        const name = project.name + " · " + (title || row.threadId || "New chat")
+        return [{ opId: row.opId, name, checkDelivery() {
+          if (!ready() || busy(destination)) return
+          const op: Operation = { opId: row.opId, key: destination, origin: selected() }
+          operations.push(op)
+          void check(op)
+          render()
+        } }]
+      })
       return {
-        draft: get(key), busy: busy(key), pending, recoveryNotice, submit, stop,
+        draft: get(key), busy: busy(key), pending, recoveryNotice, submit, stop, reviews, needsReview,
         abandonRetry() {
           const draft = get(key)
-          if (!draft.reviewThread || busy(key)) return
-          drafts.set(key, { text: draft.text, files: draft.files })
+          if ((!draft.reviewThread && !draft.missingThread) || busy(key)) return
+          drafts.set(key, { text: draft.text, files: draft.files, choice: draft.choice })
           render()
         },
         review() {

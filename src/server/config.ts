@@ -1,4 +1,4 @@
-import { isIPv4, isIPv6 } from "node:net"
+import { isIPv4, isIPv6, SocketAddress } from "node:net"
 import { homedir } from "node:os"
 import { join } from "node:path"
 
@@ -17,7 +17,7 @@ function isPrivateHost(host: string): boolean {
       (first === 172 && second >= 16 && second <= 31) ||
       (first === 192 && second === 168)
   }
-  return isIPv6(host) && (host === "::1" || /^f[cd]/i.test(host))
+  return isIPv6(host) && (host === "::1" || /^f[cd][0-9a-f]{2}:/i.test(host))
 }
 
 export function readConfig(env: NodeJS.ProcessEnv): Config {
@@ -26,7 +26,8 @@ export function readConfig(env: NodeJS.ProcessEnv): Config {
     throw new Error("ORIGIN must be an HTTPS origin")
   }
 
-  const host = env.HOST ?? "127.0.0.1"
+  const raw = env.HOST ?? "127.0.0.1"
+  const host = isIPv6(raw) ? new SocketAddress({ family: "ipv6", address: raw }).address : raw
   if (!isPrivateHost(host)) throw new Error("HOST must be a private IP address")
 
   const port = Number(env.PORT ?? "8787")

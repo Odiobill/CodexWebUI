@@ -502,3 +502,22 @@ it("keeps off-page completion IDs through refresh, a live handoff and a read on 
     expect(result.unread).toEqual([])
   }
 })
+
+it("keeps the latest file approval paths on reconnect and discards native diffs", async () => {
+  await submit()
+  const context = { threadId: a.threadId, turnId }
+  const file = (path: string, type: string, move_path?: string) => ({ path, kind: { type, move_path }, diff: "private diff" })
+  notify("item/started", { ...context, item: { id: "file", type: "fileChange", status: "inProgress",
+    changes: [file("one", "add"), file("gone", "delete")] } })
+  ask()
+  const initial = await snapshot()
+  expect(initial.turns.items[0].items.find(i => i.id === "file")?.text).toBe("Add one\nDelete gone")
+  notify("item/fileChange/patchUpdated", { ...context, itemId: "file",
+    changes: [file("one", "add"), file("old", "update", "new"), file("two", "update"), file("removed", "delete")] })
+  const fresh = await snapshot()
+  expect(fresh.pending).toMatchObject([{ kind: "file", scope: { itemId: "file" } }])
+  expect(fresh.turns.items[0].items.find(i => i.id === "file")?.text).toBe("Add one\nMove old → new\nUpdate two\nDelete removed")
+  expect(JSON.stringify(fresh)).not.toContain("private diff")
+  notify("item/fileChange/patchUpdated", { ...context, itemId: "file", changes: [file("one", "add")] })
+  expect((await snapshot()).turns.items[0].items.find(i => i.id === "file")?.text).toBe("Add one")
+})

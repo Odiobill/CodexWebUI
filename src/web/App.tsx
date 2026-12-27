@@ -91,7 +91,7 @@ function WorkspaceView({ theme, appearance, logout, error }: Props) {
   // may only have a title in the search result or the previous sidebar page.
   const previous = picked && target && sameTarget(picked.target, target) ? picked.title : undefined
   let title = project ? "New chat" : "Projects"
-  if (target) title = "Opening chat…"
+  if (target) title = workspace.historyError ? previous ?? "Conversation unavailable" : "Opening chat…"
   if (verified) {
     title = (summary && summary.title) || previous || snapshot.turns.items
       .findLast(turn => turn.items.some(item => item.type === "userMessage"))?.items
@@ -178,6 +178,10 @@ function WorkspaceView({ theme, appearance, logout, error }: Props) {
       </div>}
       {project && !project.available && <div className="warning row" role="status">
         <span className="fill">Project unavailable</span><button onClick={() => setDialog(project)}>Reconnect directory</button>
+      </div>}
+      {target && workspace.historyError && <div className="empty" role="alert">
+        <span>{workspace.historyError}</span>
+        <button onClick={workspace.refresh}>Retry history</button>
       </div>}
       {verified && <Conversation workspace={workspace} target={target} covered={(mobile && visible) || dialog !== undefined} />}
       {!snapshot && connection === "connecting" && <div className="empty" role="status">Connecting…</div>}

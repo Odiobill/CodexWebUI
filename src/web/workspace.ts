@@ -26,6 +26,7 @@ type State = {
   connection: "connecting" | "connected" | "offline"
   stale?: boolean
   invalid?: Target
+  historyError?: string
   error?: string
 }
 
@@ -75,6 +76,7 @@ function subscribe(render: (state: State) => void) {
     update({ connection: "connecting", snapshot: state.snapshot, stale: state.stale })
     try {
       let invalid: Target | undefined
+      let historyError: string | undefined
       let fresh: Snapshot
       try {
         const query = selected ? "?" + new URLSearchParams({
@@ -87,8 +89,9 @@ function subscribe(render: (state: State) => void) {
         // not discard a good link or the last readable conversation.
         if (e.status !== 503) invalid = selected
         fresh = snapshotSchema.parse(await request("/api/snapshot", { signal }))
-        if (!invalid) {
-          if (fresh.runtime.generation) throw e
+        if (!invalid && fresh.runtime.generation) {
+          historyError = message(e)
+        } else if (!invalid) {
           const previous = state.snapshot
           if (previous && sameTarget(previous.target, selected) && fresh.projects.some(p => p.id === selected.projectId)) {
             fresh = { ...fresh, target: selected, turns: previous.turns }
@@ -100,7 +103,7 @@ function subscribe(render: (state: State) => void) {
       buffer = undefined
       attempts = 0
       if (fresh.target && !snapshot.target) invalid = fresh.target
-      update({ connection: "connected", snapshot, invalid })
+      update({ connection: "connected", snapshot, invalid, historyError })
     } catch (e) {
       if (signal.aborted) return
       if (e instanceof Gap) void refresh()

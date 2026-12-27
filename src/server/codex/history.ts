@@ -23,6 +23,11 @@ const thread = z.object({
 })
 const metadata = z.object({ thread })
 const input = z.object({ type: z.string(), text: z.string().optional(), url: z.string().optional() })
+// Diffs stay with Codex. Both stored items and live patch replacements
+// supply the same array of affected paths.
+const changes = z.array(z.object({
+  path: z.string(), kind: z.object({ type: z.enum(["add", "delete", "update"]), move_path: z.string().nullish() }),
+}))
 const nativeItem = z.preprocess(value => {
   // Only public summaries are displayable. Reasoning content is a private
   // string array, distinct from the structured input parts of user messages.
@@ -34,6 +39,7 @@ const nativeItem = z.preprocess(value => {
   clientId: z.string().nullish(),
   id: z.string().min(1), type: z.string().min(1), text: z.string().optional(),
   content: z.array(input).optional(), command: z.string().optional(),
+  changes: changes.optional(),
   aggregatedOutput: z.string().nullish(), exitCode: z.int().nullish(), status: z.string().optional(),
   query: z.string().optional(), tool: z.string().optional(), summary: z.array(z.string()).optional(),
 }))
@@ -101,11 +107,20 @@ function normalize(item: z.infer<typeof nativeItem>): Item {
     const images = parts.filter(part => part.type === "image" || part.type === "localImage").map(() => null)
     return { id, type, text, clientId: item.clientId ?? undefined, ...(images.length && { images }) }
   }
+  if (type === "fileChange") {
+    const text = item.changes?.map(({ path, kind }) => {
+      if (kind.type === "update" && kind.move_path) return "Move " + path + " → " + kind.move_path
+      return { add: "Add ", delete: "Delete ", update: "Update " }[kind.type] + path
+    }).join("\n") ?? ""
+    return { id, type, text, status }
+  }
   const text = item.text ?? item.command ?? item.query ?? item.tool ?? item.summary?.join("\n") ?? ""
   return { id, type, text, status, exitCode, output: item.aggregatedOutput ?? undefined }
 }
 
 export const normalizedItem = nativeItem.transform(normalize)
+export const patchUpdated = z.object({ itemId: z.string().min(1), changes })
+  .transform(({ itemId, changes }) => normalize({ type: "fileChange", id: itemId, changes }))
 
 // Only authenticated history reads hydrate images. Live events and sidebar
 // previews use placeholders so neither the socket queue nor replay buffer keep bytes.

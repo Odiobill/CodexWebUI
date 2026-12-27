@@ -8,7 +8,7 @@ import {
   applyEnvelope, overlayTurn, sameTarget, siblingWarning, snapshotSchema, unreadTurnId,
   type Change, type Envelope, type LiveSummary, type LiveTurn, type Snapshot,
 } from "../shared/events.js"
-import { HistoryError, normalizedItem } from "./codex/history.js"
+import { HistoryError, normalizedItem, patchUpdated } from "./codex/history.js"
 
 const id = z.string().min(1)
 const context = z.object({ threadId: id, turnId: id })
@@ -175,8 +175,9 @@ export function createLive(app: FastifyInstance, db: DatabaseSync, origin: strin
     }
     const turnId = context.safeParse(params).data?.turnId
     if (!turnId || (active && active !== turnId)) return
-    if (method === "item/started" || method === "item/completed") {
-      const item = itemEvent.safeParse(params).data?.item
+    if (method === "item/started" || method === "item/completed" || method === "item/fileChange/patchUpdated") {
+      const item = method === "item/fileChange/patchUpdated" ? patchUpdated.safeParse(params).data
+        : itemEvent.safeParse(params).data?.item
       if (item) publish({ type: "item", target, turnId, item })
       return
     }

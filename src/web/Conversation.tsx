@@ -158,6 +158,7 @@ function Transcript({ workspace, target, snapshot, covered }: ConversationProps 
     finally { setLoading(false) }
   }
   const answer: RequestProps["onAnswer"] = async (key, decision) => {
+    setDelivery(undefined)
     try { await request("/api/answers", { method: "POST", body: JSON.stringify({ key, decision }) }) }
     catch (e) {
       if (!(e instanceof ApiError && e.status === 400)) {
@@ -169,8 +170,10 @@ function Transcript({ workspace, target, snapshot, covered }: ConversationProps 
     }
   }
   function prompt(p: RequestProps["request"]) {
+    const fileSummary = p.kind === "file" ? turns.items.find(turn => turn.id === p.turnId)?.items
+      .find(item => item.type === "fileChange" && item.id === p.scope.itemId)?.text : undefined
     return <fieldset key={p.token} className="inline-request" disabled={!online}>
-      <RequestForm request={p} onAnswer={answer} />
+      <RequestForm request={p} onAnswer={answer} fileSummary={fileSummary} />
     </fieldset>
   }
 

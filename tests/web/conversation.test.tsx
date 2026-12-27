@@ -240,3 +240,17 @@ it("shows readable tool names and progress labels", () => {
   expect(screen.getByText("File change · Completed")).toBeVisible()
   expect(screen.getByText("MCP tool call · Failed")).toBeVisible()
 })
+
+it("includes only the matching file item as plaintext in the approval", () => {
+  const turn = { ...result, items: [
+    { type: "fileChange", id: "other", text: "Delete unrelated" },
+    { type: "fileChange", id: "match", text: "Delete <script>\nMove a → b" },
+  ] }
+  const ws = workspace({ turns: { items: [turn], next: null }, pending: [{ ...base, kind: "file",
+    scope: { itemId: "match", startedAtMs: 1 }, decisions: ["accept", "cancel"] }] })
+  render(<Conversation target={target} workspace={ws} />)
+  const form = screen.getByRole("group", { name: /File change approval/ })
+  expect(form).toHaveTextContent("Delete <script> Move a → b")
+  expect(form).not.toHaveTextContent("Delete unrelated")
+  expect(form.querySelector("script")).toBeNull()
+})

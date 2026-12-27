@@ -202,7 +202,9 @@ it("redacts remote errors and handles writes larger than the pipe buffer", async
   expect(error).toMatchObject({ code: -32602 })
   expect(String(error)).not.toContain("private project secret")
   const value = "é".repeat(200000)
-  expect(await rpc.call("echo", value)).toBe(value)
+  const first = rpc.call("echo", value)
+  const second = rpc.call("echo", value + "2")
+  expect(await Promise.all([first, second])).toEqual([value, value + "2"])
 })
 
 it("offers SSH guidance for missing credentials and allows a local provider", async () => {

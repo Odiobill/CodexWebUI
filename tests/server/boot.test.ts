@@ -40,6 +40,9 @@ it("requires an HTTPS origin and a private listener", () => {
   const env = { ORIGIN: "https://example.test" }
   expect(readConfig(env)).toMatchObject({ host: "127.0.0.1", port: 8787, codexPath: "codex" })
   expect(readConfig({ ...env, HOST: "10.1.2.3" }).host).toBe("10.1.2.3")
+  expect(readConfig({ ...env, HOST: "0:0:0:0:0:0:0:1" }).host).toBe("::1")
+  expect(() => readConfig({ ...env, HOST: "0:0:0:0:0:0:0:0" })).toThrow()
+  expect(() => readConfig({ ...env, HOST: "00fc::1" })).toThrow()
   expect(() => readConfig({})).toThrow()
   expect(() => readConfig({ ORIGIN: "http://example.test" })).toThrow()
   expect(() => readConfig({ ...env, HOST: "172.32.0.1" })).toThrow()

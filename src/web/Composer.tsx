@@ -13,14 +13,14 @@ export function Composer(props: ComposerProps) {
   const [drafts] = useState(() => createDrafts(render))
   useLayoutEffect(() => drafts.sync(props))
   useLayoutEffect(() => drafts.close, [drafts])
-  const { draft, busy, pending, recoveryNotice, submit, stop, edit, recheck, dismiss, review, abandonRetry,
-    touch, select, saving, attach } = drafts.read(props)
+  const { draft, busy, pending, recoveryNotice, submit, stop, edit, recheck, dismiss, review, reviews, abandonRetry,
+    touch, select, saving, attach, needsReview } = drafts.read(props)
   const composing = useRef(false)
   const editor = useRef<HTMLTextAreaElement>(null)
   const project = snapshot?.projects.find(p => p.id === projectId)
   const visible = !!snapshot && !!project && (!threadId || sameTarget(snapshot.target, { projectId, threadId }))
   const ready = project?.available && connection === "connected" && !!snapshot?.runtime.generation
-  const canSend = ready && !busy && (!draft.saving || activeTurnId) && !draft.reviewThread &&
+  const canSend = ready && !busy && !needsReview && (!draft.saving || activeTurnId) && !draft.reviewThread && !draft.missingThread &&
     (!!draft.text.trim() || !!(threadId && draft.files.length))
   const warning = snapshot && siblingWarning(snapshot.summaries, { projectId, threadId: threadId ?? "" })
   const latest = snapshot?.turns.items[0]
@@ -53,8 +53,13 @@ export function Composer(props: ComposerProps) {
   }
   const status = pending?.failed ? "Could not check delivery. Reconnect or check again."
     : pending && !pending.posting ? "Checking delivery…" : recoveryNotice || draft.notice
-  if (!visible && !status) return null
+  if (!visible && !status && !reviews.length) return null
   return <footer className="wrap">
+    {reviews.map(row => <div key={row.opId} className="row delivery" role="status">
+      <span className="fill">Unconfirmed submission in {row.name}. Check history before retrying.</span>
+      <button disabled={connection !== "connected" || !snapshot?.runtime.generation || busy}
+        onClick={row.checkDelivery}>Review delivery</button>
+    </div>)}
     {visible && warning && <div className="row warning" role="status"><Info size={16} />{warning}</div>}
     {status && <div className="row delivery" role="status">
       <span className="fill">{status}</span>
@@ -91,7 +96,8 @@ export function Composer(props: ComposerProps) {
         <span className="fill" />
         {activeTurnId && <button className="stop" disabled={!ready || busy} onClick={stop}>
           <Square size={13} fill="currentColor" />Stop</button>}
-        {draft.reviewThread ? <button className="primary" disabled={!ready} onClick={review}>Review conversation</button>
+        {draft.missingThread ? <button className="primary" disabled={!ready} onClick={abandonRetry}>Use new chat</button>
+          : draft.reviewThread ? <button className="primary" disabled={!ready} onClick={review}>Review conversation</button>
           : <button className={"primary" + (activeTurnId || draft.retry ? "" : " send")} disabled={!canSend}
           aria-label={activeTurnId || draft.retry ? undefined : "Send message"}
           onClick={() => { if (!composing.current) void submit() }}>

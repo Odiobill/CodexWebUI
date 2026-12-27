@@ -5,6 +5,7 @@ import { ApiError, message } from "./client"
 
 export type RequestProps = {
   request: Pending
+  fileSummary?: string
   onAnswer(key: RequestKey, decision: Decision): Promise<void>
 }
 type Field = Extract<Pending, { kind: "mcp" }>["fields"]["properties"][string]
@@ -108,11 +109,12 @@ export function RequestForm(props: RequestProps) {
   return <Prompt key={props.request.token} {...props} />
 }
 
-function Prompt({ request: p, onAnswer }: RequestProps) {
+function Prompt({ request: p, onAnswer, fileSummary }: RequestProps) {
   const [values, setValues] = useState(() => defaults(p))
   const [busy, setBusy] = useState(false)
   const [outcome, setOutcome] = useState("")
   const [error, setError] = useState("")
+  const [uncertain, setUncertain] = useState<Pending>()
   function set(name: string, value?: Value) {
     const next = { ...values }
     if (value === undefined) delete next[name]
@@ -123,13 +125,14 @@ function Prompt({ request: p, onAnswer }: RequestProps) {
     const { projectId, threadId, token, generation, requestId } = p
     setBusy(true)
     setError("")
+    setUncertain(undefined)
     try {
       await onAnswer({ projectId, threadId, token, generation, requestId }, decision)
       setOutcome("Answered")
     } catch (e) {
       if (e instanceof ApiError && e.status === 409) setOutcome("Already answered")
       else if (e instanceof ApiError && e.status === 400) { setError(message(e)); setBusy(false) }
-      else setOutcome("Delivery uncertain. Check the conversation.")
+      else { setUncertain(p); setBusy(false) }
     }
   }
   function choose(action: Exclude<Decision["action"], "network">) {
@@ -158,15 +161,20 @@ function Prompt({ request: p, onAnswer }: RequestProps) {
     if (action !== "submit") return send({ action })
   }
   if (outcome) return <p role="status">{outcome}</p>
-  return <fieldset className="prompt" disabled={busy}>
+  // Live deltas retain the same pending object. A fresh snapshot confirms
+  // the token is still pending and unlocks the existing form for manual use.
+  return <fieldset className="prompt" disabled={busy || uncertain === p}>
     <legend className="row waiting"><MessageCircleQuestionMark size={17} />{kinds[p.kind]}</legend>
     <p>{p.text}</p>
+    {p.kind === "file" && <pre>{fileSummary || "File details unavailable."}</pre>}
     <Scope request={p} />
     {p.kind === "mcp" && Object.entries(p.fields.properties).map(([name, field]) =>
       <FormField key={name} field={field} name={name} value={Object.hasOwn(values, name) ? values[name] : undefined}
         required={!!p.fields.required?.includes(name)} change={value => set(name, value)} />)}
     {p.kind === "input" && p.fields.map(q => <QuestionField key={q.id} question={q} change={value => set(q.id, value)} />)}
     {error && <p role="alert">{error}</p>}
+    {uncertain && <p role="status">{uncertain === p ? "Delivery uncertain. Checking the conversation."
+      : "This request is still open. Review your answer and submit again."}</p>}
     <div className="row actions">
       {p.decisions.map(action => action === "network" ?
         p.kind === "command" && p.scope.proposedNetworkPolicyAmendments?.map(({ host, action }, index) =>

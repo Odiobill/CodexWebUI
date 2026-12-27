@@ -219,3 +219,11 @@ it("rejects malformed or unauthenticated project requests", async () => {
   expect((await post({ name: " ", preview: await preview() })).statusCode).toBe(400)
   expect((await app.inject({ method: "DELETE", url: url + "/id", headers: { origin, cookie: headers.cookie } })).statusCode).toBe(403)
 })
+
+it("cannot reuse a successful preview after removing its registration", async () => {
+  const identity = await preview()
+  const project = (await confirm(identity)).json()
+  expect((await remove(project.id)).statusCode).toBe(204)
+  expect((await confirm(identity)).statusCode).toBe(409)
+  expect(await list()).toEqual([])
+})

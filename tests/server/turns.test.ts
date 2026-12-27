@@ -253,3 +253,28 @@ it("keeps a recovered receipt when a concurrent lookup misses after acceptance",
   expect(await pending).toEqual(recovered)
   expect(await app.turns.lookup(opId)).toEqual(recovered)
 })
+
+it("exposes only unresolved receipts on the authenticated snapshot and keeps the guard until reviewed", async () => {
+  failure = "lost"
+  const input = send("existing")
+  await post(input)
+  expect((await app.inject("/api/snapshot")).statusCode).toBe(401)
+  const unresolved = async () => (await app.inject({ url: "/api/snapshot", headers })).json().unresolved
+  expect(await unresolved()).toEqual([{ opId: input.opId, projectId, threadId: "existing", firstSend: false, state: "uncertain" }])
+  expect((await post(send("existing"))).statusCode).toBe(409)
+  expect((await lookup(input.opId)).json().state).toBe("uncertain")
+  expect(await unresolved()).toEqual([])
+  failure = null
+  expect((await post(send("existing"))).json().state).toBe("accepted")
+})
+
+it("frees outstanding capacity after removal without replaying abandoned operations", async () => {
+  const reserve = db.prepare(`INSERT INTO operations (opId,projectId,fingerprint,generation,phase,state)
+    VALUES (?,?,'hash','old','create','uncertain')`)
+  for (let i = 0; i < 256; i++) reserve.run(randomUUID(), projectId)
+  expect((await app.inject({ method: "DELETE", url: "/api/projects/" + projectId, headers })).statusCode).toBe(204)
+  const session = app.projects.forSession("owner")
+  projectId = (await session.register("Work", await session.preview(root, false))).id
+  expect((await post(send())).json().state).toBe("accepted")
+  expect(count("turn/start")).toBe(1)
+})

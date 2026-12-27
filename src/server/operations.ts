@@ -21,6 +21,13 @@ const maxOutstanding = 256
 export function createOperations(db: DatabaseSync) {
   // A previous process may have crashed anywhere between writing the pipe and saving the reply.
   db.exec("UPDATE operations SET state='uncertain' WHERE state='pending'")
+  // Removed registrations cannot be reviewed. Retain the deduplication
+  // record for the normal window without consuming outstanding capacity.
+  const settleRemoved = db.prepare(`UPDATE operations SET settledAt=?
+    WHERE settledAt IS NULL AND projectId NOT IN (SELECT id FROM projects)`)
+  settleRemoved.run(Date.now())
+  const unresolved = db.prepare(`SELECT * FROM operations WHERE state='uncertain'
+    AND settledAt IS NULL AND projectId IN (SELECT id FROM projects) ORDER BY rowid`)
   const find = db.prepare("SELECT * FROM operations WHERE opId=?")
   const prune = db.prepare("DELETE FROM operations WHERE settledAt < ?")
   const record = db.prepare(`UPDATE operations SET phase=?, threadId=?, turnId=?, state=?, settledAt=?
@@ -60,6 +67,7 @@ export function createOperations(db: DatabaseSync) {
         return receipt(row)
       }
       if (!generation) throw new HistoryError(503, "Codex is offline", true)
+      settleRemoved.run(Date.now())
       if (db.prepare("SELECT 1 FROM operations WHERE settledAt IS NULL LIMIT 1 OFFSET ?").get(maxOutstanding - 1)) {
         throw new HistoryError(503, "Resolve outstanding submissions before sending more")
       }
@@ -79,6 +87,7 @@ export function createOperations(db: DatabaseSync) {
 
   return {
     begin, lookup, save, receipt,
+    unresolved: () => (unresolved.all() as Entry[]).map(receipt),
     retryEmpty({ projectId, threadId }: Target) {
       return !!db.prepare(`SELECT 1 FROM operations WHERE projectId=? AND threadId=?
         AND originalThread IS NULL AND state='rejected' AND phase='start'

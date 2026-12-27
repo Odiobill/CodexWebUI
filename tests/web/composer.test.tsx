@@ -525,3 +525,49 @@ it("can abandon an uncertain retry without losing the recovered conversation's o
   await open(/Existing/)
   expect(input()).toHaveValue("keep this follow-up")
 })
+
+it("allows a deliberate new chat when a recoverable first thread vanishes on retry", async () => {
+  send = ({ opId }) => Response.json({ opId, state: "rejected", threadId: "empty" })
+  render(<App />)
+  await open()
+  type("first")
+  enter()
+  await screen.findByRole("button", { name: "Retry" })
+  send = () => fail(404)
+  await click("Retry")
+  await screen.findByText(/could duplicate/i)
+  expect(posts[1].threadId).toBe("empty")
+  expect(input()).toHaveValue("first")
+  enter()
+  await click("Use new chat")
+  expect(posts).toHaveLength(2)
+  send = accepted
+  await click("Send message")
+  await screen.findByLabelText("Copy thread ID")
+  expect(posts[2]).toEqual({ opId: expect.any(String), projectId: "p", text: "first" })
+})
+
+it("can recheck an off-page crash from another conversation without blocking its draft", async () => {
+  const receipt = { opId: crypto.randomUUID(), projectId: "q", threadId: "off-page", state: "uncertain" as const, firstSend: false }
+  data.unresolved = [receipt]
+  lookup = () => fail(503)
+  history.replaceState(null, "", "/#/p/p/t/old")
+  render(<App />)
+  await screen.findByLabelText("Message Codex")
+  type("another task")
+  expect(button("Send message")).toBeEnabled()
+  await click("Review delivery")
+  await screen.findByText(/could not check delivery/i)
+  expect(button("Send message")).toBeEnabled()
+  lookup = () => {
+    data.unresolved = []
+    return Response.json(receipt)
+  }
+  await click("Check delivery")
+  await screen.findByText(/delivery uncertain/i)
+  await waitFor(() => expect(location.hash).toBe("#/p/q/t/off-page"))
+  expect(lookups).toEqual([receipt.opId, receipt.opId])
+  expect(posts).toHaveLength(0)
+  await open(/Existing/)
+  expect(input()).toHaveValue("another task")
+})

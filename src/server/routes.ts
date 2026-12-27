@@ -67,7 +67,8 @@ export function installHistory(app: FastifyInstance, db: DatabaseSync, origin: s
   app.decorate("history", history)
   // Observe terminal frames while the submission still owns its target.
   app.decorate("live", createLive(app, db, origin))
-  const turns = createTurns(app, createOperations(db), db, verifiedPredictions)
+  const operations = createOperations(db)
+  const turns = createTurns(app, operations, db, verifiedPredictions)
   app.decorate("turns", turns)
   app.decorate("requests", createRequests(app))
   app.requests.subscribe(app.live.publish)
@@ -99,7 +100,8 @@ export function installHistory(app: FastifyInstance, db: DatabaseSync, origin: s
     routes.get("/api/snapshot", async request => {
       const input = snapshotQuerySchema.safeParse(request.query)
       if (!input.success) throw new HistoryError(400, "Invalid snapshot request")
-      return app.live.snapshot(input.data.threadId ? { projectId: input.data.projectId, threadId: input.data.threadId } : undefined)
+      const snapshot = await app.live.snapshot(input.data.threadId ? { projectId: input.data.projectId, threadId: input.data.threadId } : undefined)
+      return { ...snapshot, unresolved: operations.unresolved() }
     })
     routes.post("/api/read", async (request, reply) => {
       const input = readSchema.safeParse(request.body)

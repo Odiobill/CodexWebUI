@@ -1,5 +1,5 @@
 import { z } from "zod"
-import { choiceSchema, itemSchema, pageSchema, projectSchema, summarySchema, targetSchema, turnSchema, type Item, type Target } from "./api.js"
+import { choiceSchema, itemSchema, pageSchema, projectSchema, receiptSchema, summarySchema, targetSchema, turnSchema, type Item, type Target } from "./api.js"
 
 const id = z.string().min(1)
 export const requestKeySchema = targetSchema.extend({ generation: id, token: z.uuid(), requestId: z.union([z.string(), z.int()]) })
@@ -124,6 +124,7 @@ export type Change = z.infer<typeof changeSchema>
 export const envelopeSchema = z.strictObject({ ...cursor, change: changeSchema })
 export type Envelope = z.infer<typeof envelopeSchema>
 export const snapshotSchema = z.strictObject({
+  unresolved: z.array(receiptSchema).optional(),
   choiceChange: choiceChange.optional(), prediction: prediction.optional(),
   ...cursor, target: target.nullable(), projects: z.array(projectSchema), summaries: z.array(liveSummarySchema),
   unread: z.array(readSchema),
@@ -162,7 +163,7 @@ function putItem(items: Item[], next: Item) {
   // Live placeholders must not overwrite inline images already hydrated by HTTP.
   if (old.images && next.images) next = { ...next, images: next.images.map((url, i) => url ?? old.images![i] ?? null) }
   // A native read or completion can already include some or all of a streamed prefix.
-  const text = old.text.startsWith(next.text) ? old.text : next.text
+  const text = next.type !== "fileChange" && old.text.startsWith(next.text) ? old.text : next.text
   const output = old.output?.startsWith(next.output ?? "") ? old.output : next.output
   return items.with(pos, { ...old, ...next, text, ...(output !== undefined && { output }) })
 }

@@ -310,7 +310,7 @@ it("retains the title of a selected search result outside the first page after r
   fireEvent.change(screen.getByLabelText("Search"), { target: { value: "Back" } })
   await click(/Backups/)
   expect(await screen.findByRole("heading", { name: "Backups" })).toBeVisible()
-  expect(localStorage.getItem("selection")).toBe(JSON.stringify(target))
+  await waitFor(() => expect(localStorage.getItem("selection")).toBe(JSON.stringify(target)))
   expect(sockets).toHaveLength(1)
 })
 
@@ -431,4 +431,26 @@ it("keeps the stale banner and disables changes until the reconnect snapshot fin
   await act(async () => delay.resolve(Response.json(data)))
   expect(screen.queryByText(/stale/i)).toBeNull()
   expect(await button("Add project")).toBeEnabled()
+})
+
+it("keeps the chooser connected during a thread-only failure and retries history on demand", async () => {
+  let failed = true
+  handle = url => failed && url.startsWith("/api/snapshot?") ? error(503, "History unavailable") : undefined
+  history.replaceState(null, "", link)
+  render(<App />)
+  expect(await screen.findByText(/History unavailable/)).toBeVisible()
+  expect(sockets[0].readyState).toBe(1)
+  expect(screen.queryByLabelText("Message Codex")).toBeNull()
+  failed = false
+  await click("Retry history")
+  await screen.findByLabelText("Message Codex")
+  expect(screen.queryByText(/History unavailable/)).toBeNull()
+  failed = true
+  fireEvent(window, new Event("focus"))
+  await button("Retry history")
+  expect(screen.queryByLabelText("Message Codex")).toBeNull()
+  await click("New chat in Gateway")
+  await screen.findByLabelText("Message Codex")
+  expect(screen.queryByText(/History unavailable/)).toBeNull()
+  expect(sockets).toHaveLength(1)
 })

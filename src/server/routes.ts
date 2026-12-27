@@ -9,7 +9,7 @@ declare module "fastify" {
 }
 
 export function installHistory(app: FastifyInstance) {
-  const history = createHistory(() => app.runtime.current, app.projects.requireProject)
+  const history = createHistory(() => app.runtime.current, app.projects.requireRegistration)
   app.decorate("history", history)
   app.register(async routes => {
     routes.setErrorHandler((error, _request, reply) => {

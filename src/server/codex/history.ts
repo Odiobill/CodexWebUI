@@ -4,7 +4,7 @@ import { isAbsolute } from "node:path"
 import { z } from "zod"
 import {
   itemSchema, pageSchema, summarySchema, turnSchema,
-  type Item, type Page, type Project, type Summary, type Target, type Turn,
+  type Item, type Page, type Summary, type Target, type Turn,
 } from "../../shared/api.js"
 import type { Rpc } from "./transport.js"
 
@@ -143,10 +143,29 @@ async function unsubscribe(rpc: Rpc, threadId: string) {
   await call(rpc, "thread/unsubscribe", { threadId }, z.object({ status: z.string() }))
 }
 
-export function createHistory(current: () => Rpc | null, requireProject: (id: string) => Promise<Project>) {
+interface Registration {
+  id: string
+  path: string
+  source: string
+  device: string
+  inode: string
+}
+
+function identity({ id, path, source, device, inode }: Registration) {
+  return JSON.stringify([id, path, source, device, inode])
+}
+
+export function createHistory(current: () => Rpc | null, requireRegistration: (id: string) => Promise<Registration>) {
   const cursors = new Map<string, { scope: string; value: string }>()
   const pending = new Map<string, Promise<void>>()
   const held = new WeakMap<Rpc, Set<string>>()
+
+  async function recheck(initial: Registration) {
+    const latest = await requireRegistration(initial.id)
+    if (identity(initial) !== identity(latest)) {
+      throw new HistoryError(409, "Project changed. Refresh history and retry.")
+    }
+  }
 
   function connection() {
     const rpc = current()
@@ -190,22 +209,23 @@ export function createHistory(current: () => Rpc | null, requireProject: (id: st
   }
 
   // Only for first-send recovery after the operation ledger confirms this exact target.
-  async function checkStarted(target: Target, rpc = connection()) {
+  async function checkStarted(target: Target, rpc = connection(), project?: Registration) {
     const { projectId, threadId } = target
-    await requireProject(projectId)
+    const initial = project ?? await requireRegistration(projectId)
     const result = await call(rpc, "thread/read", { threadId, includeTurns: false }, metadata)
-    const project = await requireProject(projectId)
-    if (result.thread.id !== threadId || !belongs(result.thread, project.path)) throw unknown()
+    await recheck(initial)
+    if (result.thread.id !== threadId || !belongs(result.thread, initial.path)) throw unknown()
     return result.thread
   }
 
-  async function check(target: Target, rpc = connection()) {
+  async function check(target: Target, rpc = connection(), project?: Registration) {
     const { projectId, threadId } = target
-    const candidate = await checkStarted(target, rpc)
+    const initial = project ?? await requireRegistration(projectId)
+    const candidate = await checkStarted(target, rpc, initial)
     // The metadata response has no archived flag. Ask the native index for just this ID.
     const visible = await page(rpc, "thread/list", { ...listParams, includedThreadIds: [threadId], limit: 1 }, thread)
-    const project = await requireProject(projectId)
-    if (!visible.data.some(t => t.id === threadId && belongs(t, project.path))) throw unknown()
+    await recheck(initial)
+    if (!visible.data.some(t => t.id === threadId && belongs(t, initial.path))) throw unknown()
     return candidate
   }
 
@@ -213,9 +233,9 @@ export function createHistory(current: () => Rpc | null, requireProject: (id: st
     check,
     checkStarted,
     async list(projectId: string, q: string, key?: string): Promise<Page<Summary>> {
-      const project = await requireProject(projectId)
+      const project = await requireRegistration(projectId)
       const rpc = connection()
-      const scope = JSON.stringify([rpc.generation, projectId, q])
+      const scope = JSON.stringify([rpc.generation, identity(project), q])
       let next = cursor(scope, key)
       const results: Summary[] = []
       do {
@@ -233,16 +253,17 @@ export function createHistory(current: () => Rpc | null, requireProject: (id: st
         }
         next = result.next
       } while (next && results.length < pageSize)
-      await requireProject(projectId)
+      await recheck(project)
       return pageSchema(summarySchema).parse({ items: results, next: save(scope, next) })
     },
 
     async read(target: Target, key?: string): Promise<Page<Turn>> {
       return serialized(target, async (rpc, reserved) => {
         const { threadId, projectId } = target
-        const scope = JSON.stringify([rpc.generation, projectId, threadId, "turns"])
+        const project = await requireRegistration(projectId)
+        const scope = JSON.stringify([rpc.generation, identity(project), threadId, "turns"])
         const cursorValue = cursor(scope, key)
-        const candidate = await check(target, rpc)
+        const candidate = await check(target, rpc, project)
         try {
           const result = await page(rpc, "thread/turns/list", {
             threadId, cursor: cursorValue, limit: pageSize, sortDirection: "desc", itemsView: "full",
@@ -257,13 +278,13 @@ export function createHistory(current: () => Rpc | null, requireProject: (id: st
             }
             turns.push({ id: turn.id, state: turn.status, items: content })
           }
-          await requireProject(projectId)
           return pageSchema(turnSchema).parse({ items: turns, next: save(scope, result.next) })
         } finally {
           if (candidate.status.type === "idle" && !reserved.has(threadId)) {
-            const latest = await checkStarted(target, rpc)
+            const latest = await checkStarted(target, rpc, project)
             if (latest.status.type === "idle") await unsubscribe(rpc, threadId)
           }
+          await recheck(project)
         }
       })
     },
@@ -271,12 +292,13 @@ export function createHistory(current: () => Rpc | null, requireProject: (id: st
     async resume(target: Target): Promise<void> {
       return serialized(target, async (rpc, reserved) => {
         const { threadId } = target
-        const candidate = await check(target, rpc)
+        const project = await requireRegistration(target.projectId)
+        const candidate = await check(target, rpc, project)
         if (reserved.has(threadId) || candidate.status.type === "active") {
           throw new HistoryError(409, "Thread has active work")
         }
         const { thread: resumed } = await call(rpc, "thread/resume", { threadId, excludeTurns: true }, metadata)
-        const project = await requireProject(target.projectId)
+        await recheck(project)
         if (resumed.id !== threadId || !belongs(resumed, project.path)) throw unknown()
         if (resumed.status.type === "active") throw new HistoryError(409, "Thread has active work")
         reserved.add(threadId)

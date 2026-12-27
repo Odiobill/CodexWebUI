@@ -39,6 +39,7 @@ interface Pending {
 
 interface Projects {
   requireProject(id: string): Promise<Project>
+  requireRegistration(id: string): Promise<Registration>
   forSession(session: string): {
     preview(path: string, create: boolean): Promise<Preview>
     register(name: string, preview: Preview): Promise<Project>
@@ -152,11 +153,19 @@ export function installProjects(app: FastifyInstance, db: DatabaseSync, busy = (
     }
   }
 
+  function requireRegistration(id: string) {
+    const row = lookup(id)
+    if (!project(row).available) throw new ProjectError(409, "Project unavailable. Reconnect the directory.")
+    return row
+  }
+
   const projects: Projects = {
+    async requireRegistration(id) {
+      return requireRegistration(id)
+    },
     async requireProject(id) {
-      const result = project(lookup(id))
-      if (!result.available) throw new ProjectError(409, "Project unavailable. Reconnect the directory.")
-      return result
+      const { name, path } = requireRegistration(id)
+      return { id, name, path, available: true }
     },
     forSession(session) {
       return {

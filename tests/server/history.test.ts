@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto"
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
@@ -89,9 +89,9 @@ const rpc: Rpc = {
   async close() {},
 }
 
-async function register() {
+async function register(path = work) {
   const session = app.projects.forSession("owner")
-  const project = await session.register("Work", await session.preview(work, false))
+  const project = await session.register("Work", await session.preview(path, false))
   return project.id
 }
 
@@ -139,6 +139,57 @@ function search(q = "", cursor?: string) {
 function read(id: string, cursor?: string) {
   return app.inject({ url: "/api/projects/" + projectId + "/threads/" + id, headers, query: cursor ? { cursor } : {} })
 }
+
+async function reconnect(path: string) {
+  const preview = await app.projects.forSession("owner").preview(path, false)
+  const result = await app.inject({
+    method: "POST", url: "/api/projects/" + projectId + "/reconnect", headers, payload: { preview },
+  })
+  expect(result.statusCode).toBe(200)
+}
+
+it.each(["thread/list", "thread/turns/list"])("rejects a stale %s after reconnecting an alias", async method => {
+  const alias = join(root, "registered")
+  symlinkSync(work, alias)
+  await app.inject({ method: "DELETE", url: "/api/projects/" + projectId, headers })
+  projectId = await register(alias)
+  threads[7].status.type = "active"
+  const paused = Promise.withResolvers<void>()
+  const proceed = Promise.withResolvers<void>()
+  const call = rpc.call
+  vi.spyOn(rpc, "call").mockImplementation(async (name, params) => {
+    const result = await call(name, params)
+    if (name === method) {
+      paused.resolve()
+      await proceed.promise
+    }
+    return result
+  })
+  const response = method === "thread/list" ? search() : read("pwa")
+  await paused.promise
+  try {
+    unlinkSync(alias)
+    symlinkSync(join(work, "nested"), alias)
+    await reconnect(alias)
+  } finally {
+    proceed.resolve()
+  }
+  expect((await response).statusCode).toBe(409)
+})
+
+it("invalidates both cursors when reconnecting a replacement at the same path", async () => {
+  threads.push(...Array.from({ length: 19 }, (_, i) => thread("older-" + i, work, "appServer")))
+  threads[7].history.push(message("new", "Latest"))
+  const listCursor = (await search()).json().next
+  const turnCursor = (await read("pwa")).json().next
+  expect(listCursor).toEqual(expect.any(String))
+  expect(turnCursor).toEqual(expect.any(String))
+  renameSync(work, work + ".old")
+  mkdirSync(work)
+  await reconnect(work)
+  expect((await search("", listCursor)).statusCode).toBe(400)
+  expect((await read("pwa", turnCursor)).statusCode).toBe(400)
+})
 
 it("resumes the CLI ID after an external follow-up", async () => {
   const result = await search()

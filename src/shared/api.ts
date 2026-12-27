@@ -18,3 +18,13 @@ export const failureSchema = z.strictObject({
   retryable: z.boolean(),
 })
 export type Failure = z.infer<typeof failureSchema>
+
+export const loginSchema = z.strictObject({ password: z.string().min(1) })
+export type Login = z.infer<typeof loginSchema>
+
+export const sessionSchema = z.strictObject({
+  id: z.string(),
+  expiresAt: z.int(),
+  csrfToken: z.string(),
+})
+export type Session = z.infer<typeof sessionSchema>

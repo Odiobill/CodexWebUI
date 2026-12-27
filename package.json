@@ -6,7 +6,8 @@
     "test": "vitest run",
     "check": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit",
     "build": "vite build && tsc -p tsconfig.server.json",
-    "start": "node dist/server/main.js"
+    "start": "node dist/server/main.js",
+    "owner": "node dist/server/owner.js"
   },
   "repository": {
     "type": "git",

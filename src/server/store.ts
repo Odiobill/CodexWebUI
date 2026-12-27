@@ -5,6 +5,17 @@ import { DatabaseSync } from "node:sqlite"
 const migrations = [
   // Version 1 reserves the empty schema for the initial service.
   "",
+  `
+    CREATE TABLE owner (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      password_hash TEXT NOT NULL
+    );
+    CREATE TABLE sessions (
+      id TEXT PRIMARY KEY,
+      token_digest TEXT NOT NULL UNIQUE,
+      expires_at INTEGER NOT NULL
+    );
+  `,
 ]
 
 function migrate(db: DatabaseSync) {

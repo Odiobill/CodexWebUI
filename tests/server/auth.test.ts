@@ -1,0 +1,193 @@
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { PassThrough } from "node:stream"
+import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import { buildApp } from "../../src/server/app.js"
+import { readConfig } from "../../src/server/config.js"
+import { openStore } from "../../src/server/store.js"
+
+const origin = "https://example.test"
+const password = "test password with spaces"
+const day = 86400000
+let root: string
+let db: ReturnType<typeof openStore>
+let app: ReturnType<typeof buildApp>
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), "codex-owner-"))
+  const config = readConfig({ ORIGIN: origin, STATE_DIR: join(root, "state") })
+  db = openStore(config.stateDir)
+  app = buildApp(config, db)
+  app.post("/api/example", async () => ({ ok: true }))
+})
+
+afterEach(async () => {
+  vi.useRealTimers()
+  await app.close()
+  db.close()
+  rmSync(root, { recursive: true, force: true })
+})
+
+async function owner(args: string[], lines: string[] = []) {
+  const { runOwner } = await import("../../src/server/owner.js")
+  const input = Object.assign(new PassThrough(), { isTTY: true, setRawMode() {} })
+  const output = Object.assign(new PassThrough(), { isTTY: true })
+  let text = ""
+  output.on("data", chunk => {
+    text += chunk.toString()
+    if (lines.length) queueMicrotask(() => input.write(lines.shift() + "\n"))
+  })
+  await runOwner(args, db, { input, output })
+  return text
+}
+
+const setPassword = () => owner(["password"], [password, password])
+
+function login(value = password, source = origin) {
+  return app.inject({ method: "POST", url: "/api/login", headers: { origin: source }, payload: { password: value } })
+}
+
+async function device() {
+  const response = await login()
+  expect(response.statusCode).toBe(200)
+  const cookie = String(response.headers["set-cookie"]).split(";")[0]
+  const { id, csrfToken } = response.json()
+  return { id, cookie, csrfToken }
+}
+
+function session(cookie: string) {
+  return app.inject({ url: "/api/session", headers: { cookie } })
+}
+
+it("denies unauthenticated owner routes while readiness stays public", async () => {
+  expect((await app.inject({ method: "POST", url: "/api/example", headers: { origin } })).statusCode).toBe(401)
+  expect((await app.inject("/api/session")).statusCode).toBe(401)
+  expect((await app.inject("/ready")).statusCode).toBe(200)
+  expect((await app.inject("/api/missing")).headers["cache-control"]).toBe("no-store")
+})
+
+it("rejects malformed or originless logins without issuing a cookie", async () => {
+  const invalid = await app.inject({
+    method: "POST", url: "/api/login", headers: { origin }, payload: { password, extra: true },
+  })
+  expect(invalid.statusCode).toBe(400)
+  expect(invalid.headers["set-cookie"]).toBeUndefined()
+  const missing = await app.inject({ method: "POST", url: "/api/login", payload: { password } })
+  expect(missing.statusCode).toBe(403)
+  expect(missing.headers["set-cookie"]).toBeUndefined()
+})
+
+it("requires a hidden confirmation and stores a fresh Argon2id salt on reset", async () => {
+  await expect(owner(["password", password])).rejects.toThrow()
+  await expect(owner(["password"], [password, "mismatch"])).rejects.toThrow()
+  expect((await login()).statusCode).toBe(401)
+  expect(await setPassword()).not.toContain(password)
+  const hash = () => String(db.prepare("SELECT password_hash FROM owner").get()?.password_hash)
+  const first = hash()
+  expect(first).toMatch(/^\$argon2id\$/)
+  await setPassword()
+  expect(hash()).not.toBe(first)
+})
+
+it("issues a host-only opaque cookie and keeps credentials out of SQLite and logs", async () => {
+  const logs: string[] = []
+  const write = vi.spyOn(process.stdout, "write").mockImplementation(chunk => {
+    logs.push(String(chunk))
+    return true
+  })
+  try {
+    await setPassword()
+    const response = await login()
+    const cookie = String(response.headers["set-cookie"])
+    expect(cookie).toMatch(/^__Host-session=[\w-]{43};/)
+    for (const flag of ["Path=/", "Secure", "HttpOnly", "SameSite=Strict", "Max-Age=2592000"]) {
+      expect(cookie).toContain(flag)
+    }
+    expect(cookie).not.toMatch(/domain=/i)
+    const token = cookie.split(";")[0].split("=")[1]
+    const current = await session(cookie.split(";")[0])
+    expect(current.json()).toEqual(response.json())
+    expect(current.headers["cache-control"]).toBe("no-store")
+    expect(current.headers["content-security-policy"]).toContain("img-src 'self' blob: data:")
+    const stored = JSON.stringify(db.prepare("SELECT * FROM sessions").all())
+    for (const secret of [token, password, current.json().csrfToken]) {
+      expect(stored).not.toContain(secret)
+      expect(logs.join("")).not.toContain(secret)
+    }
+  } finally {
+    write.mockRestore()
+  }
+})
+
+it("invalidates sessions on password reset and at day 30", async () => {
+  await setPassword()
+  const start = Date.now()
+  vi.setSystemTime(start)
+  const first = await device()
+  const second = await device()
+  function validAfter(elapsed: number) {
+    vi.setSystemTime(start + elapsed)
+    return app.auth.valid(first.id)
+  }
+  expect(validAfter(30 * day - 1)).toBe(true)
+  expect((await session(first.cookie)).statusCode).toBe(200)
+  expect(validAfter(30 * 86400000)).toBe(false)
+  expect((await session(first.cookie)).statusCode).toBe(401)
+  vi.useRealTimers()
+  async function statusesAfterReset() {
+    await setPassword()
+    return Promise.all([first, second].map(async item => (await session(item.cookie)).statusCode))
+  }
+  expect(await statusesAfterReset()).toEqual([401, 401])
+})
+
+it("requires the exact origin and the current device nonce for mutations", async () => {
+  await setPassword()
+  expect((await login(password, origin + ".evil")).statusCode).toBe(403)
+  const first = await device()
+  const second = await device()
+  const mutate = async (source: string, csrfToken?: string) => (await app.inject({
+    method: "POST", url: "/api/example",
+    headers: { origin: source, cookie: first.cookie, ...(csrfToken && { "x-csrf-token": csrfToken }) },
+  })).statusCode
+  const mutateWithForeignOrigin = () => mutate(origin + ".evil", first.csrfToken)
+  const mutateWithoutCsrf = () => mutate(origin)
+  expect(await mutateWithForeignOrigin()).toBe(403)
+  expect(await mutateWithoutCsrf()).toBe(403)
+  expect(await mutate(origin, second.csrfToken)).toBe(403)
+  expect(await mutate(origin, first.csrfToken)).toBe(200)
+})
+
+it("revokes only the chosen session over SSH or logout", async () => {
+  await setPassword()
+  const first = await device()
+  const second = await device()
+  const list = await owner(["sessions"])
+  expect(list).toContain(first.id)
+  expect(list).toContain(second.id)
+  expect(list).not.toContain(first.cookie.split("=")[1])
+  await owner(["revoke", first.id])
+  expect((await session(first.cookie)).statusCode).toBe(401)
+  expect((await session(second.cookie)).statusCode).toBe(200)
+  const logout = await app.inject({
+    method: "POST", url: "/api/logout",
+    headers: { origin, cookie: second.cookie, "x-csrf-token": second.csrfToken },
+  })
+  expect(logout.statusCode).toBe(204)
+  expect(logout.headers["set-cookie"]).toContain("Max-Age=0")
+  expect((await session(second.cookie)).statusCode).toBe(401)
+})
+
+it("limits failed logins to five per minute and recovers", async () => {
+  await setPassword()
+  const start = Date.now()
+  vi.setSystemTime(start)
+  async function sixthFailedLogin() {
+    for (let i = 0; i < 5; i++) expect((await login("wrong")).statusCode).toBe(401)
+    return (await login("wrong")).statusCode
+  }
+  expect(await sixthFailedLogin()).toBe(429)
+  vi.setSystemTime(start + 60000)
+  expect((await login()).statusCode).toBe(200)
+})

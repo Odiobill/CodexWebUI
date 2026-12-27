@@ -77,24 +77,61 @@ it("returns a JSON-RPC error for an unsupported request", async () => {
   expect(await rpc.call("ask", {})).toEqual({ code: -32601, message: "Unsupported" })
 })
 
+const startupFrames: Frame[] = [
+  { kind: "request", method: "question", params: {}, id: "startup" },
+  { kind: "notification", method: "progress", params: { count: 1 } },
+]
+
 it("forwards a request in the same write as the account reply after startup", async () => {
   writeFileSync(config.codexPath + ".startup", "")
   const frames: Frame[] = []
+  const active: boolean[] = []
   app.runtime.onFrame((frame, rpc) => {
     if (frame.kind === "exit") return
-    expect(app.runtime.current).toBe(rpc)
+    active.push(app.runtime.current === rpc)
     frames.push(frame)
   })
   await app.runtime.retry()
-  expect(frames).toEqual([{ kind: "request", method: "question", params: {}, id: "startup" }])
+  expect(frames).toEqual(startupFrames)
+  expect(active).toEqual([true, true])
 })
+
+it.each(["private project secret", "Sign in over SSH as the service user with codex login, then retry."])(
+  "isolates startup and live subscriber errors without exposing their messages (%s)", async message => {
+    writeFileSync(config.codexPath + ".startup", "")
+    const diagnostics = vi.spyOn(console, "error").mockImplementation(() => {})
+    const frames: Frame[] = []
+    const fail = () => { throw new Error(message) }
+    app.runtime.onFrame(fail)
+    app.runtime.onFrame(frame => frames.push(frame))
+    try {
+      await app.runtime.retry()
+      const rpc = app.runtime.current!
+      expect(app.runtime.status).toEqual({ generation: rpc.generation, message: "Connected" })
+      expect(frames).toEqual(startupFrames)
+      rpc.onFrame(fail)
+      const direct: Frame[] = []
+      rpc.onFrame(frame => direct.push(frame))
+      expect(await rpc.call("status", {})).toBe(true)
+      expect(direct).toEqual([frames[2]])
+      expect(frames[2]).toMatchObject({ method: "remoteControl/status/changed" })
+      expect(app.runtime.current).toBe(rpc)
+      await app.runtime.close()
+      expect(frames.at(-1)).toEqual({ kind: "exit" })
+      expect(direct.at(-1)).toEqual({ kind: "exit" })
+      expect(diagnostics.mock.calls).toEqual(Array(6).fill(["Codex frame subscriber failed"]))
+    } finally {
+      diagnostics.mockRestore()
+    }
+  },
+)
 
 it("keeps startup requests for the first direct subscriber and bounds the startup buffer", async () => {
   writeFileSync(config.codexPath + ".startup", "")
   const rpc = await open()
   const frames: Frame[] = []
   rpc.onFrame(frame => frames.push(frame))
-  expect(frames).toEqual([{ kind: "request", method: "question", params: {}, id: "startup" }])
+  expect(frames).toEqual(startupFrames)
   writeFileSync(config.codexPath + ".flood", "")
   await expect(connect(config)).rejects.toThrow("Check the Codex installation")
 })

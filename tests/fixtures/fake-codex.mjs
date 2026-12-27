@@ -28,7 +28,8 @@ for await (const line of input) {
     }
     if (existsSync(process.argv[1] + ".startup")) {
       const request = { id: "startup", method: "question", params: {} }
-      process.stdout.write(JSON.stringify({ id, result }) + "\n" + JSON.stringify(request) + "\n")
+      const frames = [{ id, result }, request, { method: "progress", params: { count: 1 } }]
+      process.stdout.write(frames.map(frame => JSON.stringify(frame)).join("\n") + "\n")
     } else {
       respond(result)
     }

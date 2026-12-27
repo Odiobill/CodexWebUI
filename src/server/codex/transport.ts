@@ -27,6 +27,16 @@ function lost(uncertain: boolean) {
   return Object.assign(new Error("Codex connection lost"), { code: "runtime_lost", uncertain })
 }
 
+function notify<T extends unknown[]>(listeners: Set<(...args: T) => void>, ...args: T) {
+  for (const fn of listeners) {
+    try {
+      fn(...args)
+    } catch {
+      console.error("Codex frame subscriber failed")
+    }
+  }
+}
+
 class Connection implements Rpc {
   readonly generation = randomUUID()
   private readonly child
@@ -204,7 +214,7 @@ class Connection implements Rpc {
       this.startup.push(frame)
       return
     }
-    for (const fn of this.listeners) fn(frame)
+    notify(this.listeners, frame)
   }
 
   private drain() {
@@ -304,7 +314,7 @@ export class Runtime {
           if (Date.now() - started > 60000) this.attempts = 0
           this.restart("Codex connection lost")
         }
-        for (const fn of this.listeners) fn(frame, child)
+        notify(this.listeners, frame, child)
       })
       await child.initialize()
       if (this.stopped) return

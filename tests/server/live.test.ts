@@ -443,12 +443,13 @@ it("prefers an unselected native CLI summary from the same second as a cached co
   })
 })
 
-it("keeps a selected completion during indexing lag outside the first sidebar page", async () => {
+it.each(["older", "newer"])("keeps a selected completion outside a sidebar page of %s threads", async age => {
   await submit()
   delta("final output")
   complete()
+  const updatedAt = age === "older" ? 1000 : Math.ceil(Date.now() / 1000) * 1000 + 1000
   vi.spyOn(app.history, "list").mockImplementation(async id => id === a.projectId ? {
-    items: [{ ...b, title: "Another chat", state: "idle", updatedAt: 1000 }], next: "older",
+    items: [{ ...b, title: "Another chat", state: "idle", updatedAt }], next: "older",
   } : { items: [], next: null })
   vi.spyOn(app.history, "read").mockResolvedValue({
     items: [{ id: turnId, state: "inProgress", items: [] }], next: "earlier-turns",
@@ -460,5 +461,15 @@ it("keeps a selected completion during indexing lag outside the first sidebar pa
     expect(result.turns.items[0].items.at(-1)?.text).toBe("final output")
     expect(result.next[a.projectId]).toBe("older")
     expect(result.summaries.map(s => s.threadId)).toEqual(["b"])
+  }
+})
+
+it("keeps the first completion when native history is empty in the same second", async () => {
+  app.live.publish({ type: "turn", target: a, updatedAt: 1899, turn: {
+    id: turnId, state: "completed", items: [{ id: "final", type: "agentMessage", text: "done" }],
+  } })
+  expect((await app.live.snapshot()).summaries.find(s => s.threadId === a.threadId)?.updatedAt).toBe(1000)
+  for (const result of [await snapshot(), await snapshot()]) {
+    expect(result.turns.items[0]).toMatchObject({ id: turnId, state: "completed", items: [{ text: "done" }] })
   }
 })

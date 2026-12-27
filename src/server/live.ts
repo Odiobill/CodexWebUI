@@ -242,7 +242,6 @@ export function createLive(app: FastifyInstance, db: DatabaseSync, origin: strin
           if (state.seq - start.seq > buffer.length) continue
         }
         const next = Object.fromEntries(pages.map((page, i) => [available[i].id, page.next]))
-        const oldest = new Map(pages.map((page, i) => [available[i].id, page.items.at(-1)?.updatedAt]))
         const summaries: LiveSummary[] = pages.flatMap(page => page.items.map(s => ({ ...s, unread: false })))
         const retired = new Set<Snapshot["partials"][number]>()
         const partials: Snapshot["partials"] = []
@@ -255,24 +254,25 @@ export function createLive(app: FastifyInstance, db: DatabaseSync, origin: strin
           const selected = target && sameTarget(target, live)
           let includeRow = true
           if (partial.turn.state !== "inProgress" && partial.turn.state !== "unknown") {
-            includeRow = !!native || !next[live.projectId]
+            includeRow = !!native || (online && !next[live.projectId])
             // Native summaries have second precision. A tie cannot establish
             // that a cached completion is newer than subsequent CLI activity.
             const nativeCurrent = native && native.updatedAt >= Math.floor(live.updatedAt / 1000) * 1000
             if (!selected && (nativeCurrent || !includeRow)) {
-              // Hide ambiguous rows but keep the bounded partial until a
-              // selected read or a strictly newer index confirms the handoff.
-              const indexedAt = native?.updatedAt ?? oldest.get(live.projectId)
-              if (indexedAt !== undefined && indexedAt > live.updatedAt) retired.add(partial)
+              // A different thread's timestamp says nothing about whether
+              // this completion has reached native history.
+              if (native && native.updatedAt > live.updatedAt) retired.add(partial)
               continue
             }
             if (selected) {
               const first = history.items[0]
               const stillRunning = first?.id === partial.turn.id && first.state === "inProgress"
-              const missing = !history.next && !history.items.some(t => t.id === partial.turn.id)
-              const staleIndex = missing && !nativeCurrent && (!first || !!native)
+              const indexed = history.items.some(t => t.id === partial.turn.id)
+              const staleIndex = !history.next && !indexed && (!first || (native && !nativeCurrent))
               if (!stillRunning && !staleIndex) {
-                retired.add(partial)
+                // A missing ID on a paginated read is ambiguous. Keep the
+                // bounded partial hidden until this thread confirms handoff.
+                if (indexed || (native && native.updatedAt > live.updatedAt)) retired.add(partial)
                 continue
               }
             }

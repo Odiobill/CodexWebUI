@@ -214,8 +214,9 @@ export function installProjects(app: FastifyInstance, db: DatabaseSync, busy = (
     routes.patch<{ Params: { id: string } }>("/api/projects/:id", async request => {
       const { name } = input(renameProjectSchema, request)
       const { id } = request.params
-      if (!rename.run(name, id).changes) throw new ProjectError(404, "Unknown project")
-      return project(lookup(id))
+      const row = mutable(id)
+      rename.run(name, id)
+      return project({ ...row, name })
     })
     routes.delete<{ Params: { id: string } }>("/api/projects/:id", async (request, reply) => {
       const { id } = request.params

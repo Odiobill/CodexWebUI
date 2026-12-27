@@ -156,6 +156,16 @@ it("rechecks directory access on confirmation and before use", async () => {
   await expect(app.projects.requireProject(project.id)).rejects.toMatchObject({ statusCode: 409 })
 })
 
+it("preserves the original name when a project has active work", async () => {
+  const project = (await confirm(await preview())).json()
+  busyId = project.id
+  const response = await app.inject({
+    method: "PATCH", url: url + "/" + project.id, headers, payload: { name: "Renamed" },
+  })
+  expect(response.statusCode).toBe(409)
+  expect(await list()).toEqual([project])
+})
+
 it("keeps nested projects independent and removes only the registration", async () => {
   const child = join(folder, "child")
   mkdirSync(child)

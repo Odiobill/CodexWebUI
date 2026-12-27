@@ -99,6 +99,7 @@ export type LiveTurn = z.infer<typeof liveTurnSchema>
 export const liveSummarySchema = summarySchema.extend({
   state: summarySchema.shape.state.or(z.enum(["completed", "interrupted", "failed", "unknown"])),
   turnId: id.optional(),
+  unreadTurnId: id.optional(),
   unread: z.boolean().default(false),
 })
 export type LiveSummary = z.infer<typeof liveSummarySchema>
@@ -198,8 +199,8 @@ function applyChange(state: Snapshot, change: Change): Snapshot {
         (s.state === "active" || s.state === "waiting") ? { ...s, state: waiting ? "waiting" : "active" } : s) }
     }
     case "read":
-      return { ...state, summaries: state.summaries.map(s => sameTarget(s, change.target) && s.turnId === change.turnId
-        ? { ...s, unread: false } : s) }
+      return { ...state, summaries: state.summaries.map(s => sameTarget(s, change.target) && s.unreadTurnId === change.turnId
+        ? { ...s, unreadTurnId: undefined, unread: false } : s) }
   }
   const { target } = change
   const id = change.type === "turn" ? change.turn.id : change.turnId
@@ -208,11 +209,13 @@ function applyChange(state: Snapshot, change: Change): Snapshot {
   const active = turn.state === "inProgress"
   const previous = state.summaries.find(s => sameTarget(s, target))
   const waiting = state.pending.some(p => sameTarget(p, target))
+  const completed = turn.state === "completed" && (previous?.turnId !== turn.id || previous.state !== "completed")
+  const unreadTurnId = completed ? turn.id : previous?.unreadTurnId
   const summary: LiveSummary = {
     ...target, title: previous?.title || turn.items.find(i => i.type === "userMessage")?.text.slice(0, 100) || "",
     updatedAt: change.type === "turn" ? change.updatedAt : previous?.updatedAt ?? 0,
     turnId: turn.id, state: turn.state === "inProgress" ? (waiting ? "waiting" : "active") : turn.state,
-    unread: turn.state === "completed" && (previous?.turnId !== turn.id || previous.state !== "completed" || previous.unread),
+    unreadTurnId, unread: !!unreadTurnId,
   }
   const partials = state.partials.filter(p => !sameTarget(p, target))
   partials.push({ ...target, turn })

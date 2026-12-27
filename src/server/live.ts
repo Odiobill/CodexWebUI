@@ -68,7 +68,7 @@ export function createLive(app: FastifyInstance, db: DatabaseSync, origin: strin
   const completion = db.prepare(`INSERT INTO completions VALUES (?, ?, ?, 1)
     ON CONFLICT(projectId, threadId) DO UPDATE SET turnId = excluded.turnId, unread = 1
     WHERE turnId <> excluded.turnId`)
-  const markers = db.prepare("SELECT * FROM completions")
+  const marker = db.prepare("SELECT turnId FROM completions WHERE projectId = ? AND threadId = ? AND unread = 1")
   const acknowledge = db.prepare("UPDATE completions SET unread = 0 WHERE projectId = ? AND threadId = ? AND turnId = ?")
   let state: Snapshot = {
     generation: randomUUID(), seq: 0, target: null, projects: [], summaries: [], next: {},
@@ -77,9 +77,17 @@ export function createLive(app: FastifyInstance, db: DatabaseSync, origin: strin
   const buffer: { event: Envelope; bytes: number }[] = []
   let buffered = 0
 
+  // Only the browser keeps a full sidebar. The server caches summaries solely
+  // for work that still has a partial, including the bounded indexing backlog.
+  function retain(partials: Snapshot["partials"]) {
+    const summaries = state.summaries.filter(s => partials.some(p => sameTarget(p, s)))
+    state = { ...state, summaries, partials }
+  }
+
   function emit(change: Change) {
     const event = { generation: state.generation, seq: state.seq + 1, change }
     state = applyEnvelope(state, event)
+    if (state.summaries.length > state.partials.length) retain(state.partials)
     const data = JSON.stringify(event)
     const bytes = Buffer.byteLength(data)
     buffer.push({ event, bytes })
@@ -219,7 +227,6 @@ export function createLive(app: FastifyInstance, db: DatabaseSync, origin: strin
       const projects = app.projects.list()
       const available = projects.filter(p => p.available)
       const online = !!app.runtime.current
-      const saved = markers.all()
       try {
         const [pages, history] = await Promise.all([
           Promise.all(online ? available.map(p => app.history.list(p.id, "")) : []),
@@ -234,28 +241,47 @@ export function createLive(app: FastifyInstance, db: DatabaseSync, origin: strin
           publish({ type: "turn", target, turn: { ...recovered, items: [] }, updatedAt: Date.now() })
           if (state.seq - start.seq > buffer.length) continue
         }
-        const summaries: LiveSummary[] = pages.flatMap(page => page.items.map(summary => {
-          const marker = saved.find(m => m.threadId === summary.threadId && m.projectId === summary.projectId)
-          return { ...summary, turnId: marker ? String(marker.turnId) : undefined, unread: !!marker?.unread }
-        }))
-        for (const live of start.summaries) {
-          if (!projects.some(p => p.id === live.projectId)) continue
-          const index = summaries.findIndex(s => sameTarget(s, live))
-          if (index < 0) summaries.push(live)
-          else summaries[index] = { ...live, title: summaries[index].title }
-        }
+        const next = Object.fromEntries(pages.map((page, i) => [available[i].id, page.next]))
+        const summaries: LiveSummary[] = pages.flatMap(page => page.items.map(s => ({ ...s, unread: false })))
+        const retired = new Set<Snapshot["partials"][number]>()
         let items: LiveTurn[] = history.items
-        for (const partial of start.partials) {
-          if (target && sameTarget(target, partial)) items = overlayTurn(items, partial.turn)
+        for (const live of start.summaries) {
+          const partial = start.partials.find(p => sameTarget(p, live))
+          if (!partial || !projects.some(p => p.id === live.projectId)) continue
+          const index = summaries.findIndex(s => sameTarget(s, live))
+          const native = summaries[index]
+          const selected = target && sameTarget(target, live)
+          if (partial.turn.state !== "inProgress" && partial.turn.state !== "unknown") {
+            // A missing ID on a paginated page may already be on an older page.
+            // Only bridge an empty/stale index or a matching, still-running native turn.
+            const first = history.items[0]
+            const lagging = first?.id === partial.turn.id ? first.state === "inProgress"
+              : !history.next && !history.items.some(t => t.id === partial.turn.id) &&
+                (!first || (native && native.updatedAt + 1000 <= live.updatedAt))
+            if ((native && native.updatedAt > live.updatedAt) || (!native && next[live.projectId]) ||
+                (selected && !lagging)) {
+              retired.add(partial)
+              continue
+            }
+          }
+          if (selected) items = overlayTurn(items, partial.turn)
+          if (index < 0) summaries.push(live)
+          else summaries[index] = { ...live, title: native.title }
         }
+        // Retire by identity so an interleaved start on the same thread survives.
+        if (retired.size) retain(state.partials.filter(p => !retired.has(p)))
         let result: Snapshot = {
           ...start, projects, summaries, target: target ?? null, turns: { items, next: history.next },
-          next: Object.fromEntries(pages.map((page, i) => [available[i].id, page.next])),
+          next, partials: start.partials.filter(p => !retired.has(p)),
           warning: siblingWarning(summaries, target ?? null),
         }
         for (const { event } of buffer) {
           if (event.seq > start.seq) result = applyEnvelope(result, event)
         }
+        result.summaries = result.summaries.map(summary => {
+          const unread = marker.get(summary.projectId, summary.threadId)
+          return { ...summary, unread: !!unread, unreadTurnId: unread ? String(unread.turnId) : undefined }
+        })
         return snapshotSchema.parse(result)
       } catch (error) {
         sync()

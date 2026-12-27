@@ -359,3 +359,74 @@ it("normalizes public activity summaries without leaking private reasoning or lo
   expect(state.turns.items[0].items.at(-1)?.text).toBe("Checking tests")
   expect(JSON.stringify(state)).not.toContain("private content")
 })
+
+it.each([1, 20])("defers to native history after a CLI handoff with %i newer turns", async count => {
+  await submit()
+  complete()
+  const call = child.call.bind(child)
+  const updatedAt = Math.ceil(Date.now() / 1000) + 60
+  const pwa = { id: turnId, status: "completed", items: [] }
+  const newer = Array.from({ length: count }, (_, n) => ({ ...pwa, id: "cli-" + n }))
+  vi.spyOn(child, "call").mockImplementation(async (method, params) => {
+    if (method === "thread/list") return { data: [{ id: "a", source: "cli", cwd: root, updatedAt,
+      ephemeral: false, status: { type: "idle" }, preview: "Renamed in CLI" }] }
+    if (method === "thread/turns/list") {
+      if ((params as { cursor: string }).cursor) return { data: [pwa] }
+      return count === 20 ? { data: newer, nextCursor: "older" } : { data: [...newer, pwa] }
+    }
+    return call(method, params)
+  })
+  const result = await snapshot()
+  expect(result.turns.items[0].id).toBe("cli-0")
+  expect(result.summaries[0]).toMatchObject({ title: "Renamed in CLI", state: "idle", updatedAt: updatedAt * 1000 })
+  expect(result.partials).toHaveLength(0)
+  const turns = [...result.turns.items]
+  if (count === 20) {
+    expect(result.turns.next).toBeTruthy()
+    turns.push(...(await app.history.read(a, result.turns.next!)).items)
+  }
+  expect(turns.filter(t => t.id === turnId)).toHaveLength(1)
+})
+
+it("keeps the previous unread completion separate from a second start until acknowledged", async () => {
+  await submit()
+  complete()
+  const initial = await snapshot()
+  const device = await connect()
+  turnId = "two"
+  await submit()
+  delta("new output")
+  const active = await snapshot()
+  const { applyEnvelope } = await import("../../src/shared/events.js")
+  await vi.waitFor(() => expect(device.frames.at(-1)?.seq).toBe(active.seq))
+  for (const state of [active, device.frames.reduce(applyEnvelope, initial)]) {
+    expect(state.summaries.find(s => s.threadId === "a")).toMatchObject({
+      state: "active", turnId: "two", unread: true, unreadTurnId: "one",
+    })
+  }
+  app.live.read(a, "one")
+  const read = await snapshot()
+  await vi.waitFor(() => expect(device.frames.at(-1)?.seq).toBe(read.seq))
+  for (const state of [read, device.frames.reduce(applyEnvelope, initial)]) {
+    const row = state.summaries.find(s => s.threadId === "a")
+    expect(row).toMatchObject({ turnId: "two", unread: false })
+    expect(row?.unreadTurnId).toBeUndefined()
+  }
+})
+
+it("retires durable terminal overlays and limits inactive summaries to the native page", async () => {
+  for (let i = 0; i < 30; i++) {
+    app.live.publish({ type: "turn", target: { ...a, threadId: "thread-" + i },
+      turn: { id: "done", state: "completed", items: [] }, updatedAt: 1000 })
+  }
+  vi.spyOn(app.history, "list").mockImplementation(async projectId => projectId === a.projectId ? {
+    items: [{ ...a, threadId: "thread-29", title: "Last chat", state: "idle", updatedAt: 2000 }], next: "older",
+  } : { items: [], next: null })
+  const result = await app.live.snapshot()
+  expect(result.summaries.map(s => s.threadId)).toEqual(["thread-29"])
+  expect(result.partials).toHaveLength(0)
+  expect(result.next[a.projectId]).toBe("older")
+  rpc = null
+  emit({ kind: "exit" })
+  expect((await app.live.snapshot()).summaries).toHaveLength(0)
+})

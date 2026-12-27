@@ -10,7 +10,7 @@ Start a Codex task on a Linux VPS, close your laptop, and pick up the conversati
 
 Download the [interactive mockup](docs/superpowers/specs/2026-12-27-workspace-mockup.html) and open the HTML file in a browser. It works locally with sample data. Try starting a second chat in **Gateway**, answering a question in **Review Kit**, or switching the preview to dark mode.
 
-The [first-release design](docs/superpowers/specs/2026-12-27-codex-web-ui-design.md) describes how the app will work.
+Read the [first-release design](docs/superpowers/specs/2026-12-27-codex-web-ui-design.md) for the intended behavior and the [implementation plan](docs/superpowers/plans/2026-12-27-codex-web-ui.md) for the build sequence and release checks.
 
 - Register a directory as a project and resume conversations started in the Codex CLI.
 - Run several conversations at once, see which ones need attention and answer pending questions from another device.

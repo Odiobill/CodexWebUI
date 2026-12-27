@@ -2,25 +2,32 @@
 
 Start a Codex task on a Linux VPS, close your laptop, and pick up the conversation from your phone. Codex Web UI is a self-hosted web app for one developer and one server.
 
-**Status — design approved.** This repository contains the design and a working user interface mockup. The application is still in development. There is no installable release yet.
+[Install and operate the service](docs/operations.md) · [First-release design](docs/superpowers/specs/2026-12-27-codex-web-ui-design.md) · [Interactive design mockup](docs/superpowers/specs/2026-12-27-workspace-mockup.html)
 
-![Desktop and mobile views of the same sample Codex conversation](docs/assets/workspace.png)
+![Desktop and mobile views of the design mockup](docs/assets/workspace.png)
 
-## Explore the design
+## How it works
 
-Download the [interactive mockup](docs/superpowers/specs/2026-12-27-workspace-mockup.html) and open the HTML file in a browser. It works locally with sample data. Try starting a second chat in **Gateway**, answering a question in **Review Kit**, or switching the preview to dark mode.
+Register a server directory, open an existing Codex conversation or start a new one. Attach screenshots, select a model and reasoning effort per conversation, steer work in progress and answer questions from any signed-in device. Multiple threads can run in the same directory. Coordinate changes to shared files yourself.
 
-Read the [first-release design](docs/superpowers/specs/2026-12-27-codex-web-ui-design.md) for the intended behavior and the [implementation plan](docs/superpowers/plans/2026-12-27-codex-web-ui.md) for the build sequence and release checks.
+A single systemd user service serves the app and runs Codex App Server over stdio. Closing every browser leaves work running. Restarting the service or rebooting the host can interrupt it. Codex owns the conversation history. Use **Copy thread ID** for sequential handoff to the CLI.
 
-- Register a directory as a project and resume conversations started in the Codex CLI.
-- Run several conversations at once, see which ones need attention and answer pending questions from another device.
-- Send screenshots and choose a model and reasoning effort for each conversation.
+**Access grants the ability to direct Codex with the permissions of your Linux account.** Use a private listener behind one HTTPS origin. Set the owner password and manage device sessions over SSH. Configure Codex sign-in, project trust, plugins and permissions in the CLI.
 
-## Hosting model
+## Build and test
 
-One systemd user service will run the web backend and Codex App Server behind your HTTPS reverse proxy. The browser can disconnect while the server keeps working. Restarting the service may interrupt active tasks.
+Use Node.js 24 LTS with npm, OpenSSL and the Playwright browser dependencies on Linux. Run in a clean checkout.
 
-Configure Codex, plugins and permissions over SSH. Anyone with access to the app can direct Codex with the permissions of your server account. The design includes a single owner password and revocable device sessions.
+```sh
+npm ci
+npm run check
+npm test
+npm run build
+npx playwright install chromium webkit
+npm run test:e2e
+```
+
+Tests use synthetic Codex responses and temporary state. The browser suite uses local HTTPS and WebSocket connections. The [operator guide](docs/operations.md) covers native CLI checks, device installation, backup and rollback. Building and testing leave deployment to the operator.
 
 ## License and credits
 

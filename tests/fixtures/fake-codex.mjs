@@ -13,6 +13,11 @@ const thread = existsSync(fixture) && {
   name: "Backup dry run " + "long-title-".repeat(10), ephemeral: false, status: { type: "idle" },
   preview: "Add a dry-run flag so I can preview which backups would be deleted.",
 }
+const threads = new Map()
+const turns = new Map()
+const receivedDecisions = []
+let starts = 0
+let waiting
 const input = createInterface({ input: process.stdin })
 for await (const line of input) {
   const { id, method, params, result, error } = JSON.parse(line)
@@ -39,12 +44,56 @@ for await (const line of input) {
     } else {
       respond(result)
     }
+  } else if (thread && method === "thread/start") {
+    const id = "chat-" + (threads.size + 1)
+    const created = { ...thread, id, cwd: params.cwd, source: "appServer", name: null, preview: "" }
+    threads.set(id, created)
+    respond({ thread: created })
+  } else if (thread && method === "turn/start") {
+    const chat = threads.get(params.threadId)
+    chat.preview = params.input[0].text
+    chat.status = { type: "active" }
+    const turn = { id: "turn-" + ++starts, status: "inProgress", items: [{
+      type: "userMessage", id: "user-" + starts, clientId: params.clientUserMessageId, content: params.input,
+    }] }
+    turns.set(chat.id, turn)
+    respond({ turn })
+  } else if (thread && method === "fixture/question") {
+    // Keep the delta out of stored history until completion. Reopening the
+    // conversation has to merge the service's live output with the user item.
+    const { threadId } = params
+    const turnId = turns.get(threadId).id
+    waiting = threadId
+    send({ method: "item/agentMessage/delta", params: { threadId, turnId, itemId: "output", delta: "Checking files" } })
+    send({ id: "consent", method: "mcpServer/elicitation/request", params: {
+      threadId, serverName: "local", mode: "form", message: "Proceed?",
+      requestedSchema: { type: "object", required: ["consent"],
+        properties: { consent: { type: "boolean", title: "Consent", default: false } } },
+    } })
+    respond(true)
+  } else if (thread && id === "consent") {
+    receivedDecisions.push(error ?? result)
+    if (!waiting) continue
+    const turn = turns.get(waiting)
+    turn.status = "completed"
+    turn.items.push({ type: "agentMessage", id: "output", text: "Checking files" })
+    threads.get(waiting).status = { type: "idle" }
+    send({ method: "turn/completed", params: { threadId: waiting, turn } })
+    waiting = undefined
+  } else if (thread && method === "fixture/status") {
+    const active = [...threads.values()].filter(t => t.status.type === "active").map(t => t.preview)
+    respond({ receivedDecisions, active, starts, threads: threads.size })
   } else if (thread && method === "thread/list") {
-    respond({ data: [thread] })
+    const all = [thread, ...threads.values()]
+    respond({ data: all.filter(t => t.preview && (!params.includedThreadIds || params.includedThreadIds.includes(t.id))) })
   } else if (thread && method === "thread/read") {
-    respond({ thread })
+    const found = params.threadId === thread.id ? thread : threads.get(params.threadId)
+    if (found) respond({ thread: found })
+    else send({ id, error: { code: -32600, message: "thread not found: " + params.threadId } })
   } else if (thread && method === "thread/unsubscribe") {
     respond({ status: "unsubscribed" })
+  } else if (thread && method === "thread/turns/list" && turns.has(params.threadId)) {
+    respond({ data: [turns.get(params.threadId)] })
   } else if (thread && method === "thread/turns/list") {
     respond({ data: [{ id: "preview", status: "completed", items: [
       { type: "userMessage", id: "prompt", content: [{ type: "text", text: thread.preview }] },

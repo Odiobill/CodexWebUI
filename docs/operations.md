@@ -1,0 +1,140 @@
+# Operating Codex Web UI on Linux
+
+This service runs as the ordinary Linux user who runs Codex over SSH. Anyone signed in can direct Codex with that user's access to projects, tools and credentials. Use one trusted owner, a dedicated HTTPS origin and a private upstream. Keep the Codex App Server on its inherited stdio pipes.
+
+## Prepare a clean build
+
+The examples use a fresh checkout of a reviewed revision at `~/CodexWebUI`. For an existing installation, [back up first](#upgrade-and-rollback). Use Node.js 24 LTS with npm, OpenSSL and a working Codex CLI. Verify the CLI account, project trust, skills and plugins over SSH. The service uses the same home and Codex settings.
+
+```sh
+cd "$HOME/CodexWebUI"
+node --version
+command -v node
+command -v codex
+codex --version
+npm ci
+node --input-type=module -e 'import { argon2id, hash, verify } from "argon2"; if (!await verify(await hash("probe", {type: argon2id}), "probe")) process.exit(1)'
+npm run check
+npm test
+npm run build
+```
+
+npm may warn about a blocked argon2 install script. The probe exercises the native module directly. If it fails, check platform support and review that dependency's build requirements before proceeding. The backend entry is `dist/server/main.js` and it serves `dist/web`. Run the [browser suite](../README.md#build-and-test) on a machine with Playwright's browser dependencies.
+
+## Configure the service and owner
+
+Install the [example environment](../deploy/environment.example) and [user unit](../deploy/codex-web-ui.service) once. Keep existing customizations on upgrade.
+
+```sh
+install -d -m 700 ~/.config/codex-web-ui ~/.config/systemd/user
+install -m 600 deploy/environment.example ~/.config/codex-web-ui/environment
+install -m 644 deploy/codex-web-ui.service ~/.config/systemd/user/
+```
+
+Edit `~/.config/codex-web-ui/environment`. Replace the example hostname in `ORIGIN` with the exact browser HTTPS origin, including any nonstandard port. Serve at the root of that origin. Keep `HOST=127.0.0.1` and `PORT=8787` for a proxy on the same host.
+
+The unit sets `HOME` and a PATH including `%h/.local/bin`. It doesn't source shell startup files. Adjust PATH in the unit for Node, Codex and your development tools. Set an absolute `CODEX_PATH` or custom `CODEX_HOME` in the environment file if needed. If you change `STATE_DIR`, choose a dedicated private directory. Use literal absolute paths in this file. Keep passwords out of it.
+
+In an interactive SSH terminal, set a unique password at the two hidden prompts. Run the owner commands from the checkout with the same environment file as the service. Clear conflicting shell variables first because Node gives existing variables precedence over the file.
+
+```sh
+unset ORIGIN HOST PORT STATE_DIR
+node --env-file="$HOME/.config/codex-web-ui/environment" dist/server/owner.js password
+systemd-analyze --user verify ~/.config/systemd/user/codex-web-ui.service
+```
+
+The password is hashed with Argon2id. Resetting it revokes **all** sessions. The default database is `~/.local/state/codex-web-ui/state.sqlite`. It holds authentication data, registrations, per-thread choices, unread markers and operation metadata. Codex manages history separately.
+
+## Start and verify the private listener
+
+The following commands are deployment steps. Enable lingering for the service user so the user manager runs after logout and at boot. An administrator may need to authorize lingering.
+
+```sh
+loginctl enable-linger "$(id -un)"
+loginctl show-user "$(id -un)" -p Linger
+systemctl --user daemon-reload
+systemctl --user enable --now codex-web-ui.service
+systemctl --user status codex-web-ui.service
+journalctl --user -u codex-web-ui.service -n 50
+ss -ltn 'sport = :8787'
+curl -fsS http://127.0.0.1:8787/ready
+```
+
+Expect `Linger=yes`, a private listener and `{"ready":true}`. Readiness checks the app database. Check **Connected** in the signed-in sidebar for Codex. If offline, verify the CLI path, login and configuration over SSH, then choose **Retry Codex**. After a child failure the service retries with backoff. Old approval forms expire.
+
+## Terminate HTTPS at the proxy
+
+Adapt the [Caddy site block](../deploy/Caddyfile.example) to your DNS name. Validate the merged configuration before reloading the proxy. Use a valid TLS certificate. Forward the whole site, including the WebSocket upgrade at `/api/live`, with the original Origin header. Disable proxy caching for private data and avoid logging request bodies, cookies, headers or query strings. Allow space for 40 MiB of uploads plus multipart overhead.
+
+**Bridge networking.** A container's loopback reaches the container. For a bridged proxy, map a host name such as `host.docker.internal` to `host-gateway` in the proxy's container configuration. Check the address it resolves to from inside that container. Bind the app's `HOST` to the corresponding private host bridge IP, set the proxy upstream to `host.docker.internal:8787` and restrict access to the intended proxy with the host firewall. Verify `/ready` from the proxy network and check that other machines and unrelated containers cannot connect directly. Keep port 8787 unpublished.
+
+After a configuration change, finish all turns, run `systemctl --user daemon-reload` for unit edits and `systemctl --user restart codex-web-ui.service` to apply the change. Check `https://your-host/ready`, then sign in and confirm an authenticated WebSocket upgrade returns 101. A 403 on a same-site send or upgrade usually warrants checking `ORIGIN` and forwarding. Confirm the raw listener is unreachable from outside the private boundary.
+
+## Manage devices
+
+Open the HTTPS site in a supported browser. Use **Install app** on desktop or Android, or **Share → Add to Home Screen** in Safari on iPhone. Launch from the icon and sign in if prompted. Offline launch requires reconnection. Only versioned public scripts and styles are precached. Drafts remain in the open page and sends never queue offline.
+
+Use **Sign out** on one device or revoke its session over SSH. The listing shows IDs and absolute expiry times. Match the ID against the device's signed-in `/api/session` response if available. Keep the full response private. Reset the password if you cannot identify a lost device.
+
+```sh
+node --env-file="$HOME/.config/codex-web-ui/environment" dist/server/owner.js sessions
+node --env-file="$HOME/.config/codex-web-ui/environment" dist/server/owner.js revoke SESSION_ID
+```
+
+Sessions expire 30 days after login. Revocation or expiry closes the affected live connection and leaves server work running.
+
+## Recovery and limits
+
+- Finish active work before stopping or restarting the service. Restarts and reboots can interrupt turns. Check the last saved output and actual project changes before resubmitting anything marked uncertain. **Stop** requests interruption and leaves changes in place.
+- Register the exact server directory. If its identity changes, inspect the resolved directory over SSH and explicitly reconnect it. Removing a registration preserves files and Codex history.
+- Use one writer per conversation. Finish the turn, use **Copy thread ID**, then run `codex resume THREAD_ID` in the same project. Codex may take about 60 seconds after `thread/unsubscribe` to release the writer. Wait and retry. Close the CLI session before reopening the thread on the web.
+- Send up to four still PNG, JPEG or WebP images per message, each up to 10 MiB and 40 megapixels. The 40 MiB cumulative limit per turn includes **Steer**. Runtime limits may be tighter. Very large native history can still exceed the 64 MiB Codex frame limit. Inspect that history in the CLI. For a live image placeholder, refresh the authenticated conversation to load inline image data when available. External image URLs and file paths stay unavailable.
+
+## Upgrade and rollback
+
+Prepare and test the new revision in a separate checkout. Record the current revision, unit and environment. Finish active turns, then stop the service before changing code or data. Run each step individually and stop on any error or integrity result other than `ok`. The example uses the default state directory and the SQLite CLI. Adjust both backup and restore paths for a custom `STATE_DIR`.
+
+```sh
+umask 077
+backup=$(mktemp -d "$HOME/codex-web-backup.XXXXXXXX")
+db="$HOME/.local/state/codex-web-ui/state.sqlite"
+systemctl --user stop codex-web-ui.service
+git rev-parse HEAD > "$backup/revision"
+cp ~/.config/systemd/user/codex-web-ui.service ~/.config/codex-web-ui/environment "$backup/"
+sqlite3 "$db" ".backup '$backup/state.sqlite'"
+sqlite3 "$backup/state.sqlite" 'PRAGMA integrity_check'
+printf '%s\n' "$backup"
+```
+
+Require a successful backup and `ok` from the integrity check. Keep the backup private and record its location. Retain the old checkout for rollback. Put the new build at the unit's working directory, reload systemd if the unit changed, start with `systemctl --user start codex-web-ui.service` and repeat the health and sign-in checks. Opening the database applies migrations.
+
+To roll back, stop the service again. Preserve the failed state separately, restore the previous checkout, unit and environment, then restore the matching SQLite backup. This reverts application metadata, including password and session records. Reset the password **before** restarting to invalidate any restored sessions. Do not copy or edit private Codex storage.
+
+```sh
+# Set backup and db to the recorded paths if reconnecting over SSH.
+cd "$HOME/CodexWebUI"
+sqlite3 "$db" ".restore '$backup/state.sqlite'"
+sqlite3 "$db" 'PRAGMA integrity_check'
+node --env-file="$HOME/.config/codex-web-ui/environment" dist/server/owner.js password
+systemctl --user daemon-reload
+systemctl --user start codex-web-ui.service
+```
+
+Recheck readiness, sign-in, project identity and saved conversations.
+
+## Manual release checks
+
+Use a staging host, disposable directories and an isolated CLI profile shared by the staging service and CLI. Review any model usage and tool permissions before starting. Keep production rollout separate until these checks pass.
+
+1. **CLI handoff.** Record the installed CLI version and configuration. Start a CLI chat, exit, register its directory, continue in the web app and compare IDs. Start a second conversation on the web, resume by ID over SSH, exit and confirm the CLI reply appears on the web. Check that abandoning drafts creates no history and changing a thread's model and effort persists across devices without changing CLI configuration.
+2. **Concurrency.** Start two tasks in one directory and a third in another. Expect the shared-directory warning. Verify independent progress and that **Steer** and **Stop** affect only the intended thread and turn. Switch networks mid-send. Close every client during work, then reconnect on a second device. Confirm a single copy of each message and turn.
+3. **Consent.** In the disposable profile only, register the local, stdio-only [MCP fixture](../tests/fixtures/consent-mcp.mjs) before starting the staging service.
+
+   ```sh
+   codex mcp add probe -- node "$HOME/CodexWebUI/tests/fixtures/consent-mcp.mjs"
+   ```
+
+   Ask Codex to call the probe's `decide` tool once. Codex may first ask permission to run the tool. Review that separately. The subsequent **Consent** checkbox must start unchecked. Disconnect during the question and reopen it on a second device. Race **Accept** from both devices without checking the box. Expect one result with `action` equal to `accept` and `consent` equal to `false`. Repeat with an explicit check, decline and cancellation. During a fresh pending request restart the staging service. Verify interruption or unknown status, expired controls and no replay. Remove the fixture with `codex mcp remove probe` and restart the idle staging service.
+4. **Devices.** Install and launch on a phone and desktop. Check long output, touch navigation, keyboard focus, Enter, Shift+Enter, composition input, camera, paste, image upload and narrow-screen layout. Confirm reconnect preserves an open draft and offline reload exposes no conversation.
+5. **Access and recovery.** Verify proxy-only reachability, a failed cross-origin write and WebSocket upgrade, harmless rendering of hostile Markdown, and a 429 after five failed login attempts in a minute. Check sign-out, expiry, SSH revocation and password reset with two open devices. Confirm work continues after SSH logout. Reboot the idle staging host, confirm startup before SSH login and rehearse rollback.
+6. **Optional integrations.** Predictions remain disabled in production. Check that absent suggestions never block typing. Require a real eligible-account compatibility test before enabling native predictions. Check real third-party plugin handoffs separately. Keep plugin upgrades and external assignments outside this procedure.

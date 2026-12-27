@@ -1,0 +1,16 @@
+[Unit]
+Description=Codex Web UI
+
+[Service]
+Type=exec
+WorkingDirectory=%h/CodexWebUI
+Environment=HOME=%h
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=%h/.config/codex-web-ui/environment
+ExecStart=/usr/bin/env node %h/CodexWebUI/dist/server/main.js
+Restart=on-failure
+RestartSec=5
+UMask=0077
+
+[Install]
+WantedBy=default.target

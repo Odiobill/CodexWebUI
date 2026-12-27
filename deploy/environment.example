@@ -1,0 +1,7 @@
+ORIGIN=https://codex.example.com
+HOST=127.0.0.1
+PORT=8787
+# For overrides, use absolute paths. No shell expansion takes place.
+# CODEX_PATH=/home/alice/.local/bin/codex
+# CODEX_HOME=/home/alice/.codex
+# STATE_DIR=/home/alice/.local/state/codex-web-ui

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto"
 import type { FastifyInstance } from "fastify"
 import { z } from "zod"
 import {
@@ -155,7 +156,7 @@ export function createRequests(app: FastifyInstance) {
       rpc.replyError(frame.id, -32602, "No matching active conversation")
       return
     }
-    const key = { ...target, generation: rpc.generation, requestId: frame.id }
+    const key = { ...target, generation: rpc.generation, requestId: frame.id, token: randomUUID() }
     let pending: Pending | undefined
     try { pending = normalize(frame.method, key, params, active) } catch { /* Unsupported schema */ }
     if (!pending) {
@@ -172,7 +173,7 @@ export function createRequests(app: FastifyInstance) {
   function answer(key: RequestKey, decision: Decision): void {
     const entry = waiting.get(key.requestId)
     const active = app.turns.active(key.threadId)
-    if (!entry || entry.rpc !== app.runtime.current || entry.rpc.generation !== key.generation ||
+    if (!entry || entry.key.token !== key.token || entry.rpc !== app.runtime.current || entry.rpc.generation !== key.generation ||
       entry.key.projectId !== key.projectId || entry.key.threadId !== key.threadId ||
       app.turns.target(key.threadId)?.projectId !== key.projectId ||
       (active && entry.pending.turnId && active !== entry.pending.turnId)) {

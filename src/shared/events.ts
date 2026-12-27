@@ -2,7 +2,7 @@ import { z } from "zod"
 import { targetSchema } from "./api.js"
 
 const id = z.string().min(1)
-export const requestKeySchema = targetSchema.extend({ generation: id, requestId: z.union([z.string(), z.int()]) })
+export const requestKeySchema = targetSchema.extend({ generation: id, token: z.uuid(), requestId: z.union([z.string(), z.int()]) })
 export type RequestKey = z.infer<typeof requestKeySchema>
 const simple = z.enum(["accept", "acceptForSession", "decline", "cancel", "execpolicy", "turn", "session"])
 const name = id.refine(value => !["__proto__", "constructor", "prototype"].includes(value))

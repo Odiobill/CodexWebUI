@@ -26,7 +26,11 @@ const mcp = "mcpServer/elicitation/request"
 const form = { threadId, serverName: "CrossReview", message: "Proceed?", mode: "form",
   requestedSchema: { type: "object", properties: { consent: { type: "boolean", default: false } }, required: ["consent"] } }
 const ask = (method = mcp, params: object = form, id: number | string = 1) => emit({ kind: "request", method, params, id })
-const key = (requestId: string | number = 1) => ({ generation: rpc.generation, threadId, projectId, requestId })
+function key(requestId: string | number = 1) {
+  const request = app.requests.pending().find(p => p.requestId === requestId)!
+  const { generation, threadId, projectId, token } = request
+  return { generation, threadId, projectId, requestId, token }
+}
 const post = async (decision: object, target = key()) =>
   (await app.inject({ method: "POST", url: "/api/answers", headers, payload: { key: target, decision } })).statusCode
 
@@ -142,12 +146,13 @@ it("preserves typed answers and enforces closed questions", async () => {
 it("disconnects without answering and prevents project removal until expiry", async () => {
   const unsubscribe = app.requests.subscribe(vi.fn())
   ask()
+  const original = key()
   unsubscribe()
   expect(rpc.reply).not.toHaveBeenCalled()
   const remove = () => app.inject({ method: "DELETE", url: "/api/projects/" + projectId, headers })
   expect((await remove()).statusCode).toBe(409)
   emit({ kind: "notification", method: "serverRequest/resolved", params: { threadId, requestId: 1 } })
-  expect(await post({ action: "cancel" })).toBe(409)
+  expect(await post({ action: "cancel" }, original)).toBe(409)
   expect(rpc.forget).toHaveBeenCalledWith(1)
   expect((await remove()).statusCode).toBe(204)
 })
@@ -167,7 +172,8 @@ it("rejects invalid scope and expires only the matching turn", async () => {
 it("explains unsupported requests and explicitly cancels unsupported forms", () => {
   const notify = vi.fn()
   app.requests.subscribe(notify)
-  ask(mcp, { ...form, mode: "url" })
+  ask(mcp, { threadId, serverName: "CrossReview", message: "Proceed?", mode: "url",
+    url: "https://example.test/confirm", elicitationId: "confirm" })
   expect(rpc.reply).toHaveBeenCalledWith(1, { action: "cancel" })
   expect(notify).toHaveBeenCalledWith(expect.objectContaining({ type: "unsupported", message: expect.any(String) }))
   ask("future", common, 2)
@@ -177,9 +183,10 @@ it("explains unsupported requests and explicitly cancels unsupported forms", () 
 
 it("never retries a failed write", async () => {
   ask()
+  const original = key()
   rpc.reply.mockImplementation(() => { throw new Error("private") })
   expect(await post({ action: "cancel" })).toBe(503)
-  expect(await post({ action: "cancel" })).toBe(409)
+  expect(await post({ action: "cancel" }, original)).toBe(409)
   expect(rpc.reply).toHaveBeenCalledTimes(1)
 })
 
@@ -225,4 +232,17 @@ it("accepts only validated fields on simple OpenAI MCP forms", async () => {
   expect(await post({ action: "accept", values: { code: "x" } })).toBe(400)
   expect(await post({ action: "accept", values: { answer: "First" } })).toBe(400)
   expect(await post({ action: "accept", values: { answer: "A", code: "123" } })).toBe(200)
+})
+
+it("rejects a delayed approval when a command ID is reused within one generation", async () => {
+  const method = "item/commandExecution/requestApproval"
+  ask(method, { ...common, command: "first" })
+  const original = key()
+  emit({ kind: "notification", method: "serverRequest/resolved", params: { threadId, requestId: 1 } })
+  ask(method, { ...common, itemId: "another", command: "second" })
+  const replacement = key()
+  expect(await post({ action: "accept" }, original)).toBe(409)
+  expect(rpc.reply).not.toHaveBeenCalled()
+  expect(await post({ action: "accept" }, replacement)).toBe(200)
+  expect(rpc.reply.mock.calls).toEqual([[1, { decision: "accept" }]])
 })

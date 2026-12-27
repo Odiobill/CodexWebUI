@@ -11,7 +11,7 @@ export function Composer(props: ComposerProps) {
   const [drafts] = useState(() => createDrafts(render))
   useLayoutEffect(() => drafts.sync(props))
   useLayoutEffect(() => drafts.close, [drafts])
-  const { draft, busy, pending, recoveryNotice, submit, stop, edit, recheck, dismiss, review } = drafts.read(props)
+  const { draft, busy, pending, recoveryNotice, submit, stop, edit, recheck, dismiss, review, abandonRetry } = drafts.read(props)
   const composing = useRef(false)
   const editor = useRef<HTMLTextAreaElement>(null)
   const project = snapshot?.projects.find(p => p.id === projectId)
@@ -37,6 +37,8 @@ export function Composer(props: ComposerProps) {
       <span className="fill">{status}</span>
       {pending?.failed && <button disabled={connection !== "connected"} onClick={recheck}>Check delivery</button>}
       {!pending && recoveryNotice && <button onClick={dismiss}>Dismiss</button>}
+      {!pending && !recoveryNotice && draft.reviewThread &&
+        <button onClick={abandonRetry} title="Keep this text for a new chat">Abandon retry</button>}
     </div>}
     {visible && <div className="compose">
       <textarea key={JSON.stringify([projectId, threadId])} ref={editor} aria-label="Message Codex"

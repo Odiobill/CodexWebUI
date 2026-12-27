@@ -239,6 +239,12 @@ export function createDrafts(render: () => void) {
       const pending = operations.find(op => !op.key || op.key === key)
       return {
         draft: get(key), busy: busy(key), pending, recoveryNotice, submit, stop,
+        abandonRetry() {
+          const draft = get(key)
+          if (!draft.reviewThread || busy(key)) return
+          drafts.set(key, { text: draft.text })
+          render()
+        },
         review() {
           const draft = get(key)
           const threadId = draft.reviewThread

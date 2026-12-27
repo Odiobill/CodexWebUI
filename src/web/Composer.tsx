@@ -11,13 +11,13 @@ export function Composer(props: ComposerProps) {
   const [drafts] = useState(() => createDrafts(render))
   useLayoutEffect(() => drafts.sync(props))
   useLayoutEffect(() => drafts.close, [drafts])
-  const { draft, busy, pending, recoveryNotice, submit, stop, edit, recheck, dismiss } = drafts.read(props)
+  const { draft, busy, pending, recoveryNotice, submit, stop, edit, recheck, dismiss, review } = drafts.read(props)
   const composing = useRef(false)
   const editor = useRef<HTMLTextAreaElement>(null)
   const project = snapshot?.projects.find(p => p.id === projectId)
   const visible = !!snapshot && !!project && (!threadId || sameTarget(snapshot.target, { projectId, threadId }))
   const ready = project?.available && connection === "connected" && !!snapshot?.runtime.generation
-  const canSend = ready && !busy && !!draft.text.trim()
+  const canSend = ready && !busy && !draft.reviewThread && !!draft.text.trim()
   const warning = snapshot && siblingWarning(snapshot.summaries, { projectId, threadId: threadId ?? "" })
 
   useLayoutEffect(() => { composing.current = false }, [projectId, threadId])
@@ -54,11 +54,12 @@ export function Composer(props: ComposerProps) {
         <span className="fill" />
         {activeTurnId && <button className="stop" disabled={!ready || busy} onClick={stop}>
           <Square size={13} fill="currentColor" />Stop</button>}
-        <button className={"primary" + (activeTurnId || draft.retry ? "" : " send")} disabled={!canSend}
+        {draft.reviewThread ? <button className="primary" disabled={!ready} onClick={review}>Review conversation</button>
+          : <button className={"primary" + (activeTurnId || draft.retry ? "" : " send")} disabled={!canSend}
           aria-label={activeTurnId || draft.retry ? undefined : "Send message"}
           onClick={() => { if (!composing.current) void submit() }}>
           {activeTurnId ? "Steer" : draft.retry ? "Retry" : <ArrowUp size={20} />}
-        </button>
+        </button>}
       </div>
     </div>}
   </footer>

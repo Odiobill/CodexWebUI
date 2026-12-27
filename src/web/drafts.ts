@@ -16,6 +16,7 @@ type Draft = {
   notice?: string
   retry?: boolean
   retryThread?: string
+  reviewThread?: string
   stopping?: boolean
 }
 type Operation = {
@@ -24,6 +25,7 @@ type Operation = {
   origin?: string
   input?: Send
   posting?: boolean
+  disconnected?: boolean
   checking?: boolean
   timer?: number
   failed?: boolean
@@ -100,12 +102,15 @@ export function createDrafts(render: () => void) {
       } else view.workspace.refresh()
     } else {
       const destination = threadId && keyOf(projectId, threadId)
-      const review = current && first && visibleHistory && destination && !drafts.has(destination)
-      if (review) drafts.delete(key)
-      drafts.set(review ? destination : key, { ...draft, retryThread: first && !review ? threadId ?? draft.retryThread : undefined, retry: true,
+      const reviewThread = first && visibleHistory ? threadId : undefined
+      const move = current && reviewThread && destination && !drafts.has(destination)
+      if (move) drafts.delete(key)
+      drafts.set(move ? destination : key, { ...draft,
+        retryThread: first && !reviewThread ? threadId ?? draft.retryThread : undefined,
+        reviewThread: move ? undefined : reviewThread, retry: true,
         notice: failure ?? (state === "rejected" ? "Message rejected. Review and retry."
           : "Delivery uncertain. Check history before retrying. A retry could duplicate your message.") })
-      if (review && threadId) view.onCreated({ projectId, threadId })
+      if (move && threadId) view.onCreated({ projectId, threadId })
       else if (current && !op.input && first) view.onDraft?.(projectId)
       else if (current && !op.input && threadId) view.onCreated({ projectId, threadId })
       else view.workspace.refresh()
@@ -114,7 +119,9 @@ export function createDrafts(render: () => void) {
   }
 
   async function check(op: Operation) {
-    if (!ready() || op.posting || op.checking || op.timer !== undefined || op.failed || !operations.includes(op)) return
+    if (!ready() || op.checking || op.timer !== undefined || op.failed || !operations.includes(op)) return
+    const postingAtLookup = op.posting
+    if (postingAtLookup && !op.disconnected) return
     op.origin ??= selected()
     op.checking = true
     try {
@@ -125,6 +132,13 @@ export function createDrafts(render: () => void) {
         result = receipt(opId, await request("/api/operations/" + opId, { signal }))
       } catch (e) {
         if (!(e instanceof ApiError && e.status === 404)) throw e
+        // The reconnect GET can overtake a POST before its ledger reservation.
+        // Wait for that POST to settle, including if it settled during this GET.
+        if (postingAtLookup) {
+          op.disconnected = false
+          if (!op.posting) queueMicrotask(() => void check(op))
+          return
+        }
         result = { opId, state: "uncertain", threadId: input?.threadId }
       }
       if (!view || !operations.includes(op)) return
@@ -165,7 +179,7 @@ export function createDrafts(render: () => void) {
     const { projectId, threadId, activeTurnId } = view
     const key = keyOf(projectId, threadId)
     const draft = get(key)
-    if (!draft.text.trim() || busy(key)) return
+    if (!draft.text.trim() || draft.reviewThread || busy(key)) return
     const opId = crypto.randomUUID()
     const input = { opId, projectId, threadId: threadId ?? draft.retryThread, expectedTurnId: activeTurnId, text: draft.text }
     const op: Operation = { opId, key, input, posting: true }
@@ -182,6 +196,7 @@ export function createDrafts(render: () => void) {
       }
     }
     op.posting = false
+    op.failed = false
     void check(op)
   }
 
@@ -210,7 +225,7 @@ export function createDrafts(render: () => void) {
       for (const op of operations) {
         // A dropped socket can leave the POST hanging. On reconnect only
         // look up its ID. A late HTTP reply is safe to settle just once.
-        if (next.workspace.connection === "offline") op.posting = false
+        if (next.workspace.connection === "offline") op.disconnected = true
         if (reconnect) op.failed = false
         void check(op)
       }
@@ -224,6 +239,17 @@ export function createDrafts(render: () => void) {
       const pending = operations.find(op => !op.key || op.key === key)
       return {
         draft: get(key), busy: busy(key), pending, recoveryNotice, submit, stop,
+        review() {
+          const draft = get(key)
+          const threadId = draft.reviewThread
+          if (!view || !threadId || !ready()) return
+          const destination = keyOf(projectId, threadId)
+          if (!get(destination).text && !busy(destination)) {
+            drafts.set(destination, { ...draft, reviewThread: undefined })
+            drafts.delete(key)
+          }
+          view.onCreated({ projectId, threadId })
+        },
         dismiss() { recoveryNotice = ""; render() },
         edit(text: string) { drafts.set(key, { ...get(key), text }); render() },
         recheck() { if (pending) { pending.failed = false; void check(pending); render() } },

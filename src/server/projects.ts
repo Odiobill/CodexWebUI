@@ -38,6 +38,7 @@ interface Pending {
 }
 
 interface Projects {
+  list(): Project[]
   requireProject(id: string): Promise<Project>
   requireRegistration(id: string): Promise<Registration>
   forSession(session: string): {
@@ -160,6 +161,7 @@ export function installProjects(app: FastifyInstance, db: DatabaseSync, busy = (
   }
 
   const projects: Projects = {
+    list: () => registrationSchema.array().parse(all.all()).map(project),
     async requireRegistration(id) {
       return requireRegistration(id)
     },
@@ -211,7 +213,7 @@ export function installProjects(app: FastifyInstance, db: DatabaseSync, busy = (
       if (!(error instanceof ProjectError)) throw error
       return reply.code(error.statusCode).send({ code: "project", message: error.message, retryable: false })
     })
-    routes.get("/api/projects", async () => registrationSchema.array().parse(all.all()).map(project))
+    routes.get("/api/projects", async () => projects.list())
     routes.post("/api/projects/preview", async request => {
       const { path, create } = input(previewInputSchema, request)
       return projects.forSession(request.session!.id).preview(path, create)

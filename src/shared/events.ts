@@ -1,5 +1,5 @@
 import { z } from "zod"
-import { targetSchema } from "./api.js"
+import { itemSchema, pageSchema, projectSchema, summarySchema, targetSchema, turnSchema, type Item, type Target } from "./api.js"
 
 const id = z.string().min(1)
 export const requestKeySchema = targetSchema.extend({ generation: id, token: z.uuid(), requestId: z.union([z.string(), z.int()]) })
@@ -87,3 +87,146 @@ export const requestEventSchema = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("unsupported"), key: requestKeySchema, message: z.string() }),
 ])
 export type RequestEvent = z.infer<typeof requestEventSchema>
+
+export const snapshotQuerySchema = z.union([z.strictObject({}), z.strictObject({ projectId: id, threadId: id })])
+export const readSchema = z.strictObject({ projectId: id, threadId: id, turnId: id })
+export const runtimeSchema = z.strictObject({ generation: id.nullable(), message: z.string() })
+export const liveTurnSchema = turnSchema.extend({
+  state: turnSchema.shape.state.or(z.literal("unknown")),
+  error: z.string().optional(),
+})
+export type LiveTurn = z.infer<typeof liveTurnSchema>
+export const liveSummarySchema = summarySchema.extend({
+  state: summarySchema.shape.state.or(z.enum(["completed", "interrupted", "failed", "unknown"])),
+  turnId: id.optional(),
+  unread: z.boolean().default(false),
+})
+export type LiveSummary = z.infer<typeof liveSummarySchema>
+const index = z.int().nonnegative()
+const cursor = { generation: id, seq: index }
+const target = targetSchema
+export const changeSchema = z.discriminatedUnion("type", [
+  ...requestEventSchema.options,
+  z.strictObject({ type: z.literal("runtime"), runtime: runtimeSchema }),
+  z.strictObject({ type: z.literal("projects"), projects: z.array(projectSchema) }),
+  z.strictObject({ type: z.literal("read"), target, turnId: id }),
+  z.strictObject({ type: z.literal("turn"), target, turn: liveTurnSchema, updatedAt: z.int() }),
+  z.strictObject({ type: z.literal("item"), target, turnId: id, item: itemSchema }),
+  z.strictObject({ type: z.literal("delta"), target, turnId: id, itemId: id, kind: id,
+    field: z.enum(["text", "output"]), offset: index, delta: z.string() }),
+])
+export type Change = z.infer<typeof changeSchema>
+export const envelopeSchema = z.strictObject({ ...cursor, change: changeSchema })
+export type Envelope = z.infer<typeof envelopeSchema>
+export const snapshotSchema = z.strictObject({
+  ...cursor, target: target.nullable(), projects: z.array(projectSchema), summaries: z.array(liveSummarySchema),
+  next: z.record(id, z.string().nullable()), turns: pageSchema(liveTurnSchema),
+  partials: z.array(target.extend({ turn: liveTurnSchema })), pending: z.array(pendingSchema),
+  notices: z.array(requestEventSchema.options[2]), runtime: runtimeSchema, warning: z.string().nullable(),
+})
+export type Snapshot = z.infer<typeof snapshotSchema>
+
+export function sameTarget(a: Target | null, b: Target) {
+  return a?.threadId === b.threadId && a.projectId === b.projectId
+}
+
+export function siblingWarning(summaries: LiveSummary[], selected: Target | null) {
+  if (selected && summaries.some(s => s.projectId === selected.projectId && s.threadId !== selected.threadId &&
+    (s.state === "active" || s.state === "waiting"))) return "Another chat is working in this directory."
+  return null
+}
+
+function putItem(items: Item[], next: Item) {
+  let pos = items.findIndex(i => i.id === next.id || (next.clientId && i.clientId === next.clientId))
+  // The accepted first input uses the operation ID until Codex provides the
+  // real item. Older servers may omit clientId on that first user message.
+  if (next.type === "userMessage") {
+    const first = items.findIndex(i => i.type === "userMessage")
+    if (first >= 0 && next.id === next.clientId) return items
+    if (first >= 0 && items[first].id === items[first].clientId) pos = first
+  }
+  if (pos < 0) return [...items, next]
+  const old = items[pos]
+  // A native read or completion can already include some or all of a streamed prefix.
+  const text = old.text.startsWith(next.text) ? old.text : next.text
+  const output = old.output?.startsWith(next.output ?? "") ? old.output : next.output
+  return items.with(pos, { ...old, ...next, text, ...(output !== undefined && { output }) })
+}
+
+export function overlayTurn(items: LiveTurn[], next: LiveTurn) {
+  const pos = items.findIndex(t => t.id === next.id)
+  if (pos < 0) return [next, ...items]
+  const previous = items[pos]
+  if (previous.state !== "inProgress" && previous.state !== "unknown" &&
+    (next.state === "unknown" || next.state === "inProgress")) return items
+  return items.with(pos, { ...previous, ...next, items: next.items.reduce(putItem, previous.items) })
+}
+
+type Progress = Extract<Change, { type: "turn" | "item" | "delta" }>
+function updateTurn(previous: LiveTurn | undefined, change: Progress): LiveTurn {
+  if (change.type === "turn") return previous ? overlayTurn([previous], change.turn)[0] : change.turn
+  const turn = previous ?? { id: change.turnId, state: "inProgress", items: [] }
+  if (change.type === "item") return { ...turn, items: putItem(turn.items, change.item) }
+  const { itemId, kind, field, offset, delta } = change
+  const item = turn.items.find(i => i.id === itemId) ?? { id: itemId, type: kind, text: "" }
+  const value = item[field] ?? ""
+  // UTF-16 offsets match String.length on both sides. Skip the portion covered by history.
+  const suffix = delta.slice(Math.max(0, value.length - offset))
+  return { ...turn, items: putItem(turn.items, { ...item, [field]: value + suffix }) }
+}
+
+function applyChange(state: Snapshot, change: Change): Snapshot {
+  switch (change.type) {
+    case "runtime":
+      return { ...state, runtime: change.runtime }
+    case "projects": {
+      const registered = (t: Target) => change.projects.some(p => p.id === t.projectId)
+      const selected = !state.target || registered(state.target)
+      return { ...state, projects: change.projects, summaries: state.summaries.filter(registered),
+        partials: state.partials.filter(registered), notices: state.notices.filter(n => registered(n.key)),
+        target: selected ? state.target : null, turns: selected ? state.turns : { items: [], next: null } }
+    }
+    case "unsupported":
+      return { ...state, notices: [...state.notices.slice(-63), change] }
+    case "pending":
+    case "resolved": {
+      const key = change.type === "pending" ? change.pending : change.key
+      const pending = state.pending.filter(p => p.token !== key.token)
+      if (change.type === "pending") pending.push(change.pending)
+      const waiting = pending.some(p => sameTarget(p, key))
+      return { ...state, pending, summaries: state.summaries.map(s => sameTarget(s, key) &&
+        (s.state === "active" || s.state === "waiting") ? { ...s, state: waiting ? "waiting" : "active" } : s) }
+    }
+    case "read":
+      return { ...state, summaries: state.summaries.map(s => sameTarget(s, change.target) && s.turnId === change.turnId
+        ? { ...s, unread: false } : s) }
+  }
+  const { target } = change
+  const id = change.type === "turn" ? change.turn.id : change.turnId
+  const partial = state.partials.find(p => sameTarget(p, target) && p.turn.id === id)
+  const turn = updateTurn(partial?.turn, change)
+  const active = turn.state === "inProgress"
+  const previous = state.summaries.find(s => sameTarget(s, target))
+  const waiting = state.pending.some(p => sameTarget(p, target))
+  const summary: LiveSummary = {
+    ...target, title: previous?.title || turn.items.find(i => i.type === "userMessage")?.text.slice(0, 100) || "",
+    updatedAt: change.type === "turn" ? change.updatedAt : previous?.updatedAt ?? 0,
+    turnId: turn.id, state: turn.state === "inProgress" ? (waiting ? "waiting" : "active") : turn.state,
+    unread: turn.state === "completed" && (previous?.turnId !== turn.id || previous.state !== "completed" || previous.unread),
+  }
+  const partials = state.partials.filter(p => !sameTarget(p, target))
+  partials.push({ ...target, turn })
+  // Keep the latest output during the handoff to durable history, never evict active work.
+  if (!active && partials.filter(p => p.turn.state !== "inProgress").length > 16) {
+    partials.splice(partials.findIndex(p => p.turn.state !== "inProgress"), 1)
+  }
+  const turns = sameTarget(state.target, target)
+    ? { ...state.turns, items: overlayTurn(state.turns.items, turn) } : state.turns
+  return { ...state, summaries: [summary, ...state.summaries.filter(s => !sameTarget(s, target))], partials, turns }
+}
+
+// The caller checks generation and sequence continuity before applying a frame.
+export function applyEnvelope(state: Snapshot, { change, generation, seq }: Envelope): Snapshot {
+  const next = applyChange(state, change)
+  return { ...next, generation, seq, warning: siblingWarning(next.summaries, next.target) }
+}

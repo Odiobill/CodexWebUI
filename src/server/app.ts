@@ -23,7 +23,7 @@ export function buildApp(config: Config, db: DatabaseSync, options: {
   installProjects(app, db, id => app.turns.busy(id) || !!options.busy?.(id))
   const runtime = new Runtime(config)
   app.decorate("runtime", runtime)
-  installHistory(app, db)
+  installHistory(app, db, config.origin)
   app.addHook("onClose", () => runtime.close())
   if (options.runtime) {
     app.addHook("onReady", async () => { void runtime.retry() })

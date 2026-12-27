@@ -22,13 +22,20 @@ const thread = z.object({
 })
 const metadata = z.object({ thread })
 const input = z.object({ type: z.string(), text: z.string().optional(), url: z.string().optional() })
-const nativeItem = z.object({
+const nativeItem = z.preprocess(value => {
+  // Only public summaries are displayable. Reasoning content is a private
+  // string array, distinct from the structured input parts of user messages.
+  if (value && typeof value === "object" && "type" in value && value.type === "reasoning") {
+    return { ...value, content: undefined, text: undefined }
+  }
+  return value
+}, z.object({
   clientId: z.string().nullish(),
   id: z.string().min(1), type: z.string().min(1), text: z.string().optional(),
   content: z.array(input).optional(), command: z.string().optional(),
   aggregatedOutput: z.string().nullish(), exitCode: z.int().nullish(), status: z.string().optional(),
   query: z.string().optional(), tool: z.string().optional(), summary: z.array(z.string()).optional(),
-})
+}))
 const nativeTurn = z.object({
   id: z.string().min(1), status: turnSchema.shape.state,
   items: z.array(nativeItem), itemsView: z.enum(["full", "summary", "notLoaded"]).optional(),
@@ -97,6 +104,8 @@ function normalize(item: z.infer<typeof nativeItem>): Item {
   const text = item.text ?? item.command ?? item.query ?? item.tool ?? item.summary?.join("\n") ?? ""
   return { id, type, text, status, exitCode, output: item.aggregatedOutput ?? undefined }
 }
+
+export const normalizedItem = nativeItem.transform(normalize)
 
 async function* items(rpc: Rpc, threadId: string, turnId?: string): AsyncGenerator<Item> {
   let cursor: string | null = null

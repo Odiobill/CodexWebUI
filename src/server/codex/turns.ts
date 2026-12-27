@@ -122,6 +122,9 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
       const response = z.object({ turn }).parse(result).turn
       current.turnId = response.id
       const receipt = operations.save(opId, phase, "accepted", threadId, response.id)
+      if (current.completed !== response.id && app.runtime.current === rpc) {
+        app.live.accepted(target, result, input)
+      }
       if (current.completed === response.id || (response.status && response.status !== "inProgress")) {
         await release(current)
       }

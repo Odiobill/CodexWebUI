@@ -1,0 +1,269 @@
+import { randomUUID } from "node:crypto"
+import type { DatabaseSync } from "node:sqlite"
+import type { FastifyInstance } from "fastify"
+import { WebSocket, WebSocketServer } from "ws"
+import { z } from "zod"
+import { turnSchema, type Send, type Target } from "../shared/api.js"
+import {
+  applyEnvelope, overlayTurn, sameTarget, siblingWarning, snapshotSchema,
+  type Change, type Envelope, type LiveSummary, type LiveTurn, type Snapshot,
+} from "../shared/events.js"
+import { HistoryError, normalizedItem } from "./codex/history.js"
+
+const id = z.string().min(1)
+const context = z.object({ threadId: id, turnId: id })
+const nativeTurn = z.object({
+  id, status: turnSchema.shape.state.optional(), items: z.array(normalizedItem).default([]),
+  error: z.object({ message: z.string() }).nullish(),
+})
+const itemEvent = context.extend({ item: normalizedItem })
+const turnEvent = context.omit({ turnId: true }).extend({ turn: nativeTurn })
+const deltaEvent = context.extend({ itemId: id, delta: z.string() })
+const toolProgress = context.extend({ itemId: id, message: z.string() })
+const failure = context.extend({ error: z.object({ message: z.string() }), willRetry: z.boolean() })
+const streams = new Map([
+  ["item/agentMessage/delta", "agentMessage"], ["item/plan/delta", "plan"],
+  ["item/reasoning/summaryTextDelta", "reasoning"],
+  ["item/commandExecution/outputDelta", "commandExecution"], ["item/fileChange/outputDelta", "fileChange"],
+])
+
+function sockets(app: FastifyInstance, origin: string) {
+  const server = new WebSocketServer({ noServer: true, maxPayload: 1024, perMessageDeflate: false })
+  const clients = new Map<WebSocket, string>()
+  app.server.on("upgrade", (req, stream, head) => {
+    const reject = (status: string) => stream.end("HTTP/1.1 " + status + "\r\nConnection: close\r\n\r\n")
+    stream.on("error", () => stream.destroy())
+    if (req.url !== "/api/live") return reject("404 Not Found")
+    if (req.headers.origin !== origin) return reject("403 Forbidden")
+    let session
+    try { session = app.auth.authenticate(req) } catch { return reject("503 Service Unavailable") }
+    if (!session) return reject("401 Unauthorized")
+    server.handleUpgrade(req, stream, head, ws => {
+      clients.set(ws, session.id)
+      ws.on("message", () => ws.terminate())
+      ws.on("error", () => ws.terminate())
+      ws.on("close", () => clients.delete(ws))
+    })
+  })
+  app.addHook("preClose", async () => {
+    for (const ws of clients.keys()) ws.terminate()
+    server.close()
+  })
+
+  return (data?: string, bytes = 0) => {
+    for (const [ws, session] of clients) {
+      if (ws.readyState !== WebSocket.OPEN) continue
+      try {
+        if (!app.auth.valid(session) || ws.bufferedAmount + bytes > 2 * 1024 * 1024) ws.terminate()
+        else if (data) ws.send(data)
+      } catch {
+        ws.terminate()
+      }
+    }
+  }
+}
+
+export function createLive(app: FastifyInstance, db: DatabaseSync, origin: string) {
+  const broadcast = sockets(app, origin)
+  const completion = db.prepare(`INSERT INTO completions VALUES (?, ?, ?, 1)
+    ON CONFLICT(projectId, threadId) DO UPDATE SET turnId = excluded.turnId, unread = 1
+    WHERE turnId <> excluded.turnId`)
+  const markers = db.prepare("SELECT * FROM completions")
+  const acknowledge = db.prepare("UPDATE completions SET unread = 0 WHERE projectId = ? AND threadId = ? AND turnId = ?")
+  let state: Snapshot = {
+    generation: randomUUID(), seq: 0, target: null, projects: [], summaries: [], next: {},
+    turns: { items: [], next: null }, partials: [], pending: [], notices: [], runtime: app.runtime.status, warning: null,
+  }
+  const buffer: { event: Envelope; bytes: number }[] = []
+  let buffered = 0
+
+  function emit(change: Change) {
+    const event = { generation: state.generation, seq: state.seq + 1, change }
+    state = applyEnvelope(state, event)
+    const data = JSON.stringify(event)
+    const bytes = Buffer.byteLength(data)
+    buffer.push({ event, bytes })
+    buffered += bytes
+    while (buffer.length > 512 || buffered > 4 * 1024 * 1024) buffered -= buffer.shift()!.bytes
+    broadcast(data, bytes)
+  }
+
+  function sync() {
+    const runtime = { ...app.runtime.status, generation: app.runtime.current?.generation ?? null }
+    if (runtime.generation && runtime.generation !== state.generation) {
+      state = { ...state, generation: runtime.generation, seq: 0, pending: [] }
+      buffer.length = 0
+      buffered = 0
+    }
+    if (runtime.generation !== state.runtime.generation || runtime.message !== state.runtime.message) {
+      emit({ type: "runtime", runtime })
+    }
+  }
+
+  function publish(change: Change) {
+    sync()
+    if (change.type === "turn" && change.turn.state === "completed") {
+      completion.run(change.target.projectId, change.target.threadId, change.turn.id)
+    }
+    emit(change)
+  }
+  function read(target: Target, turnId: string) {
+    if (!acknowledge.run(target.projectId, target.threadId, turnId).changes) {
+      throw new HistoryError(409, "Result changed. Refresh the conversation.")
+    }
+    publish({ type: "read", target, turnId })
+  }
+
+  const timer = setInterval(() => { sync(); broadcast() }, 1000).unref()
+  app.addHook("preClose", async () => { clearInterval(timer) })
+  app.addHook("onSend", async (req, reply, payload) => {
+    if (req.method !== "GET" && reply.statusCode < 300 &&
+      /^\/api\/projects(?:\/:id(?:\/reconnect)?)?$/.test(req.routeOptions.url ?? "")) {
+      publish({ type: "projects", projects: app.projects.list() })
+    }
+    return payload
+  })
+
+  function progress(target: Target, native: z.infer<typeof nativeTurn>, finished: boolean) {
+    const { id, items, status, error } = native
+    const turn: LiveTurn = { id, items, state: status ?? (finished ? "completed" : "inProgress") }
+    if (finished && turn.state === "inProgress") turn.state = "completed"
+    if (error) turn.error = error.message
+    publish({ type: "turn", target, turn, updatedAt: Date.now() })
+  }
+
+  // A fast turn can finish before the start response, or start with no notification.
+  function accepted(target: Target, result: unknown, input: Send) {
+    const native = z.object({ turn: nativeTurn }).safeParse(result).data?.turn
+    if (!native) return
+    const previous = state.partials.find(p => sameTarget(p, target) && p.turn.id === native.id)
+    if (![...(previous?.turn.items ?? []), ...native.items].some(i => i.type === "userMessage")) {
+      native.items.unshift({ type: "userMessage", id: input.opId, clientId: input.opId, text: input.text })
+    }
+    progress(target, native, false)
+  }
+
+  app.runtime.onFrame((frame, rpc) => {
+    if (frame.kind === "exit") {
+      if (state.generation !== rpc.generation) return
+      for (const { projectId, threadId, turn } of state.partials) {
+        if (turn.state === "inProgress") emit({ type: "turn", target: { projectId, threadId },
+          turn: { id: turn.id, state: "unknown", items: [] }, updatedAt: Date.now() })
+      }
+      sync()
+      return
+    }
+    if (frame.kind !== "notification" || rpc !== app.runtime.current) return
+    const { method, params } = frame
+    const threadId = z.object({ threadId: id }).safeParse(params).data?.threadId
+    const target = threadId && app.turns.target(threadId)
+    if (!target) return
+    const active = app.turns.active(threadId)
+    if (method === "turn/started" || method === "turn/completed") {
+      const turn = turnEvent.safeParse(params).data?.turn
+      if (turn && (!active || active === turn.id)) progress(target, turn, method === "turn/completed")
+      return
+    }
+    const turnId = context.safeParse(params).data?.turnId
+    if (!turnId || (active && active !== turnId)) return
+    if (method === "item/started" || method === "item/completed") {
+      const item = itemEvent.safeParse(params).data?.item
+      if (item) publish({ type: "item", target, turnId, item })
+      return
+    }
+    if (method === "error") {
+      const event = failure.safeParse(params).data
+      if (event) publish({ type: "item", target, turnId, item: { id: "error:" + turnId,
+        type: "error", text: event.error.message, status: event.willRetry ? "retrying" : "failed" } })
+      return
+    }
+    if (method === "item/mcpToolCall/progress") {
+      const event = toolProgress.safeParse(params).data
+      if (event) publish({ type: "item", target, turnId, item: { id: event.itemId,
+        type: "mcpToolCall", text: "", output: event.message } })
+      return
+    }
+    const kind = streams.get(method)
+    const data = kind && deltaEvent.safeParse(params).data
+    if (!kind || !data) return
+    const { itemId, delta } = data
+    const field = method.endsWith("/outputDelta") ? "output" : "text"
+    const partial = state.partials.find(p => sameTarget(p, target) && p.turn.id === turnId)
+    const offset = partial?.turn.items.find(i => i.id === itemId)?.[field]?.length ?? 0
+    publish({ type: "delta", target, turnId, itemId, kind, field, offset, delta })
+  })
+
+  async function selectedHistory(target: Target | undefined, online: boolean) {
+    const empty = { items: [], next: null }
+    if (!target) return empty
+    await app.projects.requireProject(target.projectId)
+    if (!online) {
+      if (state.partials.some(p => sameTarget(p, target))) return empty
+      throw new HistoryError(503, "Codex is offline. Retry when connected.", true)
+    }
+    try {
+      return await app.history.read(target)
+    } catch (error) {
+      // The first user message can arrive before its rollout enters the native list.
+      if (!(error instanceof HistoryError) || error.statusCode !== 404 ||
+        app.turns.target(target.threadId)?.projectId !== target.projectId || !app.turns.active(target.threadId)) throw error
+      await app.history.checkStarted(target)
+      return empty
+    }
+  }
+
+  async function snapshot(target?: Target): Promise<Snapshot> {
+    for (;;) {
+      sync()
+      const start = state
+      const projects = app.projects.list()
+      const available = projects.filter(p => p.available)
+      const online = !!app.runtime.current
+      const saved = markers.all()
+      try {
+        const [pages, history] = await Promise.all([
+          Promise.all(online ? available.map(p => app.history.list(p.id, "")) : []),
+          selectedHistory(target, online),
+        ])
+        sync()
+        if (start.generation !== state.generation || state.seq - start.seq > buffer.length) continue
+        // A crash can happen after Codex saved the terminal outcome but before it notified us.
+        const lost = target && state.partials.find(p => sameTarget(p, target) && p.turn.state === "unknown")
+        const recovered = lost && history.items.find(t => t.id === lost.turn.id && t.state !== "inProgress")
+        if (target && recovered) {
+          publish({ type: "turn", target, turn: { ...recovered, items: [] }, updatedAt: Date.now() })
+          if (state.seq - start.seq > buffer.length) continue
+        }
+        const summaries: LiveSummary[] = pages.flatMap(page => page.items.map(summary => {
+          const marker = saved.find(m => m.threadId === summary.threadId && m.projectId === summary.projectId)
+          return { ...summary, turnId: marker ? String(marker.turnId) : undefined, unread: !!marker?.unread }
+        }))
+        for (const live of start.summaries) {
+          if (!projects.some(p => p.id === live.projectId)) continue
+          const index = summaries.findIndex(s => sameTarget(s, live))
+          if (index < 0) summaries.push(live)
+          else summaries[index] = { ...live, title: summaries[index].title }
+        }
+        let items: LiveTurn[] = history.items
+        for (const partial of start.partials) {
+          if (target && sameTarget(target, partial)) items = overlayTurn(items, partial.turn)
+        }
+        let result: Snapshot = {
+          ...start, projects, summaries, target: target ?? null, turns: { items, next: history.next },
+          next: Object.fromEntries(pages.map((page, i) => [available[i].id, page.next])),
+          warning: siblingWarning(summaries, target ?? null),
+        }
+        for (const { event } of buffer) {
+          if (event.seq > start.seq) result = applyEnvelope(result, event)
+        }
+        return snapshotSchema.parse(result)
+      } catch (error) {
+        sync()
+        if (start.generation !== state.generation || online !== !!app.runtime.current) continue
+        throw error
+      }
+    }
+  }
+
+  return { publish, snapshot, read, accepted }
+}

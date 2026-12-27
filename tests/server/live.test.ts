@@ -1,0 +1,361 @@
+import { createHash, randomBytes, randomUUID } from "node:crypto"
+import { once } from "node:events"
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { PassThrough } from "node:stream"
+import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import WebSocket from "ws"
+import { buildApp } from "../../src/server/app.js"
+import { Runtime, type Frame, type Rpc } from "../../src/server/codex/transport.js"
+import { readConfig } from "../../src/server/config.js"
+import { runOwner } from "../../src/server/owner.js"
+import { openStore } from "../../src/server/store.js"
+import type { Target, Turn } from "../../src/shared/api.js"
+import type { Envelope, Snapshot } from "../../src/shared/events.js"
+
+const origin = "https://example.test"
+let root: string
+let db: ReturnType<typeof openStore>
+let app: ReturnType<typeof buildApp>
+let address: string
+let rpc: Rpc | null
+let child: Rpc & { killCount: number }
+let emit: (frame: Frame) => void
+let a: Target, b: Target, c: Target
+let turnId: string
+let early: boolean
+let headers: ReturnType<typeof session>
+
+function session() {
+  const token = randomBytes(32).toString("base64url")
+  const digest = (s: string) => createHash("sha256").update(s).digest("base64url")
+  db.prepare("INSERT INTO sessions VALUES (?, ?, ?)").run(randomUUID(), digest(token), Date.now() + 60000)
+  return { origin, cookie: "__Host-session=" + token, "x-csrf-token": digest("csrf:" + token) }
+}
+
+function notify(method: string, params: object) {
+  emit({ kind: "notification", method, params })
+}
+const delta = (text: string, threadId = a.threadId) => notify("item/agentMessage/delta", { threadId, turnId, itemId: "msg", delta: text })
+const complete = (status = "completed") => notify("turn/completed", { threadId: a.threadId, turn: { id: turnId, status, items: [] } })
+function ask(method = "item/fileChange/requestApproval") {
+  emit({ kind: "request", method, id: 1, params: { threadId: a.threadId, turnId, itemId: "file", startedAtMs: 1 } })
+}
+async function submit(target = a) {
+  expect(await app.turns.submit({ ...target, text: "start", opId: randomUUID() })).toMatchObject({ state: "accepted" })
+}
+async function snapshot(target = a): Promise<Snapshot> {
+  const response = await app.inject({ url: "/api/snapshot", query: target, headers })
+  expect(response.statusCode).toBe(200)
+  return response.json()
+}
+function socket(h = headers, path = "/api/live") {
+  return new WebSocket(address + path, { origin: h.origin, headers: { cookie: h.cookie } })
+}
+async function connect(h = headers) {
+  const ws = socket(h)
+  const frames: Envelope[] = []
+  ws.on("message", data => frames.push(JSON.parse(data.toString())))
+  await once(ws, "open")
+  return { ws, frames, get closed() { return ws.readyState === WebSocket.CLOSED } }
+}
+
+beforeEach(async () => {
+  root = mkdtempSync(join(tmpdir(), "codex-live-"))
+  const config = readConfig({ ORIGIN: origin, STATE_DIR: join(root, "state") })
+  db = openStore(config.stateDir)
+  const listeners = new Set<(frame: Frame, rpc: Rpc) => void>()
+  vi.spyOn(Runtime.prototype, "onFrame").mockImplementation(fn => {
+    listeners.add(fn)
+    return () => listeners.delete(fn)
+  })
+  emit = frame => listeners.forEach(fn => fn(frame, child))
+  turnId = "one"
+  early = false
+  const other = join(root, "other")
+  mkdirSync(other)
+  const thread = (id: string) => ({ id, source: "cli", cwd: id === "c" ? other : root, updatedAt: 1,
+    ephemeral: false, status: { type: "idle" }, preview: id })
+  child = {
+    generation: "test", killCount: 0,
+    async call(method, params) {
+      const p = params as { threadId: string; includedThreadIds?: string[] }
+      if (method === "thread/list") return { data: (p.includedThreadIds ?? ["a", "b", "c"]).map(thread) }
+      if (method === "thread/turns/list") return { data: [] }
+      if (method === "thread/unsubscribe") return { status: "unsubscribed" }
+      if (method === "turn/start") {
+        if (early) complete()
+        return { turn: { id: turnId, status: "inProgress" } }
+      }
+      return { thread: thread(p.threadId) }
+    },
+    reply() {}, replyError() {}, onFrame: () => () => {}, async close() { this.killCount++ },
+  }
+  rpc = child
+  app = buildApp(config, db)
+  vi.spyOn(app.runtime, "current", "get").mockImplementation(() => rpc)
+  vi.spyOn(app.runtime, "status", "get").mockImplementation(() => ({
+    generation: rpc?.generation ?? null, message: rpc ? "Connected" : "Lost",
+  }))
+  const owner = app.projects.forSession("owner")
+  a = { projectId: (await owner.register("A", await owner.preview(root, false))).id, threadId: "a" }
+  b = { ...a, threadId: "b" }
+  c = { projectId: (await owner.register("C", await owner.preview(other, false))).id, threadId: "c" }
+  headers = session()
+  address = (await app.listen({ host: "127.0.0.1", port: 0 })).replace(/^http/, "ws")
+})
+
+afterEach(async () => {
+  await app.close()
+  vi.restoreAllMocks()
+  db.close()
+  rmSync(root, { recursive: true, force: true })
+})
+
+it("requires the exact origin, path and an unexpired session on upgrade", async () => {
+  async function rejected(h = headers, path?: string) {
+    const ws = socket(h, path)
+    const [, response] = await once(ws, "unexpected-response")
+    response.resume()
+    return response.statusCode
+  }
+  expect(await rejected({ ...headers, origin: origin + ".evil" })).toBe(403)
+  expect(await rejected(headers, "/api/live?secret")).toBe(404)
+  db.exec("UPDATE sessions SET expires_at = 0")
+  expect(await rejected()).toBe(401)
+})
+
+it("stops delivery to revoked sockets before the next broadcast", async () => {
+  await submit()
+  const desktop = await connect()
+  const phone = await connect(session())
+  const input = Object.assign(new PassThrough(), { isTTY: true, setRawMode() {} })
+  const output = Object.assign(new PassThrough(), { isTTY: true })
+  output.on("data", () => queueMicrotask(() => input.write("new password\n")))
+  await runOwner(["password"], db, { input, output })
+  delta("still running")
+  ask()
+  await vi.waitFor(() => expect(desktop.closed && phone.closed).toBe(true))
+  const revoked = { framesAfterReset: [...desktop.frames, ...phone.frames], closed: desktop.closed && phone.closed }
+  headers = session()
+  async function afterReopen() {
+    const state = await snapshot()
+    return { partial: state.partials[0].turn.items.find(item => item.id === "msg")?.text, pendingCount: state.pending.length }
+  }
+  expect(revoked.framesAfterReset).toHaveLength(0)
+  expect(revoked.closed).toBe(true)
+  expect(child.killCount).toBe(0)
+  expect(await afterReopen()).toMatchObject({partial:"still running",pendingCount:1})
+})
+
+it("disconnects idle clients after external revocation and rejects client commands", async () => {
+  const idle = await connect()
+  const other = await connect()
+  other.ws.send("{}")
+  await vi.waitFor(() => expect(other.closed).toBe(true))
+  expect(idle.closed).toBe(false)
+  db.exec("DELETE FROM sessions")
+  await vi.waitFor(() => expect(idle.closed).toBe(true), { timeout: 2500 })
+})
+
+it("keeps activity independent across two active directories with no clients", async () => {
+  await Promise.all([submit(), submit(c)])
+  delta("alpha")
+  delta("charlie", "c")
+  expect((await snapshot()).warning).toBeNull()
+  await submit(b)
+  const state = await snapshot()
+  expect(state.warning).toMatch(/another chat/i)
+  expect(state.partials).toHaveLength(3)
+  expect(JSON.stringify(state.turns)).not.toContain("charlie")
+  expect((await snapshot(c)).warning).toBeNull()
+  expect((await app.inject({ url: "/api/snapshot", headers, query: { ...c, threadId: "a" } })).statusCode).toBe(404)
+})
+
+it("replays events arriving during a slow snapshot without duplicating text or tool output", async () => {
+  await submit()
+  delta("hello")
+  const loaded = Promise.withResolvers<{ items: Turn[]; next: null }>()
+  const read = vi.spyOn(app.history, "read").mockReturnValueOnce(loaded.promise)
+  const result = snapshot()
+  await vi.waitFor(() => expect(read).toHaveBeenCalled())
+  delta(" world")
+  const context = { threadId: "a", turnId }
+  notify("item/started", { ...context, item: { id: "cmd", type: "commandExecution", command: "echo", status: "inProgress" } })
+  notify("item/commandExecution/outputDelta", { ...context, itemId: "cmd", delta: "one" })
+  notify("item/commandExecution/outputDelta", { ...context, itemId: "cmd", delta: "two" })
+  ask()
+  loaded.resolve({ items: [{ id: turnId, state: "inProgress", items: [
+    { id: "msg", type: "agentMessage", text: "hello world" },
+    { id: "cmd", type: "commandExecution", text: "echo", output: "one" },
+  ] }], next: null })
+  const state = await result
+  expect(state.turns.items[0].items.filter(i => i.id === "msg")).toEqual([{ id: "msg", type: "agentMessage", text: "hello world" }])
+  expect(state.turns.items[0].items.find(i => i.id === "cmd")).toMatchObject({ output: "onetwo", text: "echo" })
+  expect(state.pending[0].token).toBeTruthy()
+  expect(state.seq).toBe((await snapshot()).seq)
+})
+
+it("retries after bounded replay overflows and after a generation switch", async () => {
+  await submit()
+  const read = vi.spyOn(app.history, "read").mockImplementationOnce(async () => {
+    for (let i = 0; i < 1100; i++) delta("!")
+    return { items: [], next: null }
+  }).mockImplementationOnce(async () => {
+    rpc = { ...child, generation: "new" }
+    emit({ kind: "exit" })
+    throw new Error("old child")
+  })
+  expect(await snapshot()).toMatchObject({ generation: "new" })
+  expect(read.mock.calls.length).toBeGreaterThanOrEqual(3)
+})
+
+it("acknowledges only the named completion across devices when read markers race", async () => {
+  await submit()
+  const phone = await connect()
+  const read = (id: string) => app.inject({ url: "/api/read", method: "POST", headers, payload: { ...a, turnId: id } })
+  complete()
+  expect((await read("one")).statusCode).toBe(204)
+  turnId = "two"
+  await submit()
+  complete()
+  expect((await read("one")).statusCode).toBe(409)
+  expect((await snapshot()).summaries.find(s => s.threadId === "a")).toMatchObject({ unread: true, turnId })
+  expect((await read("two")).statusCode).toBe(204)
+  expect((await snapshot()).summaries.find(s => s.threadId === "a")?.unread).toBe(false)
+  await vi.waitFor(() => expect(phone.frames.at(-1)?.change).toMatchObject({ type: "read", turnId }))
+  expect(phone.frames.map(f => f.seq)).toEqual(phone.frames.map((_, i) => phone.frames[0].seq + i))
+})
+
+it("keeps early terminal states and unsupported explanations after release", async () => {
+  early = true
+  await submit()
+  expect((await snapshot()).turns.items[0].state).toBe("completed")
+  early = false
+  turnId = "two"
+  await submit()
+  ask("unsupported")
+  complete("failed")
+  const state = await snapshot()
+  expect(state.notices[0].message).toContain("unsupported")
+  expect(state.turns.items[0].state).toBe("failed")
+})
+
+it("invalidates requests and marks active work unknown on server exit", async () => {
+  await submit()
+  delta("last output")
+  ask()
+  rpc = null
+  emit({ kind: "exit" })
+  const state = (await app.inject({ url: "/api/snapshot", headers })).json<Snapshot>()
+  expect(state.pending).toEqual([])
+  expect(state.summaries[0].state).toBe("unknown")
+  expect(state.runtime.generation).toBeNull()
+  expect(state.partials[0].turn.items.at(-1)?.text).toBe("last output")
+})
+
+it("disconnects a reader over the queue limit and lets it resync", async () => {
+  await submit()
+  const slow = await connect()
+  const fast = await connect()
+  vi.spyOn(WebSocket.prototype, "bufferedAmount", "get").mockReturnValueOnce(3 * 1024 * 1024)
+  delta("after backpressure")
+  await vi.waitFor(() => expect(slow.closed).toBe(true))
+  expect(fast.frames.at(-1)?.change).toMatchObject({ type: "delta", offset: 0, delta: "after backpressure" })
+  expect((await snapshot()).turns.items[0].items.at(-1)?.text).toBe("after backpressure")
+})
+
+it("applies request resolutions by token and streams retry activity without re-opening a completed turn", async () => {
+  await submit()
+  const device = await connect()
+  const initial = await snapshot()
+  ask()
+  notify("serverRequest/resolved", { threadId: "a", requestId: 1 })
+  ask()
+  notify("error", { threadId: "a", turnId, error: { message: "Temporarily unavailable" }, willRetry: true })
+  notify("item/mcpToolCall/progress", { threadId: "a", turnId, itemId: "tool", message: "Checking" })
+  const current = await snapshot()
+  await vi.waitFor(() => expect(device.frames.at(-1)?.seq).toBe(current.seq))
+  const { envelopeSchema, applyEnvelope } = await import("../../src/shared/events.js")
+  const replayed = device.frames.map(f => envelopeSchema.parse(f)).reduce(applyEnvelope, initial)
+  expect(replayed.pending).toEqual(current.pending)
+  expect(replayed.pending).toHaveLength(1)
+  expect(replayed.turns).toEqual(current.turns)
+  expect(JSON.stringify(replayed.turns)).toContain("Temporarily unavailable")
+  expect(JSON.stringify(replayed.turns)).toContain("Checking")
+  complete()
+  delta("late")
+  const result = await snapshot()
+  expect(result.pending).toEqual([])
+  expect(result.turns.items[0].state).toBe("completed")
+  expect(JSON.stringify(result.turns)).not.toContain("late")
+})
+
+it("reconciles an unknown outcome with a later durable completion", async () => {
+  await submit()
+  rpc = null
+  emit({ kind: "exit" })
+  rpc = { ...child, generation: "restarted" }
+  vi.spyOn(app.history, "read").mockResolvedValueOnce({
+    items: [{ id: turnId, state: "completed", items: [{ id: "final", type: "agentMessage", text: "done" }] }], next: null,
+  })
+  const result = await snapshot()
+  expect(result.summaries.find(s => s.threadId === "a")?.state).toBe("completed")
+  expect(result.turns.items[0].state).toBe("completed")
+})
+
+it("uses native user IDs once supplied and rejects malformed snapshot and marker inputs", async () => {
+  await submit()
+  notify("item/completed", { threadId: "a", turnId,
+    item: { id: "user", type: "userMessage", content: [{ type: "text", text: "start" }] } })
+  expect((await snapshot()).turns.items[0].items.map(i => i.id)).toEqual(["user"])
+  expect((await app.inject({ url: "/api/snapshot", headers, query: { threadId: "a" } })).statusCode).toBe(400)
+  expect((await app.inject({ url: "/api/read", headers, method: "POST", payload: a })).statusCode).toBe(400)
+})
+
+it("broadcasts project changes, drops removed registrations and checks offline targets", async () => {
+  await submit()
+  complete()
+  const device = await connect()
+  const url = "/api/projects/" + a.projectId
+  expect((await app.inject({ url, method: "PATCH", headers, payload: { name: "Renamed" } })).statusCode).toBe(200)
+  await vi.waitFor(() => expect(device.frames.at(-1)?.change).toMatchObject({
+    type: "projects", projects: [expect.objectContaining({ name: "Renamed" }), expect.anything()],
+  }))
+  expect((await app.inject({ url, method: "DELETE", headers })).statusCode).toBe(204)
+  rpc = null
+  emit({ kind: "exit" })
+  const stale = await app.inject({ url: "/api/snapshot", headers, query: { ...c, threadId: "a" } })
+  expect(stale.statusCode).toBe(503)
+  const state = await app.live.snapshot()
+  expect(state.partials).toHaveLength(0)
+  expect(state.summaries).toHaveLength(0)
+})
+
+it("shows an accepted first send while Codex is still indexing its thread", async () => {
+  const call = child.call.bind(child)
+  vi.spyOn(child, "call").mockImplementation(async (method, params) => {
+    if (method === "thread/start") return { thread: { id: "a", cwd: root } }
+    if (method === "thread/list") return { data: [] }
+    return call(method, params)
+  })
+  const response = await app.inject({ url: "/api/turns", method: "POST", headers,
+    payload: { projectId: a.projectId, opId: randomUUID(), text: "Start now" } })
+  expect(response.json()).toMatchObject({ state: "accepted", threadId: "a" })
+  delta("progress")
+  const state = await snapshot()
+  expect(state.turns.items[0].items.map(i => i.text)).toEqual(["Start now", "progress"])
+  expect((await app.inject({ url: "/api/snapshot", headers, query: { ...c, threadId: "a" } })).statusCode).toBe(404)
+})
+
+it("normalizes public activity summaries without leaking private reasoning or losing completion", async () => {
+  await submit()
+  const item = { id: "summary", type: "reasoning", summary: ["Checking tests"], content: ["private content"] }
+  notify("item/completed", { threadId: "a", turnId, item })
+  notify("turn/completed", { threadId: "a", turn: { id: turnId, status: "completed", items: [item] } })
+  const state = await snapshot()
+  expect(state.turns.items[0].state).toBe("completed")
+  expect(state.turns.items[0].items.at(-1)?.text).toBe("Checking tests")
+  expect(JSON.stringify(state)).not.toContain("private content")
+})

@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite"
 import { createOperations } from "./operations.js"
-import { answerSchema } from "../shared/events.js"
+import { answerSchema, readSchema, snapshotQuerySchema } from "../shared/events.js"
+import { createLive } from "./live.js"
 import { createRequests } from "./codex/requests.js"
 import { createTurns } from "./codex/turns.js"
 import type { FastifyInstance } from "fastify"
@@ -9,18 +10,22 @@ import { createHistory, HistoryError } from "./codex/history.js"
 
 declare module "fastify" {
   interface FastifyInstance {
+    live: ReturnType<typeof createLive>
     requests: ReturnType<typeof createRequests>
     turns: ReturnType<typeof createTurns>
     history: ReturnType<typeof createHistory>
   }
 }
 
-export function installHistory(app: FastifyInstance, db: DatabaseSync) {
+export function installHistory(app: FastifyInstance, db: DatabaseSync, origin: string) {
   const history = createHistory(() => app.runtime.current, app.projects.requireRegistration)
   app.decorate("history", history)
+  // Observe terminal frames while the submission still owns its target.
+  app.decorate("live", createLive(app, db, origin))
   const turns = createTurns(app, createOperations(db))
   app.decorate("turns", turns)
   app.decorate("requests", createRequests(app))
+  app.requests.subscribe(app.live.publish)
   app.register(async routes => {
     routes.setErrorHandler((error, _request, reply) => {
       if (error instanceof HistoryError) {
@@ -30,6 +35,19 @@ export function installHistory(app: FastifyInstance, db: DatabaseSync) {
         return reply.code(error.statusCode).send({ code: "project", message: error.message, retryable: false })
       }
       throw error
+    })
+    routes.get("/api/snapshot", async request => {
+      const input = snapshotQuerySchema.safeParse(request.query)
+      if (!input.success) throw new HistoryError(400, "Invalid snapshot request")
+      return app.live.snapshot(input.data.threadId ? { projectId: input.data.projectId, threadId: input.data.threadId } : undefined)
+    })
+    routes.post("/api/read", async (request, reply) => {
+      const input = readSchema.safeParse(request.body)
+      if (!input.success) throw new HistoryError(400, "Invalid read marker")
+      const { turnId, ...target } = input.data
+      await app.projects.requireProject(target.projectId)
+      app.live.read(target, turnId)
+      return reply.code(204).send()
     })
     routes.post("/api/answers", async request => {
       const input = answerSchema.safeParse(request.body)

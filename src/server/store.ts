@@ -36,6 +36,13 @@ const migrations = [
     CREATE INDEX outstanding ON operations(settledAt, projectId, threadId);
     CREATE INDEX byThread ON operations(projectId, threadId);
   `,
+  `
+    CREATE TABLE completions (
+      projectId TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      threadId TEXT NOT NULL, turnId TEXT NOT NULL, unread INTEGER NOT NULL,
+      PRIMARY KEY (projectId, threadId)
+    );
+  `,
 ]
 
 function migrate(db: DatabaseSync) {

@@ -125,3 +125,55 @@ dialog::backdrop, .veil, .veil:enabled:hover { background: #0f191f52 }
   header small { font-size: 12px; color: var(--muted) }
   .modal input { font-size: 16px }
 }
+
+article {
+  flex: 1; overflow: auto; overflow-anchor: none; overscroll-behavior: contain;
+  scrollbar-width: thin; scrollbar-color: var(--line) transparent;
+}
+.wrap { width: min(710px, 100% - 76px); margin: auto }
+.chat { padding: 18px 0 16px; font-size: 15.5px; line-height: 1.55; letter-spacing: -.13px; overflow-wrap: anywhere }
+.chat section { margin-bottom: 24px }
+.chat p { margin: 0 0 12px }
+.chat a { color: var(--a) }
+.chat-tools, .copy, .activity { color: var(--sub); font-size: 13px }
+.chat-tools { margin-bottom: 15px }
+.copy, .chat-tools button, .activity button { padding: 5px 7px }
+.user {
+  border-radius: 19px 19px 5px 19px; background: var(--fog); padding: 13px 18px;
+  margin: 10px 0 0 auto; max-width: 81%; width: fit-content; white-space: pre-wrap;
+}
+.user img, .user small { display: block; max-width: 100%; max-height: 300px; border-radius: 10px }
+.by { font-size: 14px; font-weight: 620; margin: 23px 0 12px }
+.by .logo { width: 24px; height: 24px; border-radius: 7px }
+.activity { margin: 6px 0; white-space: pre-wrap; min-height: 22px }
+.activity.waiting { color: var(--amber) }
+.activity.failed { color: light-dark(#b43421, #ff9788) }
+.chat summary { cursor: pointer }
+.chat code, .chat pre { font: .9em "Adwaita Mono", monospace; white-space: pre-wrap; overflow-wrap: anywhere }
+.chat :not(pre) > code { padding: 2px 5px; background: var(--fog); border-radius: 5px }
+.term, .activity pre { background: var(--code); color: #e6eeef; border-radius: 12px; overflow: hidden; margin: 13px 0 12px }
+.term > .row { font-size: 12px; color: #c0cace; padding: 5px 10px 5px 16px; border-bottom: 1px solid #ffffff15; gap: 7px }
+.term .copy { color: inherit; font-size: inherit }
+.term pre, .activity pre { font-size: 13.2px; line-height: 1.76; margin: 0; padding: 13px 17px 15px }
+.term code { font: inherit }
+.result-end { height: 1px }
+.chat fieldset { min-width: 0; margin: 0; padding: 0; border: 0 }
+.chat .prompt { padding: 14px; border-radius: 14px; border: 1px solid var(--line); font-size: 14px; margin: 12px 0 }
+.prompt legend { font-weight: 620 }
+.prompt p, .prompt > div { white-space: pre-wrap }
+.prompt > div, .prompt fieldset, .prompt details { margin: 10px 0 }
+.prompt label, .prompt small { display: block; margin: 4px 0 }
+.prompt small { color: var(--sub); font-size: 13px }
+.prompt input { accent-color: var(--act) }
+.prompt input:not([type=checkbox],[type=radio]), .prompt select {
+  display: block; width: 100%; background: var(--fog); border: 1px solid var(--edge); border-radius: 9px; padding: 9px;
+}
+.prompt button { padding: 8px 10px; white-space: normal }
+.prompt button:not(.primary) { border: 1px solid var(--line) }
+@media (max-width: 720px) {
+  .wrap { width: calc(100% - 36px) }
+  .chat { font-size: 15px; line-height: 1.5 }
+  .by { margin: 19px 0 9px }
+  .term pre, .activity pre { font-size: 12.4px; padding: 11px 14px }
+  .prompt input, .prompt select { font-size: 16px }
+}

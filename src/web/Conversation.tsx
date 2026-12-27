@@ -1,0 +1,187 @@
+import { memo, useEffect, useLayoutEffect, useRef, useState } from "react"
+import Markdown, { type Components } from "react-markdown"
+import { Check, Copy, LoaderCircle, Terminal } from "lucide-react"
+import type { Item, Target } from "../shared/api"
+import { sameTarget, unreadTurnId, type LiveTurn, type Snapshot } from "../shared/events"
+import { ApiError, message, request } from "./client"
+import { Logo } from "./Navigation"
+import { RequestForm, type RequestProps } from "./RequestForm"
+import type { Workspace } from "./workspace"
+
+export type ConversationProps = { target: Target; workspace: Workspace; covered?: boolean }
+
+function CopyButton({ label, text }: { label: string; text: string }) {
+  const [status, setStatus] = useState("")
+  useEffect(() => {
+    if (!status) return
+    const timer = window.setTimeout(() => setStatus(""), 2000)
+    return () => window.clearTimeout(timer)
+  }, [status])
+  async function copy() {
+    try { await navigator.clipboard.writeText(text); setStatus("Copied") }
+    catch { setStatus("Copy failed") }
+  }
+  return <button type="button" className="copy" aria-label={label} title={label} onClick={copy}>
+    {status === "Copied" ? <Check size={15} /> : <Copy size={15} />}
+    <span aria-live="polite">{status || label}</span>
+  </button>
+}
+
+const components: Components = {
+  img: () => null,
+  a: ({ href, children }) => href ? <a href={href} target="_blank" rel="noopener noreferrer">{children}</a> : <>{children}</>,
+  pre: ({ node, children }) => {
+    const code = node?.children[0]
+    const value = code?.type === "element" && code.children[0]
+    const language = code?.type === "element" && String(code.properties.className ?? "").replace(/^language-/, "")
+    return <div className="term">
+      <div className="row"><Terminal size={15} /><span className="fill cut">{language || "Code"}</span>
+        <CopyButton text={value && value.type === "text" ? value.value : ""} label="Copy code" /></div>
+      <pre>{children}</pre>
+    </div>
+  },
+}
+
+const TranscriptItem = memo(function TranscriptItem({ item }: { item: Item }) {
+  if (item.type === "userMessage") return <div className="user">
+    {item.images?.map((url, i) => url && /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+=*$/.test(url)
+      ? <img key={i} alt="Attached image" src={url} /> : <small key={i}>Image unavailable</small>)}
+    {item.text}
+  </div>
+  if (item.type === "agentMessage") return <Markdown skipHtml components={components}
+    urlTransform={(url, attr) => attr === "href" && /^https?:\/\//i.test(url) ? url : ""}>{item.text}</Markdown>
+  const description = <>{item.text || item.type}{item.status && " · " + item.status}
+    {item.exitCode != null && " · Exit " + item.exitCode}</>
+  return item.output ? <details className="activity">
+    <summary>{description}</summary><pre>{item.output}</pre>
+  </details> : <div className="row activity"><Terminal size={15} />{description}</div>
+})
+
+const states = { completed: "Completed", inProgress: "Working…", failed: "Failed", interrupted: "Interrupted", unknown: "Status unknown" }
+
+function TurnContent({ turn, waiting, refresh }: { turn: LiveTurn; waiting: boolean; refresh(): void }) {
+  const working = turn.state === "inProgress"
+  const failed = !working && turn.state !== "completed"
+  return <>
+    {turn.items.map((item, index) => <div key={item.id}>
+      {item.type !== "userMessage" && (!index || turn.items[index - 1].type === "userMessage") &&
+        <div className="row by"><Logo />Codex</div>}
+      <TranscriptItem item={item} />
+    </div>)}
+    <div className={"row activity " + (failed ? "failed" : waiting ? "waiting" : "")}>
+      {working && !waiting && <LoaderCircle className="working" size={16} />}
+      {waiting ? "Waiting for input" : states[turn.state]}
+      {failed && <button onClick={refresh}>Refresh conversation</button>}
+    </div>
+    {turn.error && <p role="alert">{turn.error}</p>}
+  </>
+}
+
+function useReadMarker(target: Target, turnId?: string) {
+  const end = useRef<HTMLDivElement>(null)
+  const { projectId, threadId } = target
+  useEffect(() => {
+    if (!turnId || !end.current || typeof IntersectionObserver === "undefined") return
+    let active = true
+    let visible = false
+    let sent = false
+    function acknowledge() {
+      if (!active || sent || !visible || document.hidden || !end.current) return
+      sent = true
+      void request("/api/read", { method: "POST", body: JSON.stringify({ projectId, threadId, turnId }) })
+        .catch(() => { sent = false })
+    }
+    const observer = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; acknowledge() })
+    observer.observe(end.current)
+    document.addEventListener("visibilitychange", acknowledge)
+    return () => {
+      active = false
+      observer.disconnect()
+      document.removeEventListener("visibilitychange", acknowledge)
+    }
+  }, [projectId, threadId, turnId])
+  return end
+}
+
+export function Conversation(props: ConversationProps) {
+  const { target, workspace: { snapshot } } = props
+  if (!snapshot || !sameTarget(snapshot.target, target)) return null
+  return <Transcript key={JSON.stringify([target.projectId, target.threadId])} {...props} snapshot={snapshot} />
+}
+
+function Transcript({ workspace, target, snapshot, covered }: ConversationProps & { snapshot: Snapshot }) {
+  const { turns, runtime } = snapshot
+  const online = workspace.connection === "connected"
+  const pending = snapshot.pending.filter(p => sameTarget(p, target) && p.generation === runtime.generation)
+  const unread = unreadTurnId(snapshot, target)
+  const marker = online && !covered && turns.items.some(t => t.id === unread && t.state === "completed") ? unread : undefined
+  const read = useReadMarker(target, marker)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState("")
+  const [delivery, setDelivery] = useState<{ token: string; message: string }>()
+  const article = useRef<HTMLElement>(null)
+  const following = useRef(true)
+  const anchor = useRef<{ element: HTMLElement; top: number; cursor: string | null } | null>(null)
+
+  useLayoutEffect(() => {
+    const el = article.current!
+    const saved = anchor.current
+    if (saved && turns.next !== saved.cursor) {
+      if (saved.element.isConnected) el.scrollTop += saved.element.getBoundingClientRect().top - saved.top
+      anchor.current = null
+    } else if (following.current) el.scrollTop = el.scrollHeight
+  }, [turns, snapshot.pending, snapshot.notices])
+
+  async function older() {
+    const first = article.current?.querySelector("section")
+    if (first) anchor.current = { element: first, top: first.getBoundingClientRect().top, cursor: turns.next }
+    following.current = false
+    setLoading(true)
+    setError("")
+    try { await workspace.loadTurns() }
+    catch (e) { anchor.current = null; setError(message(e)) }
+    finally { setLoading(false) }
+  }
+  const answer: RequestProps["onAnswer"] = async (key, decision) => {
+    try { await request("/api/answers", { method: "POST", body: JSON.stringify({ key, decision }) }) }
+    catch (e) {
+      if (!(e instanceof ApiError && e.status === 400)) {
+        setDelivery({ token: key.token, message: e instanceof ApiError && e.status === 409
+          ? "Already answered" : "Delivery uncertain. Check the conversation." })
+        workspace.refresh()
+      }
+      throw e
+    }
+  }
+  function prompt(p: RequestProps["request"]) {
+    return <fieldset key={p.token} className="inline-request" disabled={!online}>
+      <RequestForm request={p} onAnswer={answer} />
+    </fieldset>
+  }
+
+  return <article ref={article} aria-label="Conversation" onScroll={event => {
+    const el = event.currentTarget
+    following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 3
+    if (anchor.current) anchor.current.top = anchor.current.element.getBoundingClientRect().top
+  }}>
+    <div className="wrap chat">
+      <div className="row chat-tools">
+        {turns.next && <button disabled={loading || !online} onClick={older}>Load older turns</button>}
+        <span className="fill" /><CopyButton label="Copy thread ID" text={target.threadId} />
+      </div>
+      {turns.items.toReversed().map(turn => {
+        const questions = pending.filter(p => p.turnId === turn.id)
+        return <section key={turn.id}>
+          <TurnContent turn={turn} waiting={!!questions.length} refresh={workspace.refresh} />
+          {turn.id === marker && <div ref={read} className="result-end" />}
+          {questions.map(prompt)}
+        </section>
+      })}
+      {pending.filter(p => !turns.items.some(t => t.id === p.turnId)).map(prompt)}
+      {snapshot.notices.filter(n => sameTarget(n.key, target)).map(n =>
+        <p key={n.key.token} className="warning">{n.message}</p>)}
+      {delivery && !pending.some(p => p.token === delivery.token) && <p role="status">{delivery.message}</p>}
+      {error && <p role="alert">{error}</p>}
+    </div>
+  </article>
+}

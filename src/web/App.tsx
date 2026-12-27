@@ -3,6 +3,7 @@ import { Folder, SquarePen } from "lucide-react"
 import type { Project, Target } from "../shared/api"
 import { sameTarget } from "../shared/events"
 import { message, request } from "./client"
+import { Conversation } from "./Conversation"
 import { Logo, Navigation, SidebarToggle } from "./Navigation"
 import { ProjectDialog } from "./ProjectDialog"
 import { lastSelection, storage, useSession } from "./session"
@@ -154,6 +155,7 @@ function WorkspaceView({ theme, appearance, logout, error }: Props) {
       {project && !project.available && <div className="warning row" role="status">
         <span className="fill">Project unavailable</span><button onClick={() => setDialog(project)}>Reconnect directory</button>
       </div>}
+      {verified && <Conversation workspace={workspace} target={target} covered={(mobile && visible) || dialog !== undefined} />}
       {!snapshot && connection === "connecting" && <div className="empty" role="status">Connecting…</div>}
       {snapshot && !target && (project ? <div className="empty">
         <Logo /><strong>New chat</strong><span>{project.name}</span>

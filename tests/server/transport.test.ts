@@ -77,6 +77,57 @@ it("returns a JSON-RPC error for an unsupported request", async () => {
   expect(await rpc.call("ask", {})).toEqual({ code: -32601, message: "Unsupported" })
 })
 
+it("forwards a request in the same write as the account reply after startup", async () => {
+  writeFileSync(config.codexPath + ".startup", "")
+  const frames: Frame[] = []
+  app.runtime.onFrame((frame, rpc) => {
+    if (frame.kind === "exit") return
+    expect(app.runtime.current).toBe(rpc)
+    frames.push(frame)
+  })
+  await app.runtime.retry()
+  expect(frames).toEqual([{ kind: "request", method: "question", params: {}, id: "startup" }])
+})
+
+it("keeps startup requests for the first direct subscriber and bounds the startup buffer", async () => {
+  writeFileSync(config.codexPath + ".startup", "")
+  const rpc = await open()
+  const frames: Frame[] = []
+  rpc.onFrame(frame => frames.push(frame))
+  expect(frames).toEqual([{ kind: "request", method: "question", params: {}, id: "startup" }])
+  writeFileSync(config.codexPath + ".flood", "")
+  await expect(connect(config)).rejects.toThrow("Check the Codex installation")
+})
+
+it("accepts timestamped native notifications", async () => {
+  const rpc = await open()
+  const frames: Frame[] = []
+  rpc.onFrame(frame => frames.push(frame))
+  expect(await rpc.call("status", {})).toBe(true)
+  expect(frames).toEqual([{
+    kind: "notification", method: "remoteControl/status/changed", params: { status: "disabled" },
+  }])
+})
+
+it("drains the last response and notification before reporting child exit", async () => {
+  const rpc = await open()
+  const frames: Frame[] = []
+  const pending = Promise.withResolvers<unknown>()
+  rpc.onFrame(frame => {
+    frames.push(frame)
+    if (frame.kind === "notification" && frame.method === "finishing") {
+      void rpc.call("hold", {}).catch(pending.resolve)
+    }
+  })
+  expect(await rpc.call("final", {})).toBe(true)
+  expect(await pending.promise).toMatchObject({ code: "runtime_lost" })
+  await vi.waitFor(() => expect(frames).toEqual([
+    { kind: "notification", method: "finishing", params: undefined },
+    { kind: "notification", method: "finished", params: undefined },
+    { kind: "exit" },
+  ]))
+})
+
 it("bounds pending calls and rejects them all on shutdown", async () => {
   const rpc = await open()
   const calls = Array.from({ length: 256 }, () => rpc.call("hold", {}))

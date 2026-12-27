@@ -6,7 +6,7 @@ const params = z.unknown().optional()
 const trace = z.unknown().optional()
 const envelope = z.union([
   z.strictObject({ id, method, params, trace }),
-  z.strictObject({ method, params }),
+  z.strictObject({ method, params, emittedAtMs: z.int().optional() }),
   z.strictObject({ id, result: z.unknown() }),
   z.strictObject({ id, error: z.strictObject({ code: z.int(), message: z.string(), data: params }) }),
 ])

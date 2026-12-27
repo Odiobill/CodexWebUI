@@ -22,7 +22,16 @@ for await (const line of input) {
   } else if (method === "account/read") {
     const local = existsSync(process.argv[1] + ".local")
     const missing = existsSync(process.argv[1] + ".missing")
-    respond({ requiresOpenaiAuth: !local, account: missing || local ? null : { type: "apiKey" } })
+    const result = { requiresOpenaiAuth: !local, account: missing || local ? null : { type: "apiKey" } }
+    if (existsSync(process.argv[1] + ".flood")) {
+      for (let i = 0; i < 257; i++) send({ method: "progress" })
+    }
+    if (existsSync(process.argv[1] + ".startup")) {
+      const request = { id: "startup", method: "question", params: {} }
+      process.stdout.write(JSON.stringify({ id, result }) + "\n" + JSON.stringify(request) + "\n")
+    } else {
+      respond(result)
+    }
   } else if (method === "first") {
     first = id
   } else if (method === "second") {
@@ -33,6 +42,9 @@ for await (const line of input) {
     send({ id: first, result: "first" })
   } else if (method === "initializations") {
     respond(initializations)
+  } else if (method === "status") {
+    send({ method: "remoteControl/status/changed", params: { status: "disabled" }, emittedAtMs: 1798380589385 })
+    respond(true)
   } else if (method === "ask") {
     send({ method: "progress", params: { count: 1 } })
     send({ id: "question", method: "question", params: {} })
@@ -41,10 +53,17 @@ for await (const line of input) {
     send({ id: first, result: error ?? result })
   } else if (method === "exit") {
     process.exit(1)
-  } else if (method === "pipe") {
+  } else if (method === "pipe" || method === "final") {
     input.close()
     process.stdin.destroy()
     closeSync(0)
+    if (method === "final") {
+      send({ method: "finishing" })
+      await new Promise(resolve => setTimeout(resolve, 50))
+      respond(true)
+      process.stdout.write(JSON.stringify({ method: "finished" }) + "\n", () => process.exit(0))
+      break
+    }
     setInterval(() => {}, 1000)
     respond(true)
   } else if (method === "malformed") {

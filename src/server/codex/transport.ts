@@ -36,6 +36,10 @@ class Connection implements Rpc {
   private readonly requests = new Set<Id>()
   private nextId = 0
   private ended = false
+  private draining?: NodeJS.Timeout
+  private startup: Frame[] | null = []
+  private startupBytes = 0
+  private ready = false
   private chunks: Buffer[] = []
   private bytes = 0
   private queue: string[] = []
@@ -47,11 +51,12 @@ class Connection implements Rpc {
     this.closed = new Promise(resolve => child.once("close", resolve))
     child.stderr.resume()
     child.on("error", () => this.stop())
-    child.on("exit", () => this.stop())
-    child.stdin.on("error", () => this.stop())
-    child.stdin.on("close", () => this.stop())
+    child.on("exit", () => this.drain())
+    child.stdin.on("error", () => this.drain())
+    child.stdin.on("close", () => this.drain())
     child.stdout.on("error", () => this.stop())
     child.stdout.on("end", () => this.stop())
+    child.stdout.on("close", () => this.stop())
     child.stdout.on("data", (chunk: Buffer) => {
       try {
         this.receive(chunk)
@@ -72,7 +77,7 @@ class Connection implements Rpc {
       this.send({ method: "initialized" })
       const state = account.parse(await this.call("account/read", { refreshToken: false }))
       if (state.requiresOpenaiAuth && !state.account) throw new Error(login)
-      if (this.ended) throw lost(false)
+      if (this.ended || this.draining) throw lost(false)
       return this
     } catch (error) {
       await this.close()
@@ -93,6 +98,12 @@ class Connection implements Rpc {
       this.chunks.push(part)
       if (end === -1) return
       const frame = decode(Buffer.concat(this.chunks, this.bytes))
+      if (this.startup && "method" in frame) {
+        this.startupBytes += this.bytes
+        if (this.startupBytes > maxBytes || this.startup.length >= maxPending) {
+          throw new Error("Too many startup frames")
+        }
+      }
       this.chunks = []
       this.bytes = 0
       this.dispatch(frame)
@@ -124,7 +135,7 @@ class Connection implements Rpc {
   }
 
   private send(frame: object) {
-    if (this.ended) throw lost(false)
+    if (this.ended || this.draining) throw lost(false)
     const line = JSON.stringify(frame) + "\n"
     const size = Buffer.byteLength(line)
     if (this.queue.length >= maxPending || this.queuedBytes + this.child.stdin.writableLength + size > maxBytes) {
@@ -136,7 +147,7 @@ class Connection implements Rpc {
   }
 
   private flush() {
-    while (!this.ended && !this.blocked && this.queue.length) {
+    while (!this.ended && !this.draining && !this.blocked && this.queue.length) {
       const line = this.queue.shift()!
       this.queuedBytes -= Buffer.byteLength(line)
       this.blocked = !this.child.stdin.write(line)
@@ -169,16 +180,43 @@ class Connection implements Rpc {
 
   onFrame(fn: (frame: Frame) => void) {
     this.listeners.add(fn)
+    this.flushStartup()
     return () => this.listeners.delete(fn)
   }
 
+  activate() {
+    this.ready = true
+    this.flushStartup()
+  }
+
+  private flushStartup() {
+    if (!this.ready || !this.startup || !this.listeners.size) return
+    const frames = this.startup
+    this.startup = null
+    for (const frame of frames) {
+      if (this.ended) break
+      this.emit(frame)
+    }
+  }
+
   private emit(frame: Frame) {
+    if (this.startup) {
+      this.startup.push(frame)
+      return
+    }
     for (const fn of this.listeners) fn(frame)
+  }
+
+  private drain() {
+    if (this.ended || this.draining) return
+    // Exit or a broken input pipe can precede the final stdout data.
+    this.draining = setTimeout(() => this.stop(), 2000)
   }
 
   private stop(graceful = false) {
     if (this.ended) return
     this.ended = true
+    clearTimeout(this.draining)
     if (this.child.pid && this.child.exitCode === null && this.child.signalCode === null) {
       if (graceful) {
         this.child.kill("SIGTERM")
@@ -196,7 +234,8 @@ class Connection implements Rpc {
     for (const pending of this.pending.values()) pending.reject(lost(true))
     this.pending.clear()
     this.requests.clear()
-    this.emit({ kind: "exit" })
+    if (this.ready) this.emit({ kind: "exit" })
+    this.startup = null
     this.listeners.clear()
   }
 
@@ -207,7 +246,9 @@ class Connection implements Rpc {
 }
 
 export async function connect(config: Config): Promise<Rpc> {
-  return new Connection(config).initialize()
+  const child = await new Connection(config).initialize()
+  child.activate()
+  return child
 }
 
 export class Runtime {
@@ -256,11 +297,7 @@ export class Runtime {
     if (this.stopped) return
     try {
       const child = this.child = new Connection(this.config)
-      await child.initialize()
-      if (this.stopped) return
-      this.rpc = child
-      this.message = "Connected"
-      const started = Date.now()
+      let started = 0
       child.onFrame(frame => {
         if (frame.kind === "exit") {
           this.rpc = null
@@ -269,6 +306,12 @@ export class Runtime {
         }
         for (const fn of this.listeners) fn(frame, child)
       })
+      await child.initialize()
+      if (this.stopped) return
+      this.rpc = child
+      this.message = "Connected"
+      started = Date.now()
+      child.activate()
     } catch (error) {
       if (error instanceof Error && error.message === login) this.message = login
       else this.restart(setup)

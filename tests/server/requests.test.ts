@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { buildApp } from "../../src/server/app.js"
+import { createApprovalIds } from "../../src/server/codex/approval-ids.js"
 import { Runtime, type Rpc, type Frame } from "../../src/server/codex/transport.js"
 import { readConfig } from "../../src/server/config.js"
 import { openStore } from "../../src/server/store.js"
@@ -445,6 +446,139 @@ it("accepts only validated fields on simple OpenAI MCP forms", async () => {
   expect(await post({ action: "accept", values: { code: "x" } })).toBe(400)
   expect(await post({ action: "accept", values: { answer: "First" } })).toBe(400)
   expect(await post({ action: "accept", values: { answer: "A", code: "123" } })).toBe(200)
+})
+
+const approve = { action: "command", index: 0 }
+const pwd = { ...common, ...pwdScope }
+const resolveRequest = (thread = threadId, requestId: string | number = 1, source = rpc) =>
+  emit({ kind: "notification", method: "serverRequest/resolved", params: { threadId: thread, requestId } }, source)
+
+it("quarantines premature reuse without expiring a string sibling", async () => {
+  ask(command, { ...pwd, approvalId: "first" })
+  ask(command, { ...pwd, approvalId: "second" }, "1")
+  expect(await post(approve)).toBe(200)
+  ask(command, { ...pwd, approvalId: "third" })
+  resolveRequest()
+  ask(command, { ...pwd, approvalId: "fourth" })
+  expect(rpc.replyError.mock.calls.map(([id, code]) => [id, code])).toEqual([[1, -32602], [1, -32602]])
+  expect(app.requests.pending().map(p => p.requestId)).toEqual(["1"])
+  expect(await post({ action: "command", index: 0 }, key("1"))).toBe(200)
+})
+
+it("accepts a fresh token after resolution of a consumed approval", async () => {
+  ask(command, pwd)
+  const original = key()
+  expect(await post(approve)).toBe(200)
+  resolveRequest()
+  ask(command, pwd)
+  expect(key().token).not.toBe(original.token)
+  expect(await post(approve, original)).toBe(409)
+  expect(await post(approve)).toBe(200)
+})
+
+it("retains a retired turn's identity without native resolution", () => {
+  ask(command, pwd)
+  completed()
+  expect(app.requests.pending()).toEqual([])
+  ask(command, pwd)
+  expect(app.requests.pending()).toEqual([])
+  expect(rpc.replyError).toHaveBeenCalledWith(1, -32602, expect.any(String))
+})
+
+it("retains a failed write's identity", async () => {
+  ask(command, pwd)
+  rpc.reply.mockImplementationOnce(() => { throw new Error("private") })
+  expect(await post(approve)).toBe(503)
+  ask(command, pwd)
+  expect(app.requests.pending()).toEqual([])
+  expect(rpc.replyError).toHaveBeenCalledWith(1, -32602, expect.any(String))
+})
+
+it.each([
+  [command, { ...pwd, availableDecisions: [] }, -32601],
+  [command, { ...pwd, turnId: "other" }, -32602],
+  [command, { ...pwd, turnId: 42 }, -32602],
+  ["item/fileChange/requestApproval", { ...common, turnId: null }, -32602],
+  ["item/permissions/requestApproval", { ...common, turnId: "other" }, -32602],
+] as const)("reserves locally rejected %s with invalid scope or context", (method, params, code) => {
+  ask(method, params)
+  ask(command, pwd)
+  expect(app.requests.pending()).toEqual([])
+  expect(rpc.replyError.mock.calls.map(([, error]) => error)).toEqual([code, -32602])
+})
+
+it("retains a rejected identity while a project's availability changes", () => {
+  vi.spyOn(app.projects, "list").mockReturnValueOnce([])
+  ask(command, pwd)
+  ask(command, pwd)
+  expect(app.requests.pending()).toEqual([])
+  expect(rpc.replyError.mock.calls.map(([, code]) => code)).toEqual([-32602, -32602])
+})
+
+it("isolates reuse and delayed resolution across threads", async () => {
+  vi.mocked(app.turns.target).mockImplementation(threadId => ({ projectId, threadId }))
+  ask(command, pwd)
+  expect(await post(approve)).toBe(200)
+  ask(command, { ...pwd, threadId: "other" })
+  resolveRequest()
+  expect(key().threadId).toBe("other")
+  expect(await post(approve)).toBe(200)
+  ask(command, { ...pwd, threadId: "other" })
+  expect(app.requests.pending()).toEqual([])
+  expect(rpc.replyError).toHaveBeenCalledWith(1, -32602, expect.any(String))
+})
+
+it("clears quarantine on child replacement and ignores obsolete resolutions", async () => {
+  ask(command, pwd)
+  expect(await post(approve)).toBe(200)
+  ask(command, pwd)
+  expect(rpc.replyError).toHaveBeenCalledWith(1, -32602, expect.any(String))
+  const previous = rpc
+  emit({ kind: "exit" })
+  rpc = child("b")
+  ask(command, pwd)
+  resolveRequest(threadId, 1, previous)
+  expect(await post(approve)).toBe(200)
+  ask(command, pwd)
+  expect(app.requests.pending()).toEqual([])
+  expect(rpc.replyError).toHaveBeenCalledWith(1, -32602, expect.any(String))
+})
+
+it("rejects reuse after a held approval expires without resolution", async () => {
+  const { receipt, response } = await deferredStart()
+  ask(command, pwd)
+  // Retire the held request before the start is confirmed.
+  app.requests.release(rpc, threadId, "turn")
+  response.resolve({ turn: turn() })
+  await receipt
+  ask(command, pwd)
+  expect(app.requests.pending()).toEqual([])
+  expect(rpc.replyError).toHaveBeenCalledWith(1, -32602, expect.any(String))
+})
+
+it("never evicts unresolved identities to admit another", () => {
+  const ids = createApprovalIds(1)
+  expect(ids.claim("a", 1)).toBe("ok")
+  expect(ids.claim("a", 2)).toBe("trackingFull")
+  expect(ids.claim("a", 1)).toBe("ambiguousId")
+  ids.resolve("a", 1)
+  expect(ids.claim("a", 1)).toBe("ambiguousId")
+  expect(ids.claim("a", 2)).toBe("trackingFull")
+})
+
+it("keeps existing controls and unrelated requests usable after tracking overflow", async () => {
+  ask(command, pwd)
+  for (let id = 2; id <= 1024; id++) ask(command, { ...pwd, turnId: "other" }, id)
+  const events = vi.fn()
+  app.requests.subscribe(events)
+  ask(command, pwd, 1025)
+  expect(events).toHaveBeenCalledWith(expect.objectContaining({ type: "unsupported" }))
+  expect(await post(approve)).toBe(200)
+  resolveRequest()
+  ask(command, pwd, 1025)
+  expect(app.requests.pending()).toEqual([])
+  ask(mcp, form, 1026)
+  expect(await post({ action: "cancel" }, key(1026))).toBe(200)
 })
 
 it("rejects a delayed approval when a command ID is reused within one generation", async () => {

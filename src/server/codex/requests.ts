@@ -4,6 +4,7 @@ import { z } from "zod"
 import {
   pendingSchema, requestKeySchema, type Decision, type Pending, type RequestEvent, type RequestKey,
 } from "../../shared/events.js"
+import { createApprovalIds } from "./approval-ids.js"
 import { parseCommand, type ParsedCommand } from "./command-approval.js"
 import { HistoryError } from "./history.js"
 import type { Rpc } from "./transport.js"
@@ -11,6 +12,11 @@ import type { Rpc } from "./transport.js"
 const mcp = "mcpServer/elicitation/request"
 const id = z.string().min(1)
 const context = z.looseObject({ threadId: id, turnId: id.nullish() })
+const attribution = context.pick({ threadId: true })
+const refusal = {
+  ambiguousId: "Approval ID reused before native resolution.",
+  trackingFull: "Approval ID tracking limit exceeded.",
+}
 const resolved = requestKeySchema.pick({ threadId: true, requestId: true }).strip()
 const completed = z.object({ threadId: id, turn: z.object({ id }) })
 type Offer = { pending: Pending; command?: Extract<ParsedCommand, { ok: true }> }
@@ -111,9 +117,19 @@ function response(entry: Entry, decision: Decision): unknown {
 }
 
 export function createRequests(app: FastifyInstance) {
+  const approvals = new WeakMap<Rpc, ReturnType<typeof createApprovalIds>>()
   const waiting = new Map<RequestKey["requestId"], Entry>()
   const held = new Map<RequestKey["requestId"], Held>()
   const listeners = new Set<(event: RequestEvent) => void>()
+
+  function claimApproval(rpc: Rpc, threadId: string, requestId: RequestKey["requestId"]) {
+    let ids = approvals.get(rpc)
+    if (!ids) {
+      ids = createApprovalIds()
+      approvals.set(rpc, ids)
+    }
+    return ids.claim(threadId, requestId)
+  }
 
   function entries() {
     return [...held.values(), ...waiting.values()]
@@ -135,9 +151,8 @@ export function createRequests(app: FastifyInstance) {
     publish({ type: "pending", pending: entry.pending })
   }
 
-  function rejectContext(rpc: Rpc, key: RequestKey) {
+  function rejectContext(rpc: Rpc, key: RequestKey, message = "No matching active conversation") {
     if (app.runtime.current !== rpc) return
-    const message = "No matching active conversation"
     try { rpc.replyError(key.requestId, -32602, message) }
     catch { rpc.forget?.(key.requestId) }
     publish({ type: "unsupported", key, message })
@@ -188,6 +203,7 @@ export function createRequests(app: FastifyInstance) {
 
   app.runtime.onFrame((frame, rpc) => {
     if (frame.kind === "exit") {
+      approvals.delete(rpc)
       for (const entry of entries()) if (entry.rpc === rpc) expire(entry)
       return
     }
@@ -195,6 +211,7 @@ export function createRequests(app: FastifyInstance) {
     if (frame.kind === "notification") {
       if (frame.method === "serverRequest/resolved") {
         const data = resolved.safeParse(frame.params).data
+        if (data) approvals.get(rpc)?.resolve(data.threadId, data.requestId)
         const entry = data && (held.get(data.requestId) ?? waiting.get(data.requestId))
         if (entry && entry.rpc === rpc && entry.key.threadId === data.threadId) expire(entry)
       } else if (frame.method === "turn/completed") {
@@ -204,16 +221,21 @@ export function createRequests(app: FastifyInstance) {
       return
     }
 
+    const approval = frame.method === "item/commandExecution/requestApproval" ||
+      frame.method === "item/fileChange/requestApproval" || frame.method === "item/permissions/requestApproval"
     const params = context.safeParse(frame.params).data
-    const target = params && availableTarget(params.threadId)
-    const active = params && app.turns.active(params.threadId)
-    if (!params || !target) {
+    // A malformed turn ID can still identify the thread that owns the approval.
+    const threadId = params?.threadId ?? (approval ? attribution.safeParse(frame.params).data?.threadId : undefined)
+    const claim = approval && threadId ? claimApproval(rpc, threadId, frame.id) : "ok"
+    const target = threadId && availableTarget(threadId)
+    if (!target) {
       rpc.replyError(frame.id, -32602, "No matching active conversation")
       return
     }
     const key = { ...target, generation: rpc.generation, requestId: frame.id, token: randomUUID() }
-    const approval = frame.method === "item/commandExecution/requestApproval" ||
-      frame.method === "item/fileChange/requestApproval" || frame.method === "item/permissions/requestApproval"
+    if (claim !== "ok") return rejectContext(rpc, key, refusal[claim])
+    if (!params) return rejectContext(rpc, key)
+    const active = app.turns.active(params.threadId)
     const start = approval ? app.turns.approvalStart(params.threadId) : undefined
     if (approval) {
       if (!start || !params.turnId || (start.confirmedTurnId && start.confirmedTurnId !== params.turnId) ||

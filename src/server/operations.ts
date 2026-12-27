@@ -26,12 +26,8 @@ export function createOperations(db: DatabaseSync) {
   const record = db.prepare(`UPDATE operations SET phase=?, threadId=?, turnId=?, state=?, settledAt=?
     WHERE opId=? AND state=?`)
   const reserve = db.prepare(`INSERT INTO operations
-    (opId,projectId,originalThread,threadId,fingerprint,generation,phase,state,imageBytes)
-    VALUES (?,?,?,?,?,?,'reserved','pending',?)`)
-  const largest = db.prepare(`SELECT MAX(bytes) AS bytes FROM (
-    SELECT SUM(imageBytes) AS bytes FROM operations
-    WHERE projectId=? AND threadId=? AND state <> 'rejected' GROUP BY turnId
-  )`)
+    (opId,projectId,originalThread,threadId,fingerprint,generation,phase,state)
+    VALUES (?,?,?,?,?,?,'reserved','pending')`)
 
   function lookup(id: string) {
     return find.get(id) as Entry | undefined
@@ -50,7 +46,7 @@ export function createOperations(db: DatabaseSync) {
     return receipt(lookup(id)!)
   }
 
-  function begin(input: Send, generation?: string, imageBytes = 0) {
+  function begin(input: Send, generation?: string) {
     const { opId, projectId, threadId, ...action } = input
     const fingerprint = createHash("sha256").update(JSON.stringify(action)).digest("hex")
     db.exec("BEGIN IMMEDIATE")
@@ -72,7 +68,7 @@ export function createOperations(db: DatabaseSync) {
         .get(projectId, threadId ?? null, threadId ?? null, fingerprint)) {
         throw new HistoryError(409, "Review the previous submission in history first")
       }
-      reserve.run(opId, projectId, threadId ?? null, threadId ?? null, fingerprint, generation, imageBytes)
+      reserve.run(opId, projectId, threadId ?? null, threadId ?? null, fingerprint, generation)
     } catch (error) {
       db.exec("ROLLBACK")
       throw error
@@ -83,9 +79,6 @@ export function createOperations(db: DatabaseSync) {
 
   return {
     begin, lookup, save, receipt,
-    largestTurnImages({ projectId, threadId }: Target) {
-      return Number(largest.get(projectId, threadId)?.bytes ?? 0)
-    },
     retryEmpty({ projectId, threadId }: Target) {
       return !!db.prepare(`SELECT 1 FROM operations WHERE projectId=? AND threadId=?
         AND originalThread IS NULL AND state='rejected' AND phase='start'

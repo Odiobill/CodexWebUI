@@ -10,6 +10,7 @@ import WebSocket from "ws"
 import { buildApp } from "../../src/server/app.js"
 import type { Rpc } from "../../src/server/codex/transport.js"
 import { readConfig } from "../../src/server/config.js"
+import { createOperations } from "../../src/server/operations.js"
 import { openStore } from "../../src/server/store.js"
 
 const origin = "https://example.test"
@@ -33,7 +34,7 @@ let headers: Record<string, string>
 let content: unknown[]
 let history: unknown[]
 let starts: number
-let historyLimit: number
+let historyLimits: number[]
 let preview: string
 
 beforeEach(async () => {
@@ -49,6 +50,7 @@ beforeEach(async () => {
   headers = { origin, cookie: "__Host-session=" + token, "x-csrf-token": digest("csrf:" + token) }
   content = []
   history = []
+  historyLimits = []
   starts = 0
   preview = "Task"
   const thread = { id: "t", source: "cli", cwd: root, updatedAt: 1, ephemeral: false, status: { type: "idle" }, get preview() { return preview } }
@@ -58,8 +60,11 @@ beforeEach(async () => {
       if (method === "thread/items/list") return { data: [] }
       if (method === "thread/list") return { data: [thread] }
       if (method === "thread/turns/list") {
-        historyLimit = (params as { limit: number }).limit
-        return { data: history }
+        const { limit, cursor } = params as { limit: number; cursor: string | null }
+        historyLimits.push(limit)
+        const offset = Number(cursor ?? 0)
+        return { data: history.slice(offset, offset + limit),
+          nextCursor: offset + limit < history.length ? String(offset + limit) : null }
       }
       if (method === "thread/unsubscribe") return { status: "unsubscribed" }
       if (method === "thread/start") starts++
@@ -145,16 +150,51 @@ it("detects formats from bytes and binds the images to the operation, including 
   expect(JSON.stringify(db.prepare("SELECT * FROM operations").all())).not.toContain("base64")
 })
 
-it("bounds native history frames by aggregate bytes including steers and keeps normal pages for small inputs", async () => {
+it.each(["re-registration", "pruning"])("bounds native frames and HTTP history after %s", async scenario => {
+  const operations = createOperations(db)
   const target = { projectId, threadId: "t" }
-  expect(await submit([png])).toBe(200)
-  await app.history.read(target)
-  expect(historyLimit).toBe(20)
-  const large = padded(3 * 1024 * 1024)
-  expect(await submit([large], { threadId: "t", expectedTurnId: "run" })).toBe(200)
-  expect(await submit([large], { threadId: "t", expectedTurnId: "run" })).toBe(200)
-  await app.history.read(target)
-  expect(historyLimit).toBe(6)
+  const image = { type: "image" as const, url: inline(padded(10 * 1024 * 1024)) }
+  const images = [image, image, image]
+  history = ["newer", "older"].map(id => {
+    const opId = randomUUID()
+    operations.begin({ opId, ...target, text: "Look", images }, "g")
+    operations.save(opId, "start", "accepted", target.threadId, id)
+    return { id, status: "completed", items: [{ id: "msg-" + id, type: "userMessage", content: images }] }
+  })
+  if (scenario === "re-registration") {
+    expect((await app.inject({ method: "DELETE", url: "/api/projects/" + projectId, headers })).statusCode).toBe(204)
+    const owner = app.projects.forSession("owner")
+    target.projectId = (await owner.register("A", await owner.preview(root, false))).id
+    expect(target.projectId).not.toBe(projectId)
+  } else {
+    db.exec("UPDATE operations SET settledAt=0")
+    operations.begin({ opId: randomUUID(), projectId, text: "Next" }, "g")
+    expect(db.prepare("SELECT * FROM operations WHERE threadId='t'").all()).toHaveLength(0)
+  }
+  const latest = await app.history.read(target)
+  expect(historyLimits).toEqual([1])
+  expect(latest.items.map(turn => turn.id)).toEqual(["newer"])
+  expect(latest.items[0].items[0].images).toHaveLength(3)
+  expect(latest.items[0].items[0].images?.every(url => url === image.url)).toBe(true)
+  expect(latest.next).toBeTruthy()
+  const older = await app.history.read(target, latest.next!)
+  expect(historyLimits).toEqual([1, 1])
+  expect(older.items.map(turn => turn.id)).toEqual(["older"])
+  expect(older.next).toBeNull()
+})
+
+it("returns the unconsumed cursor when the next turn would overflow an otherwise small page", async () => {
+  const image = { type: "image", url: inline(padded(10 * 1024 * 1024)) }
+  history = [2, 3].map(count => ({ id: String(count), status: "completed", items: [
+    { type: "userMessage", id: "m" + count, content: Array(count).fill(image) },
+  ] }))
+  const target = { projectId, threadId: "t" }
+  const first = await app.history.read(target)
+  expect(first.items.map(turn => turn.id)).toEqual(["2"])
+  expect(first.next).toBeTruthy()
+  const second = await app.history.read(target, first.next!)
+  expect(second.items.map(turn => turn.id)).toEqual(["3"])
+  expect(second.next).toBeNull()
 })
 
 it("keeps a large image off live sockets while restoring it on authenticated history refresh", async () => {

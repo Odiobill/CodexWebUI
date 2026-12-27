@@ -63,12 +63,11 @@ async function submission(request: FastifyRequest): Promise<Send> {
 }
 
 export function installHistory(app: FastifyInstance, db: DatabaseSync, origin: string, verifiedPredictions = false) {
-  const operations = createOperations(db)
-  const history = createHistory(() => app.runtime.current, app.projects.requireRegistration, operations.largestTurnImages)
+  const history = createHistory(() => app.runtime.current, app.projects.requireRegistration)
   app.decorate("history", history)
   // Observe terminal frames while the submission still owns its target.
   app.decorate("live", createLive(app, db, origin))
-  const turns = createTurns(app, operations, db, verifiedPredictions)
+  const turns = createTurns(app, createOperations(db), db, verifiedPredictions)
   app.decorate("turns", turns)
   app.decorate("requests", createRequests(app))
   app.requests.subscribe(app.live.publish)

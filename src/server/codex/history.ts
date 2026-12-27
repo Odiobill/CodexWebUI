@@ -3,7 +3,7 @@ import { realpathSync } from "node:fs"
 import { isAbsolute } from "node:path"
 import { z } from "zod"
 import {
-  imageBytes, imageLimit, pageSchema, summarySchema, turnSchema,
+  pageSchema, summarySchema, turnSchema,
   type Item, type Page, type Summary, type Target, type Turn,
 } from "../../shared/api.js"
 import { historyImage } from "../images.js"
@@ -125,13 +125,48 @@ async function* items(rpc: Rpc, threadId: string, turnId?: string): AsyncGenerat
   let cursor: string | null = null
   do {
     const result: { data: z.infer<typeof entry>[]; next: string | null } =
-      await page(rpc, "thread/items/list", { threadId, turnId, cursor, sortDirection: "asc", limit: turnId ? pageSize : 1 }, entry)
+      await page(rpc, "thread/items/list", { threadId, turnId, cursor, sortDirection: "asc", limit: 1 }, entry)
     for (const row of result.data) {
       if (turnId && turnId !== row.turnId) throw new HistoryError(503, "Invalid Codex history", true)
       yield turnId ? await historyItem(row.item) : normalize(row.item)
     }
     cursor = result.next
   } while (cursor)
+}
+
+// A single turn with 40 MiB of uploads can occupy ~54 MiB of a 64 MiB
+// Codex frame. Never infer history sizes from the short-lived operation ledger.
+const pageBytes = 64 * 1024 * 1024
+
+async function readTurns(rpc: Rpc, threadId: string, cursor: string | null): Promise<Page<Turn>> {
+  const turns: Turn[] = []
+  let bytes = 0
+  do {
+    const result = await page(rpc, "thread/turns/list", {
+      threadId, cursor, limit: 1, sortDirection: "desc", itemsView: "full",
+    }, nativeTurn)
+    for (const turn of result.data) {
+      const row: Turn = { id: turn.id, state: turn.status, items: [] }
+      let size = Buffer.byteLength(JSON.stringify(row)) + 1
+      function add(item: Item) {
+        size += Buffer.byteLength(JSON.stringify(item)) + 1
+        if (size > pageBytes) throw new HistoryError(503, "This turn is too large to display.")
+        row.items.push(item)
+      }
+      if (turn.itemsView && turn.itemsView !== "full") {
+        for await (const item of items(rpc, threadId, turn.id)) add(item)
+      } else {
+        for (const item of turn.items) add(await historyItem(item))
+      }
+      if (bytes + size > pageBytes) return { items: turns, next: cursor }
+      turns.push(row)
+      bytes += size
+    }
+    cursor = result.next
+    // Stop before fetching another potentially large turn when the page
+    // already contains more than half the budget.
+  } while (cursor && turns.length < pageSize && bytes <= pageBytes / 2)
+  return { items: turns, next: cursor }
 }
 
 async function* firstInputs(rpc: Rpc, threadId: string): AsyncGenerator<Item> {
@@ -179,8 +214,7 @@ function identity({ id, path, source, device, inode }: Registration) {
   return JSON.stringify([id, path, source, device, inode])
 }
 
-export function createHistory(current: () => Rpc | null, requireRegistration: (id: string) => Promise<Registration>,
-  largestTurnImages: (target: Target) => number) {
+export function createHistory(current: () => Rpc | null, requireRegistration: (id: string) => Promise<Registration>) {
   const cursors = new Map<string, { scope: string; value: string }>()
   const pending = new Map<string, Promise<void>>()
   type Reservations = Map<string, "held" | "releasing">
@@ -291,24 +325,8 @@ export function createHistory(current: () => Rpc | null, requireRegistration: (i
         const cursorValue = cursor(scope, key)
         const candidate = await check(target, rpc, project)
         try {
-          // A 40 MiB batch expands to ~54 MiB of the 64 MiB native frame.
-          // Keep the normal page for text or small attachments.
-          const largest = largestTurnImages(target)
-          const limit = largest ? Math.max(1, Math.min(pageSize, Math.floor(imageLimit * imageBytes / largest))) : pageSize
-          const result = await page(rpc, "thread/turns/list", {
-            threadId, cursor: cursorValue, limit, sortDirection: "desc", itemsView: "full",
-          }, nativeTurn)
-          const turns: Turn[] = []
-          for (const turn of result.data) {
-            const content: Item[] = []
-            if (turn.itemsView && turn.itemsView !== "full") {
-              for await (const item of items(rpc, threadId, turn.id)) content.push(item)
-            } else {
-              for (const item of turn.items) content.push(await historyItem(item))
-            }
-            turns.push({ id: turn.id, state: turn.status, items: content })
-          }
-          return pageSchema(turnSchema).parse({ items: turns, next: save(scope, result.next) })
+          const result = await readTurns(rpc, threadId, cursorValue)
+          return pageSchema(turnSchema).parse({ items: result.items, next: save(scope, result.next) })
         } finally {
           if (candidate.status.type === "idle" && reserved.get(threadId) !== "held") {
             const latest = await checkStarted(target, rpc, project)

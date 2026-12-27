@@ -69,6 +69,7 @@ const rpc: Rpc = {
       return page(turns, p.cursor)
     }
     if (method === "thread/items/list") {
+      expect(p.limit).toBe(1)
       const entries = current.history.flatMap(turn => turn.items.map(item => ({ turnId: turn.id, item })))
       return page(entries.filter(entry => !p.turnId || entry.turnId === p.turnId), p.cursor)
     }
@@ -179,7 +180,7 @@ it.each(["thread/list", "thread/turns/list"])("rejects a stale %s after reconnec
 
 it("invalidates both cursors when reconnecting a replacement at the same path", async () => {
   threads.push(...Array.from({ length: 19 }, (_, i) => thread("older-" + i, work, "appServer")))
-  threads[7].history.push(message("new", "Latest"))
+  threads[7].history.push(...Array.from({ length: 20 }, (_, i) => message("new-" + i, "Latest")))
   const listCursor = (await search()).json().next
   const turnCursor = (await read("pwa")).json().next
   expect(listCursor).toEqual(expect.any(String))
@@ -200,8 +201,10 @@ it("resumes the CLI ID after an external follow-up", async () => {
   const first = (await read("cli-alias")).json()
   expect(first.items[0].items[0].id).toBe("first-input")
   expect(released).toContain("cli-alias")
+  threads[6].history.push(...Array.from({ length: 19 }, (_, i) => message("cli-" + i, "More history")))
   threads[6].history.push(message("follow-up", "from CLI"))
   const latest = (await read("cli-alias")).json()
+  expect(latest.items).toHaveLength(20)
   const latestItem = latest.items[0].items[0]
   expect(latestItem.text).toBe("from CLI")
   expect(latest.items[0].items[1]).toMatchObject({ id: "follow-up-reply", text: "Response" })

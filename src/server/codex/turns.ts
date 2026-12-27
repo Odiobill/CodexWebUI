@@ -159,7 +159,7 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
     const imageSize = images.reduce((size, image) =>
       size + Buffer.byteLength(image.url.slice(image.url.indexOf(",") + 1), "base64"), 0)
     const rpc = app.runtime.current
-    const previous = operations.begin(input, rpc?.generation, imageSize)
+    const previous = operations.begin(input, rpc?.generation)
     if (previous) return previous
     if (!rpc) throw new HistoryError(503, "Codex is offline", true)
     projects.set(opId, projectId)

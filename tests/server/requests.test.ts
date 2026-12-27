@@ -123,6 +123,17 @@ it("binds approvals to their proposed scope and keeps RPC ID types distinct", as
   ])
 })
 
+it("rejects an unknown permission root before offering a grant", () => {
+  ask("item/permissions/requestApproval", {
+    ...common, cwd: root,
+    permissions: { fileSystem: { entries: [
+      { access: "write", path: { type: "special", value: { kind: "unknown", path: "future" } } },
+    ] } },
+  })
+  expect(app.requests.pending()).toHaveLength(0)
+  expect(rpc.replyError).toHaveBeenCalledOnce()
+})
+
 it("grants only requested permissions or denies with an empty profile", async () => {
   const permissions = { network: { enabled: true }, fileSystem: { write: [root] } }
   for (const action of ["turn", "session", "decline"]) {

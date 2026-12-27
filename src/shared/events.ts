@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { permissionsSchema } from "./command-approval.js"
 import { choiceSchema, itemSchema, pageSchema, projectSchema, receiptSchema, summarySchema, targetSchema, turnSchema, type Item, type Target } from "./api.js"
 
 const id = z.string().min(1)
@@ -43,22 +44,6 @@ export const questionsSchema = z.array(z.strictObject({
   options: z.array(z.strictObject({ label: z.string(), description: z.string() })).nullish(),
 })).min(1).refine(rows => new Set(rows.map(q => q.id)).size === rows.length)
 
-const path = z.discriminatedUnion("type", [
-  z.strictObject({ type: z.literal("path"), path: id }),
-  z.strictObject({ type: z.literal("glob_pattern"), pattern: id }),
-  z.strictObject({ type: z.literal("special"), value: z.union([
-    z.strictObject({ kind: z.enum(["root", "minimal", "tmpdir", "slash_tmp"]) }),
-    z.strictObject({ kind: z.literal("project_roots"), subpath: z.string().nullish() }),
-    z.strictObject({ kind: z.literal("unknown"), path: id, subpath: z.string().nullish() }),
-  ]) }),
-])
-const permissions = z.strictObject({
-  network: z.strictObject({ enabled: z.boolean().nullish() }).nullish(),
-  fileSystem: z.strictObject({
-    entries: z.array(z.strictObject({ access: z.enum(["read", "write", "deny"]), path })).nullish(),
-    globScanMaxDepth: z.int().positive().nullish(), read: z.array(id).nullish(), write: z.array(id).nullish(),
-  }).nullish(),
-})
 const approval = { itemId: id, startedAtMs: z.int(), reason: z.string().nullish() }
 const environmentId = z.string().nullish()
 const commandScope = z.strictObject({
@@ -74,7 +59,7 @@ const base = requestKeySchema.extend({
 export const pendingSchema = z.discriminatedUnion("kind", [
   base.extend({ kind: z.literal("command"), scope: commandScope }),
   base.extend({ kind: z.literal("file"), scope: z.strictObject({ ...approval, grantRoot: z.string().nullish() }) }),
-  base.extend({ kind: z.literal("permissions"), scope: z.strictObject({ ...approval, environmentId, cwd: id, permissions }) }),
+  base.extend({ kind: z.literal("permissions"), scope: z.strictObject({ ...approval, environmentId, cwd: id, permissions: permissionsSchema }) }),
   base.extend({ kind: z.literal("input"), scope: z.strictObject({ itemId: id, isBlocking: z.boolean(), autoResolutionMs: limit }),
     fields: questionsSchema }),
   base.extend({ kind: z.literal("mcp"), scope: z.strictObject({ serverName: id, environmentId,

@@ -9,6 +9,34 @@ export type Page<T> = z.infer<ReturnType<typeof pageSchema<z.ZodType<T>>>>
 export const targetSchema = z.strictObject({ projectId: z.string(), threadId: z.string() })
 export type Target = z.infer<typeof targetSchema>
 
+export const historyQuerySchema = z.strictObject({ cursor: z.string().min(1).max(4096).optional() })
+export const threadSearchSchema = historyQuerySchema.extend({ q: z.string().trim().max(512) })
+
+export const summarySchema = targetSchema.extend({
+  title: z.string(),
+  updatedAt: z.int(),
+  state: z.enum(["idle", "active", "waiting", "systemError"]),
+})
+export type Summary = z.infer<typeof summarySchema>
+
+export const itemSchema = z.strictObject({
+  id: z.string().min(1),
+  type: z.string().min(1),
+  text: z.string(),
+  images: z.array(z.string().nullable()).optional(),
+  output: z.string().optional(),
+  status: z.string().optional(),
+  exitCode: z.int().nullable().optional(),
+})
+export type Item = z.infer<typeof itemSchema>
+
+export const turnSchema = z.strictObject({
+  id: z.string().min(1),
+  state: z.enum(["completed", "interrupted", "failed", "inProgress"]),
+  items: z.array(itemSchema),
+})
+export type Turn = z.infer<typeof turnSchema>
+
 export const choiceSchema = z.strictObject({ model: z.string(), effort: z.string() })
 export type Choice = z.infer<typeof choiceSchema>
 

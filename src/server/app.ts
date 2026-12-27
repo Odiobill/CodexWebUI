@@ -6,6 +6,7 @@ import { installAuth } from "./auth.js"
 import { Runtime } from "./codex/transport.js"
 import type { Config } from "./config.js"
 import { installProjects } from "./projects.js"
+import { installHistory } from "./routes.js"
 
 declare module "fastify" {
   interface FastifyInstance {
@@ -22,6 +23,7 @@ export function buildApp(config: Config, db: DatabaseSync, options: {
   installProjects(app, db, options.busy)
   const runtime = new Runtime(config)
   app.decorate("runtime", runtime)
+  installHistory(app)
   app.addHook("onClose", () => runtime.close())
   if (options.runtime) {
     app.addHook("onReady", async () => { void runtime.retry() })

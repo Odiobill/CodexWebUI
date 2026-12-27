@@ -138,7 +138,12 @@ class Connection implements Rpc {
     if (!pending) throw new Error("Unexpected Codex response")
     this.pending.delete(frame.id)
     if ("error" in frame) {
-      pending.reject(Object.assign(new Error("Codex rejected the request"), { code: frame.error.code }))
+      const { code, message } = frame.error
+      // Keep only a fixed classification. Remote errors can include paths and conversation text.
+      const category = /already has an active writer/i.test(message) ? "active_writer"
+        : /invalid thread id:|thread (?:not loaded|not found|\S+ (?:not found|does not exist))|no rollout found for thread/i.test(message)
+          ? "unknown_thread" : undefined
+      pending.reject(Object.assign(new Error("Codex rejected the request"), { code, category }))
     } else {
       pending.resolve(frame.result)
     }

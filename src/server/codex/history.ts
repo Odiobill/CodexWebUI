@@ -1,0 +1,296 @@
+import { randomUUID } from "node:crypto"
+import { realpathSync } from "node:fs"
+import { isAbsolute } from "node:path"
+import { z } from "zod"
+import {
+  itemSchema, pageSchema, summarySchema, turnSchema,
+  type Item, type Page, type Project, type Summary, type Target, type Turn,
+} from "../../shared/api.js"
+import type { Rpc } from "./transport.js"
+
+const sources = ["cli", "vscode", "appServer"]
+const pageSize = 20
+const thread = z.object({
+  id: z.string().min(1), cwd: z.string(), source: z.unknown(), updatedAt: z.int(),
+  name: z.string().nullish(), preview: z.string(), parentThreadId: z.string().nullish(),
+  ephemeral: z.boolean(), archived: z.boolean().optional(),
+  model: z.string().nullish(), reasoningEffort: z.string().nullish(),
+  status: z.object({
+    type: z.enum(["notLoaded", "idle", "active", "systemError"]),
+    activeFlags: z.array(z.string()).optional(),
+  }),
+})
+const metadata = z.object({ thread })
+const input = z.object({ type: z.string(), text: z.string().optional(), url: z.string().optional() })
+const nativeItem = z.object({
+  id: z.string().min(1), type: z.string().min(1), text: z.string().optional(),
+  content: z.array(input).optional(), command: z.string().optional(),
+  aggregatedOutput: z.string().nullish(), exitCode: z.int().nullish(), status: z.string().optional(),
+  query: z.string().optional(), tool: z.string().optional(), summary: z.array(z.string()).optional(),
+})
+const nativeTurn = z.object({
+  id: z.string().min(1), status: turnSchema.shape.state,
+  items: z.array(nativeItem), itemsView: z.enum(["full", "summary", "notLoaded"]).optional(),
+})
+const entry = z.object({ turnId: z.string(), item: nativeItem })
+const listParams = { sourceKinds: sources, archived: false, sortKey: "updated_at", sortDirection: "desc" }
+type Thread = z.infer<typeof thread>
+
+export class HistoryError extends Error {
+  constructor(readonly statusCode: number, message: string, readonly retryable = false) {
+    super(message)
+  }
+}
+
+function unknown() {
+  return new HistoryError(404, "Unknown thread")
+}
+
+async function call<T>(rpc: Rpc, method: string, params: object, schema: z.ZodType<T>) {
+  try {
+    return schema.parse(await rpc.call(method, params))
+  } catch (error) {
+    const category = error instanceof Error && "category" in error ? error.category : undefined
+    if (category === "unknown_thread") throw unknown()
+    if (category === "active_writer") {
+      throw new HistoryError(409, "Close the CLI session and retry after Codex releases the thread. This can take a minute.", true)
+    }
+    if (method === "thread/items/list" && error instanceof Error && "code" in error && error.code === -32601) {
+      throw new HistoryError(503, "Item pagination unavailable")
+    }
+    throw new HistoryError(503, "Codex history unavailable. Retry shortly.", true)
+  }
+}
+
+async function page<T>(rpc: Rpc, method: string, params: object, item: z.ZodType<T>): Promise<{ data: T[]; next: string | null }> {
+  const schema = z.object({ data: z.array(item), nextCursor: z.string().nullish() })
+  const { data, nextCursor } = await call(rpc, method, params, schema)
+  return { data, next: nextCursor ?? null }
+}
+
+function belongs(candidate: Thread, path: string) {
+  if (candidate.ephemeral || candidate.archived || candidate.parentThreadId ||
+      typeof candidate.source !== "string" || !sources.includes(candidate.source) || !isAbsolute(candidate.cwd)) return false
+  try {
+    return realpathSync.native(candidate.cwd) === path
+  } catch {
+    return false
+  }
+}
+
+function state({ status }: Thread): Summary["state"] {
+  if (status.type === "notLoaded") return "idle"
+  if (status.type === "active" && status.activeFlags?.length) return "waiting"
+  return status.type
+}
+
+function normalize(item: z.infer<typeof nativeItem>): Item {
+  const { id, type, status, exitCode } = item
+  if (type === "userMessage") {
+    const parts = item.content ?? []
+    const text = parts.filter(part => part.type === "text").map(part => part.text).join("\n")
+    const images = parts.filter(part => part.type === "image" || part.type === "localImage").map(part =>
+      part.url && /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+=*$/.test(part.url) ? part.url : null)
+    return { id, type, text, ...(images.length && { images }) }
+  }
+  const text = item.text ?? item.command ?? item.query ?? item.tool ?? item.summary?.join("\n") ?? ""
+  return { id, type, text, status, exitCode, output: item.aggregatedOutput ?? undefined }
+}
+
+async function* items(rpc: Rpc, threadId: string, turnId?: string): AsyncGenerator<Item> {
+  let cursor: string | null = null
+  do {
+    const result: { data: z.infer<typeof entry>[]; next: string | null } =
+      await page(rpc, "thread/items/list", { threadId, turnId, cursor, sortDirection: "asc" }, entry)
+    for (const row of result.data) {
+      if (turnId && turnId !== row.turnId) throw new HistoryError(503, "Invalid Codex history", true)
+      yield normalize(row.item)
+    }
+    cursor = result.next
+  } while (cursor)
+}
+
+async function* firstInputs(rpc: Rpc, threadId: string): AsyncGenerator<Item> {
+  try {
+    yield* items(rpc, threadId)
+    return
+  } catch (error) {
+    if (!(error instanceof HistoryError) || error.message !== "Item pagination unavailable") throw error
+  }
+  // Legacy rollouts expose full turns but lack the paginated item endpoint.
+  let cursor: string | null = null
+  do {
+    const result: { data: z.infer<typeof nativeTurn>[]; next: string | null } =
+      await page(rpc, "thread/turns/list", { threadId, cursor, sortDirection: "asc", itemsView: "full" }, nativeTurn)
+    for (const turn of result.data) {
+      for (const item of turn.items) yield normalize(item)
+    }
+    cursor = result.next
+  } while (cursor)
+}
+
+async function preview(rpc: Rpc, candidate: Thread) {
+  if (candidate.preview.trim()) return candidate.preview
+  for await (const item of firstInputs(rpc, candidate.id)) {
+    if (item.type !== "userMessage") continue
+    if (item.text.trim()) return item.text
+    if (item.images?.length) return "Image"
+  }
+  return ""
+}
+
+async function unsubscribe(rpc: Rpc, threadId: string) {
+  await call(rpc, "thread/unsubscribe", { threadId }, z.object({ status: z.string() }))
+}
+
+export function createHistory(current: () => Rpc | null, requireProject: (id: string) => Promise<Project>) {
+  const cursors = new Map<string, { scope: string; value: string }>()
+  const pending = new Map<string, Promise<void>>()
+  const held = new WeakMap<Rpc, Set<string>>()
+
+  function connection() {
+    const rpc = current()
+    if (!rpc) throw new HistoryError(503, "Codex is offline. Retry when connected.", true)
+    return rpc
+  }
+
+  // Scope native cursors to their original query and process. Never put native values in URLs.
+  function cursor(scope: string, key?: string) {
+    if (!key) return null
+    const saved = cursors.get(key)
+    if (!saved || saved.scope !== scope) throw new HistoryError(400, "Invalid history cursor")
+    return saved.value
+  }
+
+  function save(scope: string, value: string | null) {
+    if (!value) return null
+    if (cursors.size >= 512) cursors.delete(cursors.keys().next().value!)
+    const key = randomUUID()
+    cursors.set(key, { scope, value })
+    return key
+  }
+
+  // A concurrent snapshot must never unsubscribe a thread between resume and turn/start.
+  async function serialized<T>(target: Target, action: (rpc: Rpc, reserved: Set<string>) => Promise<T>) {
+    const rpc = connection()
+    const key = rpc.generation + ":" + target.threadId
+    const previous = pending.get(key)
+    const done = Promise.withResolvers<void>()
+    pending.set(key, done.promise)
+    try {
+      await previous
+      if (current() !== rpc) throw new HistoryError(503, "Codex restarted. Retry shortly.", true)
+      const reserved = held.get(rpc) ?? new Set<string>()
+      held.set(rpc, reserved)
+      return await action(rpc, reserved)
+    } finally {
+      done.resolve()
+      if (pending.get(key) === done.promise) pending.delete(key)
+    }
+  }
+
+  // Only for first-send recovery after the operation ledger confirms this exact target.
+  async function checkStarted(target: Target, rpc = connection()) {
+    const { projectId, threadId } = target
+    await requireProject(projectId)
+    const result = await call(rpc, "thread/read", { threadId, includeTurns: false }, metadata)
+    const project = await requireProject(projectId)
+    if (result.thread.id !== threadId || !belongs(result.thread, project.path)) throw unknown()
+    return result.thread
+  }
+
+  async function check(target: Target, rpc = connection()) {
+    const { projectId, threadId } = target
+    const candidate = await checkStarted(target, rpc)
+    // The metadata response has no archived flag. Ask the native index for just this ID.
+    const visible = await page(rpc, "thread/list", { ...listParams, includedThreadIds: [threadId], limit: 1 }, thread)
+    const project = await requireProject(projectId)
+    if (!visible.data.some(t => t.id === threadId && belongs(t, project.path))) throw unknown()
+    return candidate
+  }
+
+  return {
+    check,
+    checkStarted,
+    async list(projectId: string, q: string, key?: string): Promise<Page<Summary>> {
+      const project = await requireProject(projectId)
+      const rpc = connection()
+      const scope = JSON.stringify([rpc.generation, projectId, q])
+      let next = cursor(scope, key)
+      const results: Summary[] = []
+      do {
+        const result = await page(rpc, "thread/list", {
+          ...listParams, cursor: next, searchTerm: q || undefined, limit: pageSize - results.length,
+        }, thread)
+        for (const candidate of result.data) {
+          if (!belongs(candidate, project.path)) continue
+          const text = await preview(rpc, candidate)
+          if (!text) continue
+          results.push({
+            projectId, threadId: candidate.id, title: candidate.name?.trim() || text,
+            updatedAt: candidate.updatedAt * 1000, state: state(candidate),
+          })
+        }
+        next = result.next
+      } while (next && results.length < pageSize)
+      await requireProject(projectId)
+      return pageSchema(summarySchema).parse({ items: results, next: save(scope, next) })
+    },
+
+    async read(target: Target, key?: string): Promise<Page<Turn>> {
+      return serialized(target, async (rpc, reserved) => {
+        const { threadId, projectId } = target
+        const scope = JSON.stringify([rpc.generation, projectId, threadId, "turns"])
+        const cursorValue = cursor(scope, key)
+        const candidate = await check(target, rpc)
+        try {
+          const result = await page(rpc, "thread/turns/list", {
+            threadId, cursor: cursorValue, limit: pageSize, sortDirection: "desc", itemsView: "full",
+          }, nativeTurn)
+          const turns: Turn[] = []
+          for (const turn of result.data) {
+            const content: Item[] = []
+            if (turn.itemsView && turn.itemsView !== "full") {
+              for await (const item of items(rpc, threadId, turn.id)) content.push(item)
+            } else {
+              content.push(...turn.items.map(normalize))
+            }
+            turns.push({ id: turn.id, state: turn.status, items: content })
+          }
+          await requireProject(projectId)
+          return pageSchema(turnSchema).parse({ items: turns, next: save(scope, result.next) })
+        } finally {
+          if (candidate.status.type === "idle" && !reserved.has(threadId)) {
+            const latest = await checkStarted(target, rpc)
+            if (latest.status.type === "idle") await unsubscribe(rpc, threadId)
+          }
+        }
+      })
+    },
+
+    async resume(target: Target): Promise<void> {
+      return serialized(target, async (rpc, reserved) => {
+        const { threadId } = target
+        const candidate = await check(target, rpc)
+        if (reserved.has(threadId) || candidate.status.type === "active") {
+          throw new HistoryError(409, "Thread has active work")
+        }
+        const { thread: resumed } = await call(rpc, "thread/resume", { threadId, excludeTurns: true }, metadata)
+        const project = await requireProject(target.projectId)
+        if (resumed.id !== threadId || !belongs(resumed, project.path)) throw unknown()
+        if (resumed.status.type === "active") throw new HistoryError(409, "Thread has active work")
+        reserved.add(threadId)
+      })
+    },
+
+    async release(target: Target): Promise<void> {
+      return serialized(target, async (rpc, reserved) => {
+        const { threadId } = target
+        const candidate = await check(target, rpc)
+        if (candidate.status.type === "active") return
+        if (candidate.status.type === "idle") await unsubscribe(rpc, threadId)
+        reserved.delete(threadId)
+      })
+    },
+  }
+}

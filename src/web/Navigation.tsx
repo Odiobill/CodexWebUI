@@ -5,6 +5,8 @@ import {
 } from "lucide-react"
 import type { Project, Summary, Target } from "../shared/api"
 import { sameTarget, type LiveSummary } from "../shared/events"
+import type { Notice } from "../shared/notices"
+import { WarningMark } from "./ApprovalWarnings"
 import { message } from "./client"
 import { Modal } from "./ProjectDialog"
 import { search, type Workspace } from "./workspace"
@@ -44,7 +46,14 @@ function age(time: number) {
 
 type Open = (projectId: string, threadId?: string, title?: string) => void
 
-function SearchDialog({ projects, open, close, ready }: { projects: Project[]; open: Open; close(): void; ready: boolean }) {
+// The extra image describes a warning without changing the existing button name.
+function warningDescription(active: boolean, name: string, status?: string) {
+  if (active) return { "aria-label": status ? name + " " + status : name, "aria-description": "Approval unavailable" }
+}
+
+function SearchDialog({ projects, open, close, ready, warnings }: {
+  projects: Project[]; open: Open; close(): void; ready: boolean; warnings: Notice[]
+}) {
   const [query, setQuery] = useState("")
   const [results, setResults] = useState<Summary[]>([])
   const [next, setNext] = useState<Record<string, string>>({})
@@ -83,10 +92,15 @@ function SearchDialog({ projects, open, close, ready }: { projects: Project[]; o
     <input aria-label="Search" type="search" maxLength={512} disabled={!ready} placeholder="Find a conversation"
       value={query} onChange={event => setQuery(event.target.value)} />
     {!ready && <p role="status">Reconnect to search chats.</p>}
-    {results.map(row => <button key={JSON.stringify([row.projectId, row.threadId])} className="thread"
-      onClick={() => { close(); open(row.projectId, row.threadId, row.title) }}>
-      <span className="fill cut">{row.title}</span><small className="cut">{projects.find(p => p.id === row.projectId)?.name}</small>
-    </button>)}
+    {results.map(row => {
+      const project = projects.find(p => p.id === row.projectId)?.name
+      const warning = warnings.some(n => sameTarget(n.target, row))
+      return <button key={JSON.stringify([row.projectId, row.threadId])} className="thread"
+        {...warningDescription(warning, row.title, project)}
+        onClick={() => { close(); open(row.projectId, row.threadId, row.title) }}>
+        <span className="fill cut">{row.title}</span><WarningMark active={warning} /><small className="cut">{project}</small>
+      </button>
+    })}
     {error && <p role="alert">{error}</p>}
     {busy ? <p role="status">Searching…</p> : Object.keys(next).length
       ? <button onClick={() => void load(next)}>Load more results</button>
@@ -117,6 +131,7 @@ export function Navigation({ workspace, selected, target, mobile, close, open, o
   const sidebar = useRef<HTMLElement>(null)
   const online = connection === "connected"
   const ready = online && !!snapshot?.runtime.generation
+  const warnings = snapshot?.notices.filter(n => n.target && !n.dismissed) ?? []
 
   useEffect(() => {
     if (mobile) sidebar.current?.querySelector("button")?.focus()
@@ -157,12 +172,16 @@ export function Navigation({ workspace, selected, target, mobile, close, open, o
         {snapshot?.projects.map(p => {
           const rows = snapshot.summaries.filter(row => row.projectId === p.id).sort((a, b) => b.updatedAt - a.updatedAt)
           const hidden = folded.includes(p.id)
+          const affected = warnings.filter(n => n.target?.projectId === p.id)
+          const warning = affected.some(n => hidden || !rows.some(row => sameTarget(n.target, row)))
+          const status = hidden ? attention(rows, snapshot.unread.some(m => m.projectId === p.id)) : undefined
           return <div key={p.id} ref={selected === p.id ? active : undefined} className="group">
             <div className="row folder">
-              <button className="fill" aria-expanded={!hidden} onClick={() => toggle(p.id)} title={p.path}>
+              <button className="fill" aria-expanded={!hidden} onClick={() => toggle(p.id)} title={p.path}
+                {...warningDescription(warning, p.name, status)}>
                 {hidden ? <Folder size={18} /> : <FolderOpen size={18} />}
                 <span className="cut">{p.name}</span>
-                {hidden && <Attention status={attention(rows, snapshot.unread.some(m => m.projectId === p.id))} />}
+                <WarningMark active={warning} /><Attention status={status} />
               </button>
               <button className="ico" aria-label={"Project options for " + p.name} onClick={() => options(p)}><Ellipsis size={16} /></button>
               <button className="ico" disabled={!ready || !p.available} aria-label={"New chat in " + p.name}
@@ -171,12 +190,16 @@ export function Navigation({ workspace, selected, target, mobile, close, open, o
             {!p.available && <button className="unavailable" onClick={() => options(p)}>Unavailable · Reconnect</button>}
             {!hidden && rows.map(row => {
               const current = target && sameTarget(target, row)
+              const warning = affected.some(n => sameTarget(n.target, row))
+              const time = !row.unread && ["completed", "idle"].includes(row.state) ? age(row.updatedAt) : undefined
+              const status = attention([row])
               return <button key={row.threadId} className={"thread" + (current ? " active" : "")}
+                {...warningDescription(warning, row.title || "Conversation", time ?? status)}
                 aria-current={current ? "page" : undefined} disabled={!ready || !p.available}
                 onClick={() => open(p.id, row.threadId, row.title)}>
                 <span className="fill cut">{row.title || "Conversation"}</span>
-                {!row.unread && ["completed", "idle"].includes(row.state)
-                  ? <time>{age(row.updatedAt)}</time> : <Attention status={attention([row])} />}
+                <WarningMark active={warning} />
+                {time ? <time>{time}</time> : <Attention status={status} />}
               </button>
             })}
             {!hidden && snapshot.next[p.id] && <button className="older" disabled={!ready || !p.available}
@@ -202,18 +225,21 @@ export function Navigation({ workspace, selected, target, mobile, close, open, o
         <button className="ico" aria-label="Sign out" title="Sign out" onClick={logout}><LogOut size={17} /></button>
       </div>
     </aside>
-    {searching && snapshot && <SearchDialog projects={snapshot.projects} open={open} ready={ready} close={() => setSearching(false)} />}
+    {searching && snapshot && <SearchDialog projects={snapshot.projects} warnings={warnings} open={open} ready={ready} close={() => setSearching(false)} />}
   </>
 }
 
-export function SidebarToggle({ mobile, rows, unread, show }: {
-  mobile: boolean; rows: LiveSummary[]; unread: boolean; show(): void
+export function SidebarToggle({ mobile, rows, unread, notices, show }: {
+  mobile: boolean; rows: LiveSummary[]; unread: boolean; notices: Notice[]; show(): void
 }) {
   const status = attention(rows, unread)
+  const warning = notices.some(n => n.target && !n.dismissed)
+  const description = [status, warning && "Approval unavailable"].filter(Boolean).join(" ")
   return <button className="ico toggle" aria-label={mobile ? "Projects and chats" : "Open sidebar"}
-    aria-describedby={status && "project-attention"} onClick={show}>
+    aria-describedby={description ? "project-attention" : undefined} onClick={show}>
     {mobile ? <Menu size={21} /> : <PanelLeft size={18} />}
     <Attention status={status} />
-    {status && <span hidden id="project-attention">{status}</span>}
+    <WarningMark active={warning} />
+    {description && <span hidden id="project-attention">{description}</span>}
   </button>
 }

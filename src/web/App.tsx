@@ -3,6 +3,7 @@ import { Folder, SquarePen } from "lucide-react"
 import type { Project, Target } from "../shared/api"
 import { sameTarget } from "../shared/events"
 import { message, request } from "./client"
+import { WarningBanner, WarningScope } from "./ApprovalWarnings"
 import { Composer } from "./Composer"
 import { Conversation } from "./Conversation"
 import { saveOutstanding } from "./drafts"
@@ -146,13 +147,13 @@ function WorkspaceView({ theme, appearance, logout, error }: Props) {
     workspace.refresh()
   }
 
-  return <>
+  return <WarningScope>
     {visible && <Navigation workspace={workspace} selected={selected} target={target} mobile={mobile} open={open}
       close={() => { restoreFocus.current = true; setVisible(false) }} options={p => setDialog(p ?? null)}
       theme={theme} appearance={appearance} logout={logout} />}
     <main ref={area} inert={mobile && visible}>
       <header className="row">
-        {!visible && <SidebarToggle mobile={mobile} rows={snapshot?.summaries ?? []}
+        {!visible && <SidebarToggle mobile={mobile} rows={snapshot?.summaries ?? []} notices={snapshot?.notices ?? []}
           unread={!!snapshot?.unread.length} show={() => setVisible(true)} />}
         {!mobile && project && <div className="row crumb">
           <Folder size={17} /><span className="cut">{project.name}</span><span className="slash">/</span>
@@ -164,6 +165,7 @@ function WorkspaceView({ theme, appearance, logout, error }: Props) {
         {project && <button className="ico" aria-label="New chat" disabled={!ready || !project.available}
           onClick={() => open(project.id)}><SquarePen size={18} /></button>}
       </header>
+      {snapshot && <WarningBanner notices={snapshot.notices.filter(n => !n.target)} workspace={workspace} />}
       {error && <p className="warning" role="alert">{error}</p>}
       {connection === "offline" && <div className="warning row" role="status">
         <span className="fill">Disconnected. {snapshot ? "Your view is stale." : "A connection is required."} {workspace.error}</span>
@@ -205,5 +207,5 @@ function WorkspaceView({ theme, appearance, logout, error }: Props) {
         if (id) open(id)
         else workspace.refresh()
       }} />}
-  </>
+  </WarningScope>
 }

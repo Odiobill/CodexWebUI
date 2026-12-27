@@ -392,6 +392,92 @@ it("shows off-page unread results on the phone, folder and older page until anot
   expect(await button("Projects and chats")).not.toHaveAccessibleDescription("Unread result")
 })
 
+it("keeps off-page approval attention independent of waiting and unread", async () => {
+  mobile = true
+  const notice = { id: crypto.randomUUID(), target, turnId: "done", reason: "missingChoices" as const, count: 1, dismissed: false }
+  data.notices = [notice]
+  data.summaries = [{ ...row, threadId: "waiting", title: "Waiting" }]
+  data.unread = [{ ...target, turnId: "done" }]
+  data.next.p = "older"
+  const lost = Promise.withResolvers<Response>()
+  handle = url => {
+    if (url.endsWith("/threads/search")) return Response.json({ items: [{ ...row, state: "idle" }], next: null })
+    if (url === "/api/notices/dismiss") return lost.promise
+  }
+  render(<App />)
+  expect(await screen.findByRole("img", { name: "Approval unavailable" })).toBeVisible()
+  const toggle = await button("Projects and chats")
+  expect(toggle).toHaveAccessibleDescription(/Waiting for input.*Approval unavailable/)
+  fireEvent.click(toggle)
+  expect(await button("Close sidebar")).toHaveFocus()
+  const folder = within(screen.getByRole("complementary")).getByRole("button", { name: "Gateway" })
+  expect(within(folder).getByLabelText("Approval unavailable")).toBeVisible()
+  fireEvent.click(folder)
+  expect(within(folder).getByLabelText("Waiting for input")).toBeVisible()
+  expect(within(folder).getByLabelText("Approval unavailable")).toBeVisible()
+  fireEvent.click(folder)
+  await waitFor(async () => expect(await button("Load older chats in Gateway")).toBeEnabled())
+  await click("Load older chats in Gateway")
+  const older = await button(/Backups.*Unread result/)
+  expect(within(older).getByLabelText("Approval unavailable")).toBeVisible()
+  expect(within(folder).queryByLabelText("Approval unavailable")).toBeNull()
+  expect(screen.getByLabelText("Waiting for input")).toBeVisible()
+  fireEvent.click(older)
+  const dismiss = await button("Dismiss warning")
+  const before = snapshots().length
+  fireEvent.click(dismiss)
+  expect(dismiss).toBeDisabled()
+  expect(await button("See details")).toBeVisible()
+  await act(async () => lost.reject(new Error("lost")))
+  await waitFor(() => expect(snapshots()).toHaveLength(before + 1))
+  await waitFor(() => expect(dismiss).toBeEnabled())
+  act(() => sockets[0].emit({ generation: "g", seq: 8, change: { type: "noticeDismissed", id: notice.id } }))
+  expect(screen.queryByLabelText("Approval unavailable")).toBeNull()
+  expect(screen.queryByText("See details")).toBeNull()
+  expect(screen.getByText(/Codex didn’t specify/)).toBeVisible()
+  expect(await button("Projects and chats")).toHaveAccessibleDescription("Waiting for input")
+  expect(requests.filter(r => r.url === "/api/notices/dismiss")).toEqual([
+    { url: "/api/notices/dismiss", method: "POST", body: { id: notice.id, target }, csrf: "secret" },
+  ])
+  expect(requests.some(r => r.url === "/api/answers")).toBe(false)
+})
+
+it("marks a closed desktop sidebar and keeps service warnings outside the selected conversation", async () => {
+  const warning = { id: crypto.randomUUID(), target: null, turnId: null, reason: "unassigned" as const, count: 1, dismissed: false }
+  data.notices = [warning, { ...warning, id: crypto.randomUUID(), target, turnId: "t", reason: "uncertain" }]
+  render(<App />)
+  const explanation = /couldn’t match an approval request/
+  expect(await screen.findByText(explanation)).toBeVisible()
+  await click(/Backups/)
+  expect(within(await screen.findByRole("article")).queryByText(explanation)).toBeNull()
+  expect(screen.getByText(explanation)).toBeVisible()
+  await click("Close sidebar")
+  const toggle = await button("Open sidebar")
+  expect(toggle).toHaveFocus()
+  expect(within(toggle).getByLabelText("Approval unavailable")).toBeVisible()
+  act(() => sockets[0].close())
+  for (const dismiss of screen.getAllByRole("button", { name: "Dismiss warning" })) expect(dismiss).toBeDisabled()
+})
+
+it("keeps a replacement service count active while an older dismissal expires", async () => {
+  const old = { id: crypto.randomUUID(), target: null, turnId: null, reason: "overflow" as const, count: 2, dismissed: false }
+  const replacement = { ...old, id: crypto.randomUUID(), count: 3 }
+  data.notices = [old]
+  const stale = Promise.withResolvers<Response>()
+  handle = url => url === "/api/notices/dismiss" ? stale.promise : undefined
+  render(<App />)
+  await click("Dismiss warning")
+  expect(await button("Dismiss warning")).toBeDisabled()
+  data.notices = [replacement]
+  fireEvent.focus(window)
+  expect(await screen.findByText(/3 earlier warnings/)).toBeVisible()
+  expect(await button("Dismiss warning")).toBeEnabled()
+  await act(async () => stale.resolve(error(409, "Expired")))
+  await waitFor(() => expect(snapshots()).toHaveLength(3))
+  expect(await button("Dismiss warning")).toBeEnabled()
+  expect(requests.filter(r => r.url === "/api/notices/dismiss").map(r => r.body)).toEqual([{ id: old.id, target: null }])
+})
+
 it("applies the newest unread marker when a paginated response races a read", async () => {
   const { useWorkspace } = await import("../../src/web/workspace")
   setNonce(session.csrfToken)

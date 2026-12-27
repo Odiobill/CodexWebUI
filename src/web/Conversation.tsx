@@ -1,9 +1,10 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState } from "react"
+import { Component, memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react"
 import Markdown, { type Components } from "react-markdown"
 import { Check, Copy, LoaderCircle, Terminal } from "lucide-react"
 import { imageBytes, type Item, type Target } from "../shared/api"
 import { sameTarget, unreadTurnId, type LiveTurn, type Snapshot } from "../shared/events"
-import { noticeText } from "../shared/notices"
+import type { Notice } from "../shared/notices"
+import { WarningBanner, WarningDetail } from "./ApprovalWarnings"
 import { ApiError, message, request } from "./client"
 import { Logo } from "./Navigation"
 import { RequestForm, type RequestProps } from "./RequestForm"
@@ -125,10 +126,39 @@ export function Conversation(props: ConversationProps) {
   return <Transcript key={JSON.stringify([target.projectId, target.threadId])} {...props} snapshot={snapshot} />
 }
 
+type AnchorProps = { article: RefObject<HTMLElement | null>; notices: Notice[]; children: ReactNode }
+type Anchor = { element: HTMLElement; top: number }
+
+// Measure before React inserts the banner or changes earlier turns. Doing this
+// at commit time avoids scanning the transcript on every scroll or live delta.
+class WarningAnchor extends Component<AnchorProps, {}, Anchor | null> {
+  getSnapshotBeforeUpdate(previous: AnchorProps) {
+    const article = this.props.article.current
+    if (!article || previous.notices === this.props.notices) return null
+    const top = article.getBoundingClientRect().top
+    for (const element of article.querySelectorAll<HTMLElement>("section, .warning-detail")) {
+      const rect = element.getBoundingClientRect()
+      if (rect.bottom > top) return { element, top: rect.top - top }
+    }
+    return null
+  }
+
+  componentDidUpdate(_previous: AnchorProps, _state: {}, anchor: Anchor | null) {
+    const article = this.props.article.current
+    if (anchor?.element.isConnected && article) {
+      const top = anchor.element.getBoundingClientRect().top - article.getBoundingClientRect().top
+      article.scrollTop += top - anchor.top
+    }
+  }
+
+  render() { return this.props.children }
+}
+
 function Transcript({ workspace, target, snapshot, covered }: ConversationProps & { snapshot: Snapshot }) {
   const { turns, runtime } = snapshot
   const online = workspace.connection === "connected"
   const pending = snapshot.pending.filter(p => sameTarget(p, target) && p.generation === runtime.generation)
+  const notices = snapshot.notices.filter(n => sameTarget(n.target, target))
   const unread = unreadTurnId(snapshot, target)
   const marker = online && !covered && turns.items.some(t => t.id === unread && t.state === "completed") ? unread : undefined
   const read = useReadMarker(target, marker)
@@ -137,7 +167,7 @@ function Transcript({ workspace, target, snapshot, covered }: ConversationProps 
   const [delivery, setDelivery] = useState<{ token: string; message: string }>()
   const article = useRef<HTMLElement>(null)
   const following = useRef(true)
-  const anchor = useRef<{ element: HTMLElement; top: number; cursor: string | null } | null>(null)
+  const anchor = useRef<Anchor & { cursor: string | null } | null>(null)
 
   useLayoutEffect(() => {
     const el = article.current!
@@ -146,7 +176,7 @@ function Transcript({ workspace, target, snapshot, covered }: ConversationProps 
       if (saved.element.isConnected) el.scrollTop += saved.element.getBoundingClientRect().top - saved.top
       anchor.current = null
     } else if (following.current) el.scrollTop = el.scrollHeight
-  }, [turns, snapshot.pending, snapshot.notices])
+  }, [turns, snapshot.pending])
 
   async function older() {
     const first = article.current?.querySelector("section")
@@ -178,7 +208,8 @@ function Transcript({ workspace, target, snapshot, covered }: ConversationProps 
     </fieldset>
   }
 
-  return <article ref={article} aria-label="Conversation" onScroll={event => {
+  const detail = (notice: Notice) => <WarningDetail key={notice.id} notice={notice} workspace={workspace} />
+  const transcript = <article ref={article} aria-label="Conversation" onScroll={event => {
     const el = event.currentTarget
     following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 3
     if (anchor.current) anchor.current.top = anchor.current.element.getBoundingClientRect().top
@@ -188,19 +219,23 @@ function Transcript({ workspace, target, snapshot, covered }: ConversationProps 
         {turns.next && <button disabled={loading || !online} onClick={older}>Load older turns</button>}
         <span className="fill" /><CopyButton label="Copy thread ID" text={target.threadId} />
       </div>
+      {notices.filter(n => !turns.items.some(t => t.id === n.turnId)).map(detail)}
       {turns.items.toReversed().map(turn => {
         const questions = pending.filter(p => p.turnId === turn.id)
         return <section key={turn.id}>
           <TurnContent turn={turn} waiting={!!questions.length} refresh={workspace.refresh} />
           {turn.id === marker && <div ref={read} className="result-end" />}
+          {notices.filter(n => n.turnId === turn.id).map(detail)}
           {questions.map(prompt)}
         </section>
       })}
       {pending.filter(p => !turns.items.some(t => t.id === p.turnId)).map(prompt)}
-      {snapshot.notices.filter(n => sameTarget(n.target, target)).map(n =>
-        <p key={n.id} className="warning">{noticeText(n)}</p>)}
       {delivery && !pending.some(p => p.token === delivery.token) && <p role="status">{delivery.message}</p>}
       {error && <p role="alert">{error}</p>}
     </div>
   </article>
+  return <WarningAnchor article={article} notices={snapshot.notices}>
+    <WarningBanner notices={notices} workspace={workspace} />
+    {transcript}
+  </WarningAnchor>
 }

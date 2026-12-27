@@ -76,6 +76,8 @@ aside {
 .toggle { position: relative }
 .toggle [role=img] { position: absolute; top: 0; right: 0; background-color: var(--paper); border-radius: 50% }
 .toggle .unread { background-color: #4180dd }
+.warning-mark { color: var(--amber); flex-shrink: 0 }
+.toggle .warning-mark { top: auto; bottom: -2px; right: -2px }
 
 main { display: flex; flex-direction: column; min-width: 0; flex: 1; min-height: 0; position: relative }
 header { height: 64px; border-bottom: 1px solid var(--edge); padding: 0 21px; flex-shrink: 0 }
@@ -84,6 +86,21 @@ header h1 { font-size: 15px; letter-spacing: -.35px; margin: 0; font-weight: 620
 header .slash { color: var(--line); font-size: 19px; font-weight: 350 }
 .warning { font-size: 13px; padding: 10px 12px; border-radius: 10px; background: var(--warn); color: var(--amber); margin: 12px }
 .warning button { padding: 6px; font-weight: 600 }
+.warning-banner, .warning-detail {
+  overflow-wrap: anywhere; background: var(--warn); border-radius: 10px; font-size: 13px;
+}
+.warning-banner { margin: 6px 12px 0; padding: 0 10px; max-height: 24dvh; overflow: auto; flex-shrink: 0 }
+.warning-banner .row { min-height: 40px; gap: 7px }
+.warning-banner svg { color: var(--amber) }
+.warning-banner button, .warning-detail button {
+  min-height: 40px; color: var(--a); font-weight: 600; white-space: normal; max-width: 100%; padding: 4px 8px;
+}
+.warning-detail { line-height: 1.5 }
+.chat .warning-detail { margin: 12px 0; padding: 12px 12px 4px; border-left: 3px solid var(--amber) }
+.warning-detail[data-dismissed=true] { background: var(--fog); color: var(--sub); border-color: var(--line); padding-bottom: 12px }
+.warning-detail p, .chat .warning-detail p { margin: 0 }
+.warning-detail button { margin-left: -8px }
+.warning-detail:focus { outline: 2px solid var(--a); outline-offset: -2px }
 .empty {
   display: flex; flex: 1; flex-direction: column; align-items: center; justify-content: safe center; gap: 9px;
   overflow: auto; padding: 24px; overflow-wrap: anywhere;

@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest"
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, expect, it, vi } from "vitest"
 import type { LiveTurn, Pending, Snapshot } from "../../src/shared/events"
 import { Conversation } from "../../src/web/Conversation"
 import { RequestForm } from "../../src/web/RequestForm"
 import type { Workspace } from "../../src/web/workspace"
 import { ApiError } from "../../src/web/client"
+import { merge } from "../../src/web/workspace"
 
 const target = { projectId: "p", threadId: "t" }
 const key = { ...target, generation: "g", requestId: 7, token: crypto.randomUUID() }
@@ -239,6 +240,79 @@ it("preserves the visible turn while paging backwards and reading above live out
   expect(article.scrollTop).toBe(290)
   view.rerender(<Conversation target={target} workspace={workspace({ turns: { items: [{ ...result, id: "live" }, result, older], next: null } })} />)
   expect(article.scrollTop).toBe(290)
+})
+
+it("jumps only on request and reanchors an older warning", async () => {
+  const scroll = vi.fn()
+  const original = HTMLElement.prototype.scrollIntoView
+  HTMLElement.prototype.scrollIntoView = scroll
+  const fetch = vi.fn().mockResolvedValue(new Response(null, { status: 204 }))
+  vi.stubGlobal("fetch", fetch)
+  const older = { ...result, id: "old", items: [{ type: "userMessage", id: "old-msg", text: "Older turn" }] }
+  const first = { id: crypto.randomUUID(), target, turnId: older.id, reason: "missingChoices" as const, count: 1, dismissed: false }
+  const second = { ...first, id: crypto.randomUUID(), turnId: result.id, reason: "invalidChoices" as const }
+  const unread = [{ ...target, turnId: result.id }]
+  const ws = workspace({ unread, turns: { items: [result], next: "older" } })
+  const chat = (snapshot: Snapshot) => <Conversation target={target} workspace={{ ...ws, snapshot }} />
+  const view = render(chat(ws.snapshot!))
+  const article = screen.getByRole("article")
+  const marker = article.querySelector(".result-end")
+  Object.defineProperties(article, { scrollHeight: { value: 900 }, clientHeight: { value: 300 } })
+  article.scrollTop = 90
+  fireEvent.scroll(article)
+  try {
+    const arrived = { ...ws.snapshot!, notices: [first, second] }
+    view.rerender(chat(arrived))
+    expect(scroll).not.toHaveBeenCalled()
+    expect(article.scrollTop).toBe(90)
+    expect(screen.getByRole("status")).toHaveTextContent(/Approval unavailable.*2/)
+    expect(within(article).queryByText("See details")).toBeNull()
+    click("See details")
+    expect(scroll).toHaveBeenCalledOnce()
+    const explanation = "Codex didn’t specify which decisions are available. The web UI rejected the request. No permission was granted. Check CLI compatibility before trying again."
+    expect(screen.getByText(explanation).closest("[tabindex]")).toHaveFocus()
+    expect(screen.getByText(explanation).closest("section")).toBeNull()
+    click("Load older turns")
+    const paged = { ...arrived, turns: { items: [result, older], next: null } }
+    view.rerender(chat(paged))
+    const section = screen.getByText("Older turn").closest("section")!
+    expect(screen.getByText(explanation).closest("section")).toBe(section)
+    const dismiss = within(section).getByRole("button", { name: "Dismiss warning" })
+    await act(async () => { fireEvent.click(dismiss); fireEvent.click(dismiss) })
+    expect(dismiss).toBeDisabled()
+    const event = { generation: "stream", seq: 2, change: { type: "noticeDismissed" as const, id: first.id } }
+    view.rerender(chat(merge(paged, [event, event])))
+    expect(within(section).getByText(explanation)).toBeVisible()
+    expect(within(section).queryByRole("button")).toBeNull()
+    expect(scroll).toHaveBeenCalledOnce()
+    click("See details")
+    expect(screen.getByText(/Codex offered unsupported/).closest("[tabindex]")).toHaveFocus()
+    expect(article.querySelector(".result-end")).toBe(marker)
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual(["/api/notices/dismiss"])
+  } finally { HTMLElement.prototype.scrollIntoView = original }
+})
+
+it("holds the visible turn in place when an explanation appears above it", () => {
+  const older = { ...result, id: "old", items: [] }
+  const ws = workspace({ turns: { items: [result, older], next: null } })
+  const view = render(<Conversation target={target} workspace={ws} />)
+  const article = screen.getByRole("article")
+  Object.defineProperties(article, { scrollHeight: { value: 900 }, clientHeight: { value: 300 } })
+  const [first, current] = article.querySelectorAll("section")
+  const bannerHeight = () => screen.queryByText("See details") ? 46 : 0
+  vi.spyOn(article, "getBoundingClientRect").mockImplementation(() => ({ top: bannerHeight() }) as DOMRect)
+  vi.spyOn(first, "getBoundingClientRect").mockReturnValue({ top: -450, bottom: -180 } as DOMRect)
+  vi.spyOn(current, "getBoundingClientRect").mockImplementation(() => {
+    const top = bannerHeight() + (first.textContent?.includes("Codex didn’t") ? 540 : 420) - article.scrollTop
+    return { top, bottom: top + 480 } as DOMRect
+  })
+  article.scrollTop = 500
+  fireEvent.scroll(article)
+  const snapshot: Snapshot = { ...ws.snapshot!, notices: [
+    { id: crypto.randomUUID(), target, turnId: older.id, reason: "missingChoices", count: 1, dismissed: false },
+  ] }
+  view.rerender(<Conversation target={target} workspace={{ ...ws, snapshot }} />)
+  expect(article.scrollTop).toBe(620)
 })
 
 it("acknowledges only a visible off-page completion in a foreground tab", async () => {

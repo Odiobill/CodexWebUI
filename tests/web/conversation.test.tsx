@@ -46,7 +46,7 @@ it("renders consent without granting it or executing transcript HTML", async () 
   fireEvent.change(screen.getByLabelText(/count/), { target: { value: "3" } })
   click("Accept")
   expect(submitted).toHaveBeenCalledWith(key, { action: "accept", values: { consent: false, count: 3, color: "r", tags: ["B"] } })
-  expect(await screen.findByText("Already answered")).toBeVisible()
+  expect(await screen.findByText("Request expired or already answered.")).toBeVisible()
   expect(screen.queryByRole("button", { name: "Accept" })).toBeNull()
 })
 
@@ -62,22 +62,118 @@ it("declines without validation or values, blocks double submission and resets r
   expect(screen.getByText("Cancel")).toBeEnabled()
 })
 
-it("shows command scope, posts the offered amendment index and reconciles stale answers", async () => {
+const command: Extract<Pending, { kind: "command" }> = {
+  ...base, kind: "command", scope: { kind: "command", itemId: "x", startedAtMs: 1, command: "pwd",
+    reason: "Show the test directory?", cwd: "/tmp/example", environmentId: "local" },
+  options: [{ kind: "accept" }, { kind: "exec", prefix: ["pwd"] }, { kind: "cancel" }],
+}
+const review = "Allow and save a rule for commands starting with “pwd”"
+
+it("reviews a rule without reserving or sending", () => {
+  const submit = vi.fn(() => new Promise<void>(() => {}))
+  render(<RequestForm request={command} onAnswer={submit} />)
+  expect(screen.getAllByRole("button").map(b => b.textContent)).toEqual([
+    "Allow once", "Allow and save a rule for commands starting with “pwd”", "Cancel and stop this turn",
+  ])
+  click(review)
+  expect(screen.getByRole("button", { name: "Back" })).toHaveFocus()
+  expect(screen.getByText('["pwd"]')).toBeVisible()
+  expect(screen.getByText("Show the test directory?")).toBeVisible()
+  expect(screen.getByText(/Environment · local/)).toBeVisible()
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" })
+  click(review)
+  click("Back")
+  click(review)
+  expect(submit).not.toHaveBeenCalled()
+  const save = screen.getByRole("button", { name: "Allow and save" })
+  fireEvent.click(save)
+  fireEvent.click(save)
+  expect(submit).toHaveBeenCalledOnce()
+  expect(submit).toHaveBeenCalledWith(key, { action: "command", index: 1, confirmed: true })
+})
+
+it("drops review when sync is lost or a fresh snapshot replaces the same token", () => {
+  const fetch = vi.fn()
+  vi.stubGlobal("fetch", fetch)
+  const chat = (pending: Pending[], connection: Workspace["connection"] = "connected") =>
+    <Conversation target={target} workspace={{ ...workspace({ pending }), connection }} />
+  const view = render(chat([command]))
+  click(review)
+  view.rerender(chat([command]))
+  expect(screen.getByRole("button", { name: "Back" })).toBeVisible()
+  view.rerender(chat([command], "offline"))
+  expect(screen.getByRole("button", { name: review })).toBeDisabled()
+  for (const next of [structuredClone(command), structuredClone(command), { ...command, token: crypto.randomUUID() }]) {
+    view.rerender(chat([next]))
+    expect(screen.queryByRole("button", { name: "Back" })).toBeNull()
+    click(review)
+  }
+  view.rerender(chat([]))
+  expect(screen.queryByRole("button", { name: "Allow and save" })).toBeNull()
+  view.rerender(chat([command]))
+  click(review)
+  view.unmount()
+  expect(fetch).not.toHaveBeenCalled()
+})
+
+it("requires a fresh review after uncertain delivery", async () => {
+  const submit = vi.fn().mockRejectedValue(new Error())
+  const view = render(<RequestForm request={command} onAnswer={submit} />)
+  click(review)
+  click("Allow and save")
+  await screen.findByText(/Delivery uncertain/)
+  expect(screen.getByRole("button", { name: review })).toBeDisabled()
+  view.rerender(<RequestForm request={{ ...command }} onAnswer={submit} />)
+  expect(screen.getByRole("button", { name: review })).toBeEnabled()
+  expect(screen.queryByRole("button", { name: "Back" })).toBeNull()
+  expect(submit).toHaveBeenCalledOnce()
+})
+
+it.each([
+  ["Allow for this session", 0], ["Decline and continue", 1], ["Cancel and stop this turn", 2], ["Allow once", 3],
+])("sends %s immediately", (label, index) => {
+  const submit = vi.fn(() => new Promise<void>(() => {}))
+  render(<RequestForm request={{ ...command, options: [
+    { kind: "acceptForSession" }, { kind: "decline" }, { kind: "cancel" }, { kind: "accept" },
+  ] }} onAnswer={submit} />)
+  expect(screen.getByText(/matching commands/i)).toBeVisible()
+  click(label)
+  expect(submit).toHaveBeenCalledWith(key, { action: "command", index })
+})
+
+it("shows inert command and permission scope with visible controls and argument boundaries", () => {
+  render(<RequestForm request={{ ...command, scope: { ...command.scope, command: "<script>bad()</script>\u001b\u202e\u{e0001}",
+    additionalPermissions: { fileSystem: { entries: [{ access: "deny", path: { type: "glob_pattern", pattern: "/tmp/*" } }],
+      globScanMaxDepth: 3 }, network: { enabled: false } } }, options: [{ kind: "exec", prefix: ["test", "a b", ""] }],
+  }} onAnswer={vi.fn()} />)
+  expect(document.querySelector("script")).toBeNull()
+  expect(screen.getByText("<script>bad()</script>\\u001b\\u202e\\udb40\\udc01")).toBeVisible()
+  const permissions = screen.getByText(/globScanMaxDepth/)
+  for (const value of ["deny", "/tmp/*", "3", "false"]) expect(permissions).toHaveTextContent(value)
+  fireEvent.click(screen.getByRole("button"))
+  expect(screen.getByText('["test","a b",""]')).toBeVisible()
+})
+
+it.each(["deny", "allow"])("reviews the exact network %s rule and reconciles stale answers", async action => {
   const fetch = vi.fn().mockResolvedValue(Response.json({ message: "Expired" }, { status: 409 }))
   vi.stubGlobal("fetch", fetch)
-  const ws = workspace({ pending: [{ ...base, kind: "command", scope: {
-    kind: "command", itemId: "x", startedAtMs: 1, cwd: "/tmp/example", command: "test",
-    proposedNetworkPolicyAmendments: [{ host: "a.test", action: "allow" }, { host: "b.test", action: "deny" }],
-  }, decisions: ["network", "cancel"] }], notices: [{ type: "unsupported", key, message: "Unsupported request" }] })
+  const host = "packages.example.test"
+  const ws = workspace({ pending: [{ ...command, scope: { ...command.scope, networkApprovalContext: { host, protocol: "https" } },
+    options: [{ kind: "network", host, action: "deny" }, { kind: "network", host, action: "allow" }],
+  }], notices: [{ type: "unsupported", key, message: "Unsupported request" }] })
   render(<Conversation target={target} workspace={ws} />)
   expect(screen.getByText("Directory · /tmp/example")).toBeVisible()
   expect(screen.getByText("Unsupported request")).toBeVisible()
-  expect(screen.queryByText("Accept")).toBeNull()
-  expect(screen.getByRole("button", { name: "Update network policy to allow a.test" })).toBeVisible()
-  click("Update network policy to deny b.test")
+  expect(screen.getByText(/https · packages.example.test/)).toBeVisible()
+  click(`Review ${action} rule for ${host}`)
+  expect(fetch).not.toHaveBeenCalled()
+  click(`Save ${action} rule`)
   expect(fetch.mock.calls[0][0]).toBe("/api/answers")
-  expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ key, decision: { action: "network", index: 1 } })
+  expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ key, decision: {
+    action: "command", index: action === "deny" ? 0 : 1, confirmed: true,
+  } })
   await waitFor(() => expect(ws.refresh).toHaveBeenCalled())
+  expect(await screen.findByText("Request expired or already answered.")).toBeVisible()
 })
 
 it("keeps answers typed, masks secrets and offers only valid choices", () => {
@@ -172,6 +268,7 @@ it("shows file and permission scopes and disables disconnected or expired decisi
     decisions: ["turn", "session", "decline"] }
   const ws = workspace({ pending: [file, permissions, { ...mcp, generation: "old" }, { ...mcp, threadId: "other" }] })
   const view = render(<Conversation target={target} workspace={{ ...ws, connection: "offline" }} />)
+  expect(screen.getByText(/affected files/)).toBeVisible()
   expect(screen.getByText("Grant root · /tmp/files")).toBeVisible()
   expect(screen.getAllByText(/\/tmp\/out/)[0]).toBeVisible()
   expect(screen.getByText("Accept for session")).toBeDisabled()

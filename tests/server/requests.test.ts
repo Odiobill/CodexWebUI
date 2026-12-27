@@ -8,6 +8,7 @@ import { Runtime, type Rpc, type Frame } from "../../src/server/codex/transport.
 import { readConfig } from "../../src/server/config.js"
 import { openStore } from "../../src/server/store.js"
 
+import { networkScope, pwdScope } from "../fixtures/approval.js"
 const origin = "https://example.test"
 const child = (generation: string) => ({
   generation, reply: vi.fn(), replyError: vi.fn(), forget: vi.fn(), call: vi.fn(),
@@ -106,21 +107,41 @@ it.each(["decline", "cancel"])("preserves MCP %s", async action => {
 })
 
 it("binds approvals to their proposed scope and keeps RPC ID types distinct", async () => {
-  const amendment = { host: "example.test", action: "deny" }
-  const command = "item/commandExecution/requestApproval"
-  ask(command, { ...common, command: "test", proposedNetworkPolicyAmendments: [amendment] })
+  ask("item/commandExecution/requestApproval", { ...common, ...networkScope })
   ask("item/fileChange/requestApproval", { ...common, grantRoot: root }, "1")
-  expect(await post({ action: "network", index: 1 })).toBe(400)
-  expect(await post({ action: "network", index: 0 }, key("1"))).toBe(400)
-  expect(await post({ action: "network", index: 0 })).toBe(200)
+  expect(await post({ action: "command", index: 0 }, key("1"))).toBe(400)
+  expect(await post({ action: "command", index: 0 })).toBe(400)
+  expect(await post({ action: "command", index: 0, confirmed: true })).toBe(200)
+  expect(rpc.reply.mock.calls[0][0]).toBe(1)
+  expect(rpc.reply.mock.calls[0][1]).toEqual({ decision: {
+    applyNetworkPolicyAmendment: { network_policy_amendment: { host: "packages.example.test", action: "deny" } },
+  } })
   expect(await post({ action: "acceptForSession" }, key("1"))).toBe(200)
-  ask(command, { ...common, command: "test", proposedExecpolicyAmendment: ["test"] }, 2)
-  expect(await post({ action: "execpolicy" }, key(2))).toBe(200)
-  expect(rpc.reply.mock.calls).toEqual([
-    [1, { decision: { applyNetworkPolicyAmendment: { network_policy_amendment: amendment } } }],
-    ["1", { decision: "acceptForSession" }],
-    [2, { decision: { acceptWithExecpolicyAmendment: { execpolicy_amendment: ["test"] } } }],
-  ])
+  expect(rpc.reply.mock.calls[1]).toEqual(["1", { decision: "acceptForSession" }])
+})
+
+it("keeps the offer pending after forged answers", async () => {
+  ask("item/commandExecution/requestApproval", { ...common, ...pwdScope })
+  const k = key()
+  const pick = { action: "command", index: 0 }
+  for (const bad of [
+    { action: "accept" }, { action: "network", index: 0 }, { action: "execpolicy" },
+    { ...pick, scope: { command: "edited" } }, { ...pick, values: {} },
+    { ...pick, index: 1 }, { ...pick, confirmed: true }, { ...pick, confirmed: false },
+    { ...pick, index: 1, confirmed: false }, { ...pick, index: -1 }, { ...pick, index: 0.1 }, { ...pick, index: 3 },
+  ]) {
+    expect(await post(bad, k)).toBe(400)
+    expect(rpc.reply).not.toHaveBeenCalled()
+  }
+  expect(await post(pick, k)).toBe(200)
+  expect(rpc.reply.mock.calls).toEqual([[1, { decision: "accept" }]])
+})
+
+it("does not publish command choices for an unavailable project", () => {
+  vi.spyOn(app.projects, "list").mockReturnValue([{ id: projectId, name: "Work", path: root, available: false }])
+  ask("item/commandExecution/requestApproval", { ...common, ...pwdScope })
+  expect(app.requests.pending()).toEqual([])
+  expect(rpc.replyError).toHaveBeenCalledWith(1, -32602, expect.any(String))
 })
 
 it("rejects an unknown permission root before offering a grant", () => {
@@ -247,13 +268,24 @@ it("accepts only validated fields on simple OpenAI MCP forms", async () => {
 
 it("rejects a delayed approval when a command ID is reused within one generation", async () => {
   const method = "item/commandExecution/requestApproval"
-  ask(method, { ...common, command: "first" })
+  ask(method, { ...common, availableDecisions: ["accept"], command: "first" })
   const original = key()
   emit({ kind: "notification", method: "serverRequest/resolved", params: { threadId, requestId: 1 } })
-  ask(method, { ...common, itemId: "another", command: "second" })
+  ask(method, { ...common, availableDecisions: ["accept"], itemId: "another", command: "second" })
   const replacement = key()
-  expect(await post({ action: "accept" }, original)).toBe(409)
+  expect(await post({ action: "command", index: 0 }, original)).toBe(409)
   expect(rpc.reply).not.toHaveBeenCalled()
-  expect(await post({ action: "accept" }, replacement)).toBe(200)
+  expect(await post({ action: "command", index: 0 }, replacement)).toBe(200)
   expect(rpc.reply.mock.calls).toEqual([[1, { decision: "accept" }]])
+})
+
+it.each([0, 1, 2])("returns only native pwd choice %i once", async index => {
+  ask("item/commandExecution/requestApproval", { ...common, ...pwdScope })
+  expect(rpc.replyError).not.toHaveBeenCalled()
+  expect(app.requests.pending()).toHaveLength(1)
+  const k = key()
+  const pick = { action: "command", index, ...(index === 1 && { confirmed: true }) }
+  expect(await post(pick, k)).toBe(200)
+  expect(await post(pick, k)).toBe(409)
+  expect(rpc.reply.mock.calls).toEqual([[1, { decision: pwdScope.availableDecisions[index] }]])
 })

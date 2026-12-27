@@ -163,7 +163,7 @@ function Transcript({ workspace, target, snapshot, covered }: ConversationProps 
     catch (e) {
       if (!(e instanceof ApiError && e.status === 400)) {
         setDelivery({ token: key.token, message: e instanceof ApiError && e.status === 409
-          ? "Already answered" : "Delivery uncertain. Check the conversation." })
+          ? "Request expired or already answered." : "Delivery uncertain. Check the conversation." })
         workspace.refresh()
       }
       throw e
@@ -173,7 +173,7 @@ function Transcript({ workspace, target, snapshot, covered }: ConversationProps 
     const fileSummary = p.kind === "file" ? turns.items.find(turn => turn.id === p.turnId)?.items
       .find(item => item.type === "fileChange" && item.id === p.scope.itemId)?.text : undefined
     return <fieldset key={p.token} className="inline-request" disabled={!online}>
-      <RequestForm request={p} onAnswer={answer} fileSummary={fileSummary} />
+      <RequestForm enabled={online} request={p} onAnswer={answer} fileSummary={fileSummary} />
     </fieldset>
   }
 

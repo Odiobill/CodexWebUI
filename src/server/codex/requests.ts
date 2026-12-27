@@ -4,6 +4,7 @@ import { z } from "zod"
 import {
   pendingSchema, requestKeySchema, type Decision, type Pending, type RequestEvent, type RequestKey,
 } from "../../shared/events.js"
+import { parseCommand, type ParsedCommand } from "./command-approval.js"
 import { HistoryError } from "./history.js"
 import type { Rpc } from "./transport.js"
 
@@ -12,30 +13,33 @@ const id = z.string().min(1)
 const context = z.looseObject({ threadId: id, turnId: id.nullish() })
 const resolved = requestKeySchema.pick({ threadId: true, requestId: true }).strip()
 const completed = z.object({ threadId: id, turn: z.object({ id }) })
-type Entry = { rpc: Rpc; key: RequestKey; pending: Pending }
+type Offer = { pending: Pending; command?: Extract<ParsedCommand, { ok: true }> }
+type Entry = Offer & { rpc: Rpc; key: RequestKey }
 
-function normalize(method: string, key: RequestKey, params: z.infer<typeof context>, active?: string) {
+function normalize(method: string, key: RequestKey, params: z.infer<typeof context>, active?: string): Offer | undefined {
   const { threadId, turnId, ...scope } = params
   const base = { ...key, turnId: turnId ?? active ?? null, text: scope.reason ?? "" }
   const decisions = ["accept", "acceptForSession", "decline", "cancel"]
   if (!turnId && method !== mcp) return
   switch (method) {
-    case "item/commandExecution/requestApproval":
-      if (scope.proposedExecpolicyAmendment) decisions.push("execpolicy")
-      if (Array.isArray(scope.proposedNetworkPolicyAmendments) && scope.proposedNetworkPolicyAmendments.length) decisions.push("network")
-      return pendingSchema.parse({ ...base, kind: "command", text: scope.command ?? base.text, scope, decisions })
+    case "item/commandExecution/requestApproval": {
+      const command = parseCommand(scope)
+      if (!command.ok) return
+      const pending = pendingSchema.parse({ ...base, kind: "command", ...command.view })
+      return { pending, command }
+    }
     case "item/fileChange/requestApproval":
-      return pendingSchema.parse({ ...base, kind: "file", scope, decisions })
+      return { pending: pendingSchema.parse({ ...base, kind: "file", scope, decisions }) }
     case "item/permissions/requestApproval":
-      return pendingSchema.parse({ ...base, kind: "permissions", scope, decisions: ["turn", "session", "decline"] })
+      return { pending: pendingSchema.parse({ ...base, kind: "permissions", scope, decisions: ["turn", "session", "decline"] }) }
     case "item/tool/requestUserInput": {
       const { questions, ...details } = scope
-      return pendingSchema.parse({ ...base, kind: "input", fields: questions, scope: details, decisions: ["submit", "cancel"] })
+      return { pending: pendingSchema.parse({ ...base, kind: "input", fields: questions, scope: details, decisions: ["submit", "cancel"] }) }
     }
     case mcp: {
       const { requestedSchema, message, _meta, ...details } = scope
-      return pendingSchema.parse({ ...base, kind: "mcp", fields: requestedSchema, text: message,
-        scope: details, decisions: ["accept", "decline", "cancel"] })
+      return { pending: pendingSchema.parse({ ...base, kind: "mcp", fields: requestedSchema, text: message,
+        scope: details, decisions: ["accept", "decline", "cancel"] }) }
     }
   }
 }
@@ -67,9 +71,16 @@ function checkField(field: Form["properties"][string], value: unknown) {
   }
 }
 
-function response(p: Pending, decision: Decision) {
+function response(entry: Entry, decision: Decision): unknown {
+  const p = entry.pending
   const { action } = decision
-  if (!p.decisions.includes(action)) invalid()
+  if (p.kind === "command") {
+    if (action !== "command" || !entry.command) invalid()
+    const choice = entry.command.choices[decision.index]
+    if (choice === undefined || (typeof choice !== "string") !== Object.hasOwn(decision, "confirmed")) invalid()
+    return { decision: choice }
+  }
+  if (action === "command" || !p.decisions.includes(action)) invalid()
   if ("values" in decision && p.kind !== "input" && p.kind !== "mcp") invalid()
   switch (p.kind) {
     case "mcp": {
@@ -93,16 +104,6 @@ function response(p: Pending, decision: Decision) {
     }
     case "permissions":
       return action === "decline" ? { permissions: {}, scope: "turn" } : { permissions: p.scope.permissions, scope: action }
-    case "command":
-      if (decision.action === "network") {
-        const amendment = p.scope.proposedNetworkPolicyAmendments?.[decision.index]
-        if (!amendment) invalid()
-        return { decision: { applyNetworkPolicyAmendment: { network_policy_amendment: amendment } } }
-      }
-      if (action === "execpolicy") {
-        return { decision: { acceptWithExecpolicyAmendment: { execpolicy_amendment: p.scope.proposedExecpolicyAmendment } } }
-      }
-      return { decision: action }
     case "file":
       return { decision: action }
   }
@@ -152,22 +153,23 @@ export function createRequests(app: FastifyInstance) {
     const params = context.safeParse(frame.params).data
     const target = params && app.turns.target(params.threadId)
     const active = params && app.turns.active(params.threadId)
-    if (!params || !target || (params.turnId && active && params.turnId !== active)) {
+    if (!params || !target || !app.projects.list().some(project => project.id === target.projectId && project.available) ||
+      (params.turnId && active && params.turnId !== active)) {
       rpc.replyError(frame.id, -32602, "No matching active conversation")
       return
     }
     const key = { ...target, generation: rpc.generation, requestId: frame.id, token: randomUUID() }
-    let pending: Pending | undefined
-    try { pending = normalize(frame.method, key, params, active) } catch { /* Unsupported schema */ }
-    if (!pending) {
+    let offer: Offer | undefined
+    try { offer = normalize(frame.method, key, params, active) } catch { /* Unsupported schema */ }
+    if (!offer) {
       const message = "This request is unsupported in the web UI and was cancelled."
       publish({ type: "unsupported", key, message })
       if (frame.method === mcp) rpc.reply(frame.id, { action: "cancel" })
       else rpc.replyError(frame.id, -32601, message)
       return
     }
-    waiting.set(frame.id, { pending, key, rpc })
-    publish({ type: "pending", pending })
+    waiting.set(frame.id, { ...offer, key, rpc })
+    publish({ type: "pending", pending: offer.pending })
   })
 
   function answer(key: RequestKey, decision: Decision): void {
@@ -179,7 +181,7 @@ export function createRequests(app: FastifyInstance) {
       (active && entry.pending.turnId && active !== entry.pending.turnId)) {
       throw new HistoryError(409, "Request expired. Refresh the conversation.")
     }
-    const result = response(entry.pending, decision)
+    const result = response(entry, decision)
     waiting.delete(key.requestId)
     try {
       entry.rpc.reply(key.requestId, result)

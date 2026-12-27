@@ -1,16 +1,16 @@
 import { z } from "zod"
-import { permissionsSchema } from "./command-approval.js"
+import { commandSelectionSchema, commandViewSchema, permissionsSchema } from "./command-approval.js"
 import { choiceSchema, itemSchema, pageSchema, projectSchema, receiptSchema, summarySchema, targetSchema, turnSchema, type Item, type Target } from "./api.js"
 
 const id = z.string().min(1)
 export const requestKeySchema = targetSchema.extend({ generation: id, token: z.uuid(), requestId: z.union([z.string(), z.int()]) })
 export type RequestKey = z.infer<typeof requestKeySchema>
-const simple = z.enum(["accept", "acceptForSession", "decline", "cancel", "execpolicy", "turn", "session"])
+const simple = z.enum(["accept", "acceptForSession", "decline", "cancel", "turn", "session"])
 const name = id.refine(value => !["__proto__", "constructor", "prototype"].includes(value))
 const value = z.union([z.string(), z.boolean(), z.number(), z.array(z.string())])
 export const decisionSchema = z.union([
   z.strictObject({ action: simple }),
-  z.strictObject({ action: z.literal("network"), index: z.int().nonnegative() }),
+  commandSelectionSchema,
   z.strictObject({ action: z.literal("accept"), values: z.record(name, value) }),
   z.strictObject({ action: z.literal("submit"), values: z.record(name, z.string()) }),
 ])
@@ -46,18 +46,10 @@ export const questionsSchema = z.array(z.strictObject({
 
 const approval = { itemId: id, startedAtMs: z.int(), reason: z.string().nullish() }
 const environmentId = z.string().nullish()
-const commandScope = z.strictObject({
-  ...approval, environmentId, approvalId: z.string().nullish(), kind: z.enum(["command", "writeStdin", "humanCommand"]).default("command"),
-  command: z.string().nullish(), cwd: z.string().nullish(), commandActions: z.array(z.json()).nullish(),
-  networkApprovalContext: z.strictObject({ host: id, protocol: z.enum(["http", "https", "socks5Tcp", "socks5Udp"]) }).nullish(),
-  proposedExecpolicyAmendment: strings.nullish(),
-  proposedNetworkPolicyAmendments: z.array(z.strictObject({ host: id, action: z.enum(["allow", "deny"]) })).nullish(),
-})
-const base = requestKeySchema.extend({
-  turnId: id.nullable(), text: z.string(), decisions: z.array(z.union([simple, z.enum(["network", "submit"])])),
-})
+const prompt = requestKeySchema.extend({ turnId: id.nullable(), text: z.string() })
+const base = prompt.extend({ decisions: z.array(z.union([simple, z.literal("submit")])) })
 export const pendingSchema = z.discriminatedUnion("kind", [
-  base.extend({ kind: z.literal("command"), scope: commandScope }),
+  commandViewSchema.safeExtend({ ...prompt.shape, kind: z.literal("command") }),
   base.extend({ kind: z.literal("file"), scope: z.strictObject({ ...approval, grantRoot: z.string().nullish() }) }),
   base.extend({ kind: z.literal("permissions"), scope: z.strictObject({ ...approval, environmentId, cwd: id, permissions: permissionsSchema }) }),
   base.extend({ kind: z.literal("input"), scope: z.strictObject({ itemId: id, isBlocking: z.boolean(), autoResolutionMs: limit }),

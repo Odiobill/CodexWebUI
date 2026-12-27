@@ -1,11 +1,13 @@
 import { useId, useState } from "react"
 import { MessageCircleQuestionMark } from "lucide-react"
 import type { Decision, Pending, RequestKey } from "../shared/events"
+import { CommandApproval } from "./CommandApproval.js"
 import { ApiError, message } from "./client"
 
 export type RequestProps = {
   request: Pending
   fileSummary?: string
+  enabled?: boolean
   onAnswer(key: RequestKey, decision: Decision): Promise<void>
 }
 type Field = Extract<Pending, { kind: "mcp" }>["fields"]["properties"][string]
@@ -81,11 +83,11 @@ function QuestionField({ question: q, change }: { question: Question; change(ans
 
 const labels = {
   accept: "Accept", acceptForSession: "Accept for session", decline: "Decline", cancel: "Cancel",
-  execpolicy: "Accept and update execution policy", turn: "Allow for this turn", session: "Allow for session", submit: "Submit",
+  turn: "Allow for this turn", session: "Allow for session", submit: "Submit",
 }
 const kinds = { command: "Command approval", file: "File change approval", permissions: "Permissions", input: "Question", mcp: "MCP request" }
 
-function Scope({ request: p }: { request: Pending }) {
+function Scope({ request: p }: { request: Exclude<Pending, { kind: "command" }> }) {
   if (p.kind === "mcp") return <p>Server · {p.scope.serverName} {p.scope.environmentId}</p>
   if (p.kind === "input") return <small>{p.scope.isBlocking ? "Blocking" : "Non-blocking"}
     {p.scope.autoResolutionMs != null && " · Automatic resolution after " + p.scope.autoResolutionMs + " ms"}</small>
@@ -96,11 +98,8 @@ function Scope({ request: p }: { request: Pending }) {
     {"environmentId" in scope && scope.environmentId && <div>Environment · {scope.environmentId}</div>}
     {p.kind === "file" && p.scope.grantRoot && <div>Grant root · {p.scope.grantRoot}</div>}
     {p.kind === "permissions" && <pre>{JSON.stringify(p.scope.permissions, null, 2)}</pre>}
-    {p.kind === "command" && <>
-      {p.scope.command && p.scope.command !== p.text && <pre>{p.scope.command}</pre>}
-      {p.scope.networkApprovalContext && <div>Network · {p.scope.networkApprovalContext.protocol} · {p.scope.networkApprovalContext.host}</div>}
-      {p.scope.proposedExecpolicyAmendment && <div>Execution policy · {JSON.stringify(p.scope.proposedExecpolicyAmendment)}</div>}
-    </>}
+    {p.kind === "file" && p.decisions.includes("acceptForSession") &&
+      <small>Session approval may allow further changes to the affected files without another prompt during this session.</small>}
     <details><summary>Request details</summary><pre>{JSON.stringify(scope, null, 2)}</pre></details>
   </>
 }
@@ -109,7 +108,7 @@ export function RequestForm(props: RequestProps) {
   return <Prompt key={props.request.token} {...props} />
 }
 
-function Prompt({ request: p, onAnswer, fileSummary }: RequestProps) {
+function Prompt({ request: p, onAnswer, fileSummary, enabled = true }: RequestProps) {
   const [values, setValues] = useState(() => defaults(p))
   const [busy, setBusy] = useState(false)
   const [outcome, setOutcome] = useState("")
@@ -130,12 +129,12 @@ function Prompt({ request: p, onAnswer, fileSummary }: RequestProps) {
       await onAnswer({ projectId, threadId, token, generation, requestId }, decision)
       setOutcome("Answered")
     } catch (e) {
-      if (e instanceof ApiError && e.status === 409) setOutcome("Already answered")
+      if (e instanceof ApiError && e.status === 409) setOutcome("Request expired or already answered.")
       else if (e instanceof ApiError && e.status === 400) { setError(message(e)); setBusy(false) }
       else { setUncertain(p); setBusy(false) }
     }
   }
-  function choose(action: Exclude<Decision["action"], "network">) {
+  function choose(action: Exclude<Decision["action"], "command">) {
     if (action === "accept" && p.kind === "mcp") {
       if (p.fields.required?.some(name => !Object.hasOwn(values, name))) return setError("Complete the required fields.")
       const typed = { ...values }
@@ -163,11 +162,14 @@ function Prompt({ request: p, onAnswer, fileSummary }: RequestProps) {
   if (outcome) return <p role="status">{outcome}</p>
   // Live deltas retain the same pending object. A fresh snapshot confirms
   // the token is still pending and unlocks the existing form for manual use.
-  return <fieldset className="prompt" disabled={busy || uncertain === p}>
+  const ready = enabled && !busy && uncertain !== p
+  return <fieldset className="prompt" disabled={!ready}>
     <legend className="row waiting"><MessageCircleQuestionMark size={17} />{kinds[p.kind]}</legend>
-    <p>{p.text}</p>
-    {p.kind === "file" && <pre>{fileSummary || "File details unavailable."}</pre>}
-    <Scope request={p} />
+    {p.kind === "command" ? <CommandApproval request={p} enabled={ready} submit={send} /> : <>
+      <p>{p.text}</p>
+      {p.kind === "file" && <pre>{fileSummary || "File details unavailable."}</pre>}
+      <Scope request={p} />
+    </>}
     {p.kind === "mcp" && Object.entries(p.fields.properties).map(([name, field]) =>
       <FormField key={name} field={field} name={name} value={Object.hasOwn(values, name) ? values[name] : undefined}
         required={!!p.fields.required?.includes(name)} change={value => set(name, value)} />)}
@@ -175,14 +177,10 @@ function Prompt({ request: p, onAnswer, fileSummary }: RequestProps) {
     {error && <p role="alert">{error}</p>}
     {uncertain && <p role="status">{uncertain === p ? "Delivery uncertain. Checking the conversation."
       : "This request is still open. Review your answer and submit again."}</p>}
-    <div className="row actions">
-      {p.decisions.map(action => action === "network" ?
-        p.kind === "command" && p.scope.proposedNetworkPolicyAmendments?.map(({ host, action }, index) =>
-          <button type="button" key={index} onClick={() => void send({ action: "network", index })}>
-            Update network policy to {action} {host}
-          </button>) :
+    {p.kind !== "command" && <div className="row actions">
+      {p.decisions.map(action =>
         <button type="button" key={action} className={action === "submit" || action === "accept" ? "primary" : ""}
           onClick={() => void choose(action)}>{labels[action]}</button>)}
-    </div>
+    </div>}
   </fieldset>
 }

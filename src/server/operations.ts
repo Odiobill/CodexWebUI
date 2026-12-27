@@ -34,8 +34,9 @@ export function createOperations(db: DatabaseSync) {
   }
 
   function receipt(row: Entry): Receipt {
-    const { opId, state, threadId, turnId } = row
-    return { opId, state, threadId: threadId ?? undefined, turnId: turnId ?? undefined }
+    const { opId, state, threadId, turnId, projectId, originalThread } = row
+    return { opId, state, projectId, firstSend: originalThread === null,
+      threadId: threadId ?? undefined, turnId: turnId ?? undefined }
   }
 
   function save(id: string, phase: string, state: Entry["state"], threadId?: string, turnId?: string) {

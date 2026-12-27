@@ -3,7 +3,9 @@ import { Folder, SquarePen } from "lucide-react"
 import type { Project, Target } from "../shared/api"
 import { sameTarget } from "../shared/events"
 import { message, request } from "./client"
+import { Composer } from "./Composer"
 import { Conversation } from "./Conversation"
+import { saveOutstanding } from "./drafts"
 import { Logo, Navigation, SidebarToggle } from "./Navigation"
 import { ProjectDialog } from "./ProjectDialog"
 import { lastSelection, storage, useSession } from "./session"
@@ -26,6 +28,9 @@ export function App() {
   const auth = useSession()
   const [theme, setTheme] = useState(() => storage("theme") ?? "system")
   useEffect(() => { document.documentElement.dataset.theme = theme }, [theme])
+  useEffect(() => {
+    if (!auth.session && !auth.pending && !auth.error) saveOutstanding([])
+  }, [auth.session, auth.pending, auth.error])
   if (auth.session) return <WorkspaceView logout={auth.logout} error={auth.error} theme={theme}
     appearance={value => { storage("theme", value); setTheme(value) }} />
   return <main className="login">
@@ -54,6 +59,23 @@ function WorkspaceView({ theme, appearance, logout, error }: Props) {
   const [runtimeError, setRuntimeError] = useState("")
   const [mobile, setMobile] = useState(() => matchMedia("(max-width: 720px)").matches)
   const [visible, setVisible] = useState(!mobile)
+  const area = useRef<HTMLElement>(null)
+  useEffect(() => {
+    const viewport = window.visualViewport
+    if (!viewport) return
+    function fit() {
+      if (!area.current || !viewport) return
+      area.current.style.height = viewport.scale === 1 ? viewport.height + "px" : ""
+      area.current.style.top = viewport.scale === 1 ? viewport.offsetTop + "px" : ""
+    }
+    fit()
+    viewport.addEventListener("resize", fit)
+    viewport.addEventListener("scroll", fit)
+    return () => {
+      viewport.removeEventListener("resize", fit)
+      viewport.removeEventListener("scroll", fit)
+    }
+  }, [])
   const restoreFocus = useRef(false)
   const workspace = useWorkspace(target)
   const { snapshot, connection, invalid } = workspace
@@ -63,6 +85,8 @@ function WorkspaceView({ theme, appearance, logout, error }: Props) {
   const project = snapshot?.projects.find(p => p.id === selected)
   const verified = !!target && !!snapshot && sameTarget(snapshot.target, target)
   const summary = verified && snapshot.summaries.find(s => sameTarget(target, s))
+  const latest = verified && snapshot.turns.items[0]
+  const activeTurnId = latest && latest.state === "inProgress" ? latest.id : undefined
   // Selecting a result refreshes the first sidebar page. Older conversations
   // may only have a title in the search result or the previous sidebar page.
   const previous = picked && target && sameTarget(picked.target, target) ? picked.title : undefined
@@ -126,7 +150,7 @@ function WorkspaceView({ theme, appearance, logout, error }: Props) {
     {visible && <Navigation workspace={workspace} selected={selected} target={target} mobile={mobile} open={open}
       close={() => { restoreFocus.current = true; setVisible(false) }} options={p => setDialog(p ?? null)}
       theme={theme} appearance={appearance} logout={logout} />}
-    <main inert={mobile && visible}>
+    <main ref={area} inert={mobile && visible}>
       <header className="row">
         {!visible && <SidebarToggle mobile={mobile} rows={snapshot?.summaries ?? []}
           unread={!!snapshot?.unread.length} show={() => setVisible(true)} />}
@@ -167,6 +191,9 @@ function WorkspaceView({ theme, appearance, logout, error }: Props) {
         </button>)}
         <button className="primary" disabled={!online} onClick={() => setDialog(null)}>Add project</button>
       </div>)}
+      <Composer projectId={selected ?? ""} threadId={target?.threadId} workspace={workspace}
+        activeTurnId={activeTurnId}
+        onDraft={id => open(id)} onCreated={next => open(next.projectId, next.threadId)} />
     </main>
     {dialog !== undefined && <ProjectDialog project={dialog ?? undefined} enabled={online}
       close={() => setDialog(undefined)} saved={id => {

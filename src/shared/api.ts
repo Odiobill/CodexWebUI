@@ -97,6 +97,8 @@ export type Send = z.infer<typeof sendSchema>
 
 export const receiptSchema = z.strictObject({
   opId: operationIdSchema,
+  projectId: z.string().min(1).optional(),
+  firstSend: z.boolean().optional(),
   state: z.enum(["pending", "accepted", "rejected", "uncertain"]),
   threadId: z.string().min(1).optional(),
   turnId: z.string().min(1).optional(),

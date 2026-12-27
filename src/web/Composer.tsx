@@ -1,0 +1,65 @@
+import { useLayoutEffect, useReducer, useRef, useState } from "react"
+import { ArrowUp, Info, Square } from "lucide-react"
+import { sameTarget, siblingWarning } from "../shared/events"
+import { createDrafts, type ComposerProps } from "./drafts"
+
+export type { ComposerProps } from "./drafts"
+
+export function Composer(props: ComposerProps) {
+  const { projectId, threadId, activeTurnId, workspace: { connection, snapshot } } = props
+  const [, render] = useReducer(value => value + 1, 0)
+  const [drafts] = useState(() => createDrafts(render))
+  useLayoutEffect(() => drafts.sync(props))
+  useLayoutEffect(() => drafts.close, [drafts])
+  const { draft, busy, pending, recoveryNotice, submit, stop, edit, recheck, dismiss } = drafts.read(props)
+  const composing = useRef(false)
+  const editor = useRef<HTMLTextAreaElement>(null)
+  const project = snapshot?.projects.find(p => p.id === projectId)
+  const visible = !!snapshot && !!project && (!threadId || sameTarget(snapshot.target, { projectId, threadId }))
+  const ready = project?.available && connection === "connected" && !!snapshot?.runtime.generation
+  const canSend = ready && !busy && !!draft.text.trim()
+  const warning = snapshot && siblingWarning(snapshot.summaries, { projectId, threadId: threadId ?? "" })
+
+  useLayoutEffect(() => { composing.current = false }, [projectId, threadId])
+  useLayoutEffect(() => {
+    const input = editor.current
+    if (!input) return
+    input.style.height = "auto"
+    input.style.height = input.scrollHeight + "px"
+  }, [draft.text, visible])
+
+  const status = pending?.failed ? "Could not check delivery. Reconnect or check again."
+    : pending && !pending.posting ? "Checking delivery…" : recoveryNotice || draft.notice
+  if (!visible && !status) return null
+  return <footer className="wrap">
+    {visible && warning && <div className="row warning" role="status"><Info size={16} />{warning}</div>}
+    {status && <div className="row delivery" role="status">
+      <span className="fill">{status}</span>
+      {pending?.failed && <button disabled={connection !== "connected"} onClick={recheck}>Check delivery</button>}
+      {!pending && recoveryNotice && <button onClick={dismiss}>Dismiss</button>}
+    </div>}
+    {visible && <div className="compose">
+      <textarea key={JSON.stringify([projectId, threadId])} ref={editor} aria-label="Message Codex"
+        placeholder={threadId ? "Ask for follow-up changes" : "Message Codex"} autoComplete="off"
+        value={draft.text} rows={1} onChange={event => edit(event.target.value)}
+        onCompositionStart={() => { composing.current = true }}
+        onCompositionEnd={() => { composing.current = false }}
+        onKeyDown={event => {
+          if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229 ||
+            composing.current || matchMedia("(max-width: 720px), (pointer: coarse)").matches) return
+          event.preventDefault()
+          if (canSend && !draft.retry && !event.repeat) void submit()
+        }} />
+      <div className="row">
+        <span className="fill" />
+        {activeTurnId && <button className="stop" disabled={!ready || busy} onClick={stop}>
+          <Square size={13} fill="currentColor" />Stop</button>}
+        <button className={"primary" + (activeTurnId || draft.retry ? "" : " send")} disabled={!canSend}
+          aria-label={activeTurnId || draft.retry ? undefined : "Send message"}
+          onClick={() => { if (!composing.current) void submit() }}>
+          {activeTurnId ? "Steer" : draft.retry ? "Retry" : <ArrowUp size={20} />}
+        </button>
+      </div>
+    </div>}
+  </footer>
+}

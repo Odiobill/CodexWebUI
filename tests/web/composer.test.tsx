@@ -1,0 +1,414 @@
+// @vitest-environment jsdom
+import "@testing-library/jest-dom/vitest"
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import type { Send } from "../../src/shared/api"
+import type { LiveTurn, Snapshot } from "../../src/shared/events"
+import { App } from "../../src/web/App"
+
+const project = { id: "p", name: "Kit", path: "/test", available: true }
+const target = { projectId: "p", threadId: "old" }
+const session = { id: "owner", expiresAt: Date.now() + 100000, csrfToken: "secret" }
+const active = { id: "working", state: "inProgress" as const, items: [] }
+const fail = (status: number) => Response.json({ code: "history", message: "Turn changed", retryable: false }, { status })
+const accepted = (input: Send) => Response.json({ opId: input.opId, state: "accepted", threadId: input.threadId ?? "created", turnId: "turn" })
+const posts: Send[] = []
+const stops: unknown[] = []
+const snapshots: string[] = []
+const lookups: string[] = []
+let mobile: boolean
+let turns: LiveTurn[]
+let data: Snapshot
+let send: (input: Send) => Promise<Response> | Response
+let lookup: (id: string) => Promise<Response> | Response
+let stop: () => Promise<Response> | Response
+
+class Socket {
+  readyState = 1
+  onopen?: () => void
+  constructor() { queueMicrotask(() => this.onopen?.()) }
+  close() { this.readyState = 3 }
+}
+
+beforeEach(() => {
+  turns = []
+  mobile = false
+  send = accepted
+  lookup = () => fail(404)
+  stop = () => new Response(null, { status: 204 })
+  data = {
+    generation: "g", seq: 1, target: null, projects: [project, { ...project, id: "q", name: "Other" }],
+    summaries: [{ ...target, title: "Existing", updatedAt: 123, state: "idle", unread: false }],
+    next: {}, turns: { items: [], next: null }, partials: [], pending: [], notices: [], unread: [],
+    runtime: { generation: "g", message: "Connected" }, warning: null,
+  }
+  vi.stubGlobal("matchMedia", () => ({ matches: mobile, addEventListener() {}, removeEventListener() {} }))
+  vi.stubGlobal("WebSocket", Socket)
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    if (url === "/api/session" || url === "/api/login") return Response.json(session)
+    if (url === "/api/logout") return new Response(null, { status: 204 })
+    if (url.startsWith("/api/snapshot")) {
+      snapshots.push(url)
+      const params = new URL(url, location.href).searchParams
+      return Response.json({ ...data, target: params.size ? Object.fromEntries(params) : null,
+        turns: { items: params.size ? turns : [], next: null } })
+    }
+    if (url.startsWith("/api/operations/")) {
+      const id = url.split("/").at(-1)!
+      lookups.push(id)
+      return lookup(id)
+    }
+    if (url.includes("/threads/")) return Response.json({ items: turns, next: null })
+    if (new Headers(init.headers).get("x-csrf-token") !== "secret") return fail(403)
+    const body = JSON.parse(String(init.body))
+    if (url === "/api/turns") { posts.push(body); return send(body) }
+    if (url === "/api/stop") { stops.push(body); return stop() }
+    return fail(400)
+  })
+})
+
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+  localStorage.clear()
+  sessionStorage.clear()
+  history.replaceState(null, "", "/")
+  posts.length = stops.length = lookups.length = snapshots.length = 0
+})
+
+const button = (name: string | RegExp) => screen.getByRole("button", { name })
+const click = async (name: string | RegExp) => fireEvent.click(await screen.findByRole("button", { name }))
+const input = () => screen.getByLabelText("Message Codex")
+const type = (value: string) => fireEvent.change(input(), { target: { value } })
+const enter = () => fireEvent.keyDown(input(), { key: "Enter" })
+async function open(name: string | RegExp = "New chat in Kit") {
+  await click(name)
+  await screen.findByLabelText("Message Codex")
+  await waitFor(() => expect(screen.queryByText("Connecting…")).toBeNull())
+}
+
+it("does not create empty chats or auto-steer a racing turn", async () => {
+  render(<App />)
+  await open()
+  type("   ")
+  enter()
+  expect(button("Send message")).toBeDisabled()
+  await open(/Existing/)
+  expect(posts).toEqual([])
+  fireEvent(window, new Event("offline"))
+  type("retain me")
+  enter()
+  expect(posts).toHaveLength(0)
+  fireEvent(window, new Event("online"))
+  await waitFor(() => expect(button("Send message")).toBeEnabled())
+  send = () => { turns = [active]; return fail(409) }
+  enter()
+  expect(await screen.findByRole("button", { name: "Steer" })).toBeVisible()
+  expect(input()).toHaveValue("retain me")
+  expect(posts).toHaveLength(1)
+  expect(posts[0]).toMatchObject(target)
+  expect(posts.filter(p => p.expectedTurnId)).toHaveLength(0)
+})
+
+it("sends multiline desktop input once, ignoring composition Enter and duplicate clicks", async () => {
+  const user = userEvent.setup()
+  const pending = Promise.withResolvers<Response>()
+  send = () => pending.promise
+  render(<App />)
+  await open()
+  await user.type(input(), "one{Shift>}{Enter}{/Shift}two")
+  fireEvent.keyDown(input(), { key: "Enter", isComposing: true })
+  fireEvent.keyDown(input(), { key: "Enter", keyCode: 229 })
+  fireEvent.compositionStart(input())
+  enter()
+  fireEvent.compositionEnd(input())
+  expect(posts).toEqual([])
+  enter()
+  fireEvent.click(button("Send message"))
+  enter()
+  expect(posts).toEqual([{ projectId: "p", opId: expect.any(String), text: "one\ntwo" }])
+  expect(input()).toHaveValue("one\ntwo")
+  expect(JSON.stringify(sessionStorage)).toContain(posts[0].opId)
+  expect(JSON.stringify(sessionStorage)).not.toMatch(/one|two|projectId|threadId/)
+  pending.resolve(accepted(posts[0]))
+  await screen.findByLabelText("Copy thread ID")
+  expect(location.hash).toBe("#/p/p/t/created")
+  expect(input()).toHaveValue("")
+  expect(sessionStorage.length).toBe(0)
+  expect(JSON.stringify(localStorage)).not.toContain("one")
+})
+
+it("allows a phone button send alongside other work in this directory", async () => {
+  mobile = true
+  data.summaries[0].state = "active"
+  render(<App />)
+  await open("Kit")
+  expect(screen.getByText("Another chat is working in this directory.")).toBeVisible()
+  type("phone")
+  enter()
+  expect(posts).toHaveLength(0)
+  await click("Send message")
+  await screen.findByLabelText("Copy thread ID")
+  expect(posts).toHaveLength(1)
+  expect(posts[0].threadId).toBeUndefined()
+})
+
+it("keeps local drafts separate while switching, ignores late navigation and preserves edits after submission", async () => {
+  const pending = Promise.withResolvers<Response>()
+  send = () => pending.promise
+  render(<App />)
+  await open()
+  type("first")
+  enter()
+  type("newer")
+  await open("New chat in Other")
+  expect(input()).toHaveValue("")
+  type("elsewhere")
+  await open(/Existing/)
+  type("follow up")
+  await act(async () => pending.resolve(accepted(posts[0])))
+  expect(location.hash).toBe("#/p/p/t/old")
+  expect(input()).toHaveValue("follow up")
+  await open()
+  expect(input()).toHaveValue("newer")
+  await open("New chat in Other")
+  expect(input()).toHaveValue("elsewhere")
+  expect(JSON.stringify([localStorage, sessionStorage])).not.toMatch(/first|newer|elsewhere|follow up/)
+})
+
+it("binds Steer and Stop to the visible turn and refreshes after a lost interrupt without replaying it", async () => {
+  turns = [active]
+  render(<App />)
+  await open(/Existing/)
+  type("adjust")
+  await click("Steer")
+  await waitFor(() => expect(input()).toHaveValue(""))
+  expect(posts).toEqual([{ ...target, expectedTurnId: active.id, opId: expect.any(String), text: "adjust" }])
+  type("next")
+  stop = () => {
+    turns = [{ ...active, state: "interrupted" }]
+    throw new Error("disconnect")
+  }
+  await click("Stop")
+  await screen.findByText("Interrupted")
+  expect(stops).toEqual([{ ...target, turnId: active.id }])
+  expect(input()).toHaveValue("next")
+  expect(button("Send message")).toBeEnabled()
+})
+
+it("reuses the hidden thread after a rejected first message only on explicit retry", async () => {
+  send = ({ opId }) => Response.json({ opId, state: "rejected", threadId: "empty" })
+  render(<App />)
+  await open()
+  type("first")
+  enter()
+  await screen.findByRole("button", { name: "Retry" })
+  expect(location.hash).toBe("")
+  expect(input()).toHaveValue("first")
+  send = accepted
+  await click("Retry")
+  await screen.findByLabelText("Copy thread ID")
+  expect(posts[1]).toMatchObject({ text: "first", threadId: "empty" })
+  expect(posts[1].opId).not.toBe(posts[0].opId)
+  expect(location.hash).toBe("#/p/p/t/empty")
+})
+
+it("reconciles an uncertain send before allowing explicit retry and never replays automatically", async () => {
+  send = () => Promise.reject(new Error("lost"))
+  const delay = Promise.withResolvers<Response>()
+  lookup = () => delay.promise
+  render(<App />)
+  await open(/Existing/)
+  type("verify")
+  enter()
+  await waitFor(() => expect(lookups).toEqual([posts[0].opId]))
+  expect(button("Send message")).toBeDisabled()
+  const count = snapshots.length
+  delay.resolve(Response.json({ opId: posts[0].opId, state: "uncertain", ...target, firstSend: false }))
+  await screen.findByText(/delivery uncertain/i)
+  await waitFor(() => expect(button("Retry")).toBeEnabled())
+  expect(snapshots.length).toBeGreaterThan(count)
+  enter()
+  expect(posts).toHaveLength(1)
+  send = accepted
+  await click("Retry")
+  await waitFor(() => expect(input()).toHaveValue(""))
+  expect(posts).toHaveLength(2)
+  expect(posts[1].opId).not.toBe(posts[0].opId)
+})
+
+it("recovers a lost first acknowledgement on reload even when the thread is off-page", async () => {
+  send = () => new Promise(() => {})
+  const first = render(<App />)
+  await open()
+  type("private input")
+  enter()
+  first.unmount()
+  const { opId } = posts[0]
+  lookup = () => Response.json({ opId, projectId: "p", threadId: "created", state: "accepted", firstSend: true })
+  render(<App />)
+  await screen.findByLabelText("Copy thread ID")
+  expect(snapshots.at(-1)).toBe("/api/snapshot?projectId=p&threadId=created")
+  expect(input()).toHaveValue("")
+  expect(lookups).toEqual([opId])
+  expect(posts).toHaveLength(1)
+  expect(sessionStorage.length).toBe(0)
+})
+
+it.each([true, false])("restores only the retry destination after a rejection on reload (first send %s)", async firstSend => {
+  send = () => new Promise(() => {})
+  const first = render(<App />)
+  await open(firstSend ? "New chat in Kit" : /Existing/)
+  type("failed")
+  enter()
+  first.unmount()
+  const threadId = firstSend ? "empty" : "old"
+  lookup = opId => Response.json({ opId, projectId: "p", threadId, state: "rejected", firstSend })
+  render(<App />)
+  await screen.findByRole("button", { name: "Retry" })
+  expect(input()).toHaveValue("")
+  expect(location.hash).toBe(firstSend ? "" : "#/p/p/t/old")
+  type("retyped")
+  send = accepted
+  await click("Retry")
+  await waitFor(() => expect(input()).toHaveValue(""))
+  expect(posts[1]).toMatchObject({ projectId: "p", threadId, text: "retyped" })
+})
+
+it.each(["logout", "expiry"])("drops drafts and outstanding IDs on %s", async reason => {
+  send = () => new Promise(() => {})
+  render(<App />)
+  await open()
+  type("private")
+  enter()
+  if (reason === "logout") await click("Sign out")
+  else fireEvent(window, new Event("sessionexpired"))
+  const password = await screen.findByLabelText("Owner password")
+  expect(sessionStorage.length).toBe(0)
+  fireEvent.change(password, { target: { value: "password" } })
+  await click("Sign in")
+  await open()
+  expect(input()).toHaveValue("")
+  expect(lookups).toEqual([])
+})
+
+it("checks an outstanding send on reconnect even when its HTTP reply is still in flight", async () => {
+  const delay = Promise.withResolvers<Response>()
+  send = () => delay.promise
+  lookup = opId => Response.json({ opId, state: "accepted", projectId: "p", threadId: "created", firstSend: true })
+  render(<App />)
+  await open()
+  type("lost")
+  enter()
+  fireEvent(window, new Event("offline"))
+  expect(input()).toHaveValue("lost")
+  fireEvent(window, new Event("online"))
+  await screen.findByLabelText("Copy thread ID")
+  expect(location.hash).toBe("#/p/p/t/created")
+  expect(lookups).toEqual([posts[0].opId])
+  type("keep")
+  await act(async () => delay.resolve(accepted(posts[0])))
+  expect(input()).toHaveValue("keep")
+  expect(posts).toHaveLength(1)
+})
+
+it("moves newer edits into the created conversation when the first reply arrives", async () => {
+  const delay = Promise.withResolvers<Response>()
+  send = () => delay.promise
+  render(<App />)
+  await open()
+  type("original")
+  enter()
+  type("next")
+  delay.resolve(accepted(posts[0]))
+  await screen.findByLabelText("Copy thread ID")
+  expect(input()).toHaveValue("next")
+  await open()
+  expect(input()).toHaveValue("")
+})
+
+it("keeps checking a pending operation without blocking sends to other threads", async () => {
+  send = ({ opId }) => Response.json({ opId, state: "pending" })
+  lookup = opId => Response.json({ opId, state: lookups.length === 1 ? "pending" : "accepted",
+    projectId: "p", firstSend: true, threadId: "created" })
+  render(<App />)
+  await open()
+  type("pending")
+  enter()
+  await waitFor(() => expect(lookups).toHaveLength(1))
+  expect(button("Send message")).toBeDisabled()
+  await open(/Existing/)
+  type("another")
+  expect(button("Send message")).toBeEnabled()
+  await waitFor(() => expect(sessionStorage.length).toBe(0), { timeout: 2000 })
+  expect(location.hash).toBe("#/p/p/t/old")
+  expect(input()).toHaveValue("another")
+  expect(posts).toHaveLength(1)
+})
+
+it("does not reopen a recovered operation after project removal", async () => {
+  send = () => new Promise(() => {})
+  const first = render(<App />)
+  await open()
+  type("processing")
+  enter()
+  first.unmount()
+  data.projects = []
+  lookup = opId => Response.json({ opId, state: "accepted", projectId: "p", threadId: "created", firstSend: true })
+  render(<App />)
+  await screen.findByText(/could not reopen/i)
+  expect(location.hash).toBe("")
+  expect(snapshots.some(url => url.includes("created"))).toBe(false)
+})
+
+it("confirms an uncertain first send by client ID from fresh history without retrying", async () => {
+  send = ({ opId }) => Response.json({ opId, state: "uncertain", threadId: "created" })
+  lookup = opId => {
+    turns = [{ id: "turn", state: "completed", items: [{ type: "userMessage", id: "m", clientId: opId, text: "existing" }] }]
+    return Response.json({ opId, state: "uncertain", threadId: "created", firstSend: true, projectId: "p" })
+  }
+  render(<App />)
+  await open()
+  type("existing")
+  enter()
+  await screen.findByLabelText("Copy thread ID")
+  expect(input()).toHaveValue("")
+  expect(posts).toHaveLength(1)
+  expect(lookups).toEqual([posts[0].opId])
+  expect(location.hash).toBe("#/p/p/t/created")
+})
+
+it("shows a real but unconfirmed first turn for review and keeps the original text", async () => {
+  send = ({ opId }) => Response.json({ opId, state: "uncertain", threadId: "created" })
+  lookup = opId => {
+    turns = [{ id: "turn", state: "completed", items: [{ type: "userMessage", id: "m", text: "same" }] }]
+    return Response.json({ opId, state: "uncertain", threadId: "created", firstSend: true, projectId: "p" })
+  }
+  render(<App />)
+  await open()
+  type("same")
+  enter()
+  await screen.findByLabelText("Copy thread ID")
+  expect(input()).toHaveValue("same")
+  expect(button("Retry")).toBeEnabled()
+  expect(screen.getByText(/delivery uncertain/i)).toBeVisible()
+  expect(posts).toHaveLength(1)
+})
+
+it("keeps the send locked after a failed lookup until a manual delivery check succeeds", async () => {
+  send = () => Promise.reject(new Error("lost"))
+  lookup = () => fail(503)
+  render(<App />)
+  await open()
+  type("one")
+  enter()
+  await screen.findByRole("button", { name: "Check delivery" })
+  expect(button("Send message")).toBeDisabled()
+  expect(input()).toHaveValue("one")
+  lookup = opId => Response.json({ opId, state: "accepted", threadId: "created", firstSend: true, projectId: "p" })
+  await click("Check delivery")
+  await screen.findByLabelText("Copy thread ID")
+  expect(posts).toHaveLength(1)
+  expect(input()).toHaveValue("")
+})

@@ -99,6 +99,16 @@ it("does not repeat an accepted first send after lost acknowledgement", async ()
   expect(count("thread/turns/list")).toBe(1)
 })
 
+it("identifies the project and kind of submission after a reload", async () => {
+  failure = "reject"
+  for (const input of [send(), send("existing")]) {
+    await post(input)
+    expect((await lookup(input.opId)).json()).toMatchObject({
+      projectId, firstSend: !input.threadId, threadId: input.threadId ?? "created", state: "rejected",
+    })
+  }
+})
+
 it("reuses a known rejected first thread on explicit retry", async () => {
   failure = "reject"
   const input = send()

@@ -1,0 +1,233 @@
+import { operationIdSchema, pageSchema, receiptSchema, turnSchema, type Receipt, type Send, type Target } from "../shared/api"
+import { ApiError, message, request } from "./client"
+import type { Workspace } from "./workspace"
+
+export type ComposerProps = {
+  projectId: string
+  threadId?: string
+  activeTurnId?: string
+  workspace: Workspace
+  onCreated(target: Target): void
+  onDraft?(projectId: string): void
+}
+
+type Draft = {
+  text: string
+  notice?: string
+  retry?: boolean
+  retryThread?: string
+  stopping?: boolean
+}
+type Operation = {
+  opId: string
+  key?: string
+  origin?: string
+  input?: Send
+  posting?: boolean
+  checking?: boolean
+  timer?: number
+  failed?: boolean
+}
+
+const keyOf = (projectId: string, threadId?: string) => JSON.stringify([projectId, threadId])
+const storageKey = "operations"
+function outstanding(): Operation[] {
+  try {
+    const ids = operationIdSchema.array().parse(JSON.parse(sessionStorage.getItem(storageKey) ?? "[]"))
+    return [...new Set(ids)].map(opId => ({ opId }))
+  } catch { return [] }
+}
+
+export function saveOutstanding(operations: Operation[]) {
+  try {
+    if (operations.length) sessionStorage.setItem(storageKey, JSON.stringify(operations.map(op => op.opId)))
+    else sessionStorage.removeItem(storageKey)
+  } catch { /* Private browsing can restrict storage. Keep tracking in memory. */ }
+}
+
+function receipt(opId: string, data: unknown) {
+  const result = receiptSchema.parse(data)
+  if (result.opId !== opId || (result.state === "accepted" && !result.threadId)) throw new Error("Missing acknowledgement")
+  return result
+}
+
+export async function sendDraft(input: Send): Promise<Receipt> {
+  const result = await request("/api/turns", {
+    method: "POST", body: JSON.stringify(input), signal: AbortSignal.timeout(60000),
+  })
+  return receipt(input.opId, result)
+}
+
+// One owner session. A pending action stays with its original draft even when
+// the workspace changes selection. Only operation IDs can survive a reload.
+export function createDrafts(render: () => void) {
+  const drafts = new Map<string, Draft>()
+  const operations = outstanding()
+  let view: ComposerProps | undefined
+  let recoveryNotice = ""
+  const selected = () => view && keyOf(view.projectId, view.threadId)
+  const ready = () => view?.workspace.connection === "connected" && !!view.workspace.snapshot?.runtime.generation
+  const get = (key: string) => drafts.get(key) ?? { text: "" }
+  const busy = (key: string) => get(key).stopping || operations.some(op => !op.key || op.key === key)
+
+  function finish(op: Operation, result: Receipt, failure?: string, visibleHistory = false) {
+    if (!view || !operations.includes(op)) return
+    window.clearTimeout(op.timer)
+    const { state, threadId } = result
+    const projectId = op.input?.projectId ?? result.projectId
+    operations.splice(operations.indexOf(op), 1)
+    saveOutstanding(operations)
+    const registered = view.workspace.snapshot?.projects.some(p => p.id === projectId && p.available)
+    if (!projectId || !registered) {
+      recoveryNotice = "Could not reopen the submission. Check project availability and history."
+      view.workspace.refresh()
+      render()
+      return
+    }
+    const key = op.key ?? keyOf(projectId, result.firstSend ? undefined : threadId)
+    const draft = get(key)
+    const current = selected() === key || (!op.input && selected() === op.origin)
+    const first = op.input ? !!draft.retryThread || !op.input.threadId : result.firstSend
+    if (state === "accepted" && threadId) {
+      drafts.delete(key)
+      if (draft.text && draft.text !== op.input?.text) {
+        const destination = keyOf(projectId, threadId)
+        const move = current && first && !get(destination).text
+        drafts.set(move ? destination : key, { text: draft.text })
+      }
+      if (current && (first || !op.input)) {
+        view.onCreated({ projectId, threadId })
+      } else view.workspace.refresh()
+    } else {
+      const destination = threadId && keyOf(projectId, threadId)
+      const review = current && first && visibleHistory && destination && !drafts.has(destination)
+      if (review) drafts.delete(key)
+      drafts.set(review ? destination : key, { ...draft, retryThread: first && !review ? threadId ?? draft.retryThread : undefined, retry: true,
+        notice: failure ?? (state === "rejected" ? "Message rejected. Review and retry."
+          : "Delivery uncertain. Check history before retrying. A retry could duplicate your message.") })
+      if (review && threadId) view.onCreated({ projectId, threadId })
+      else if (current && !op.input && first) view.onDraft?.(projectId)
+      else if (current && !op.input && threadId) view.onCreated({ projectId, threadId })
+      else view.workspace.refresh()
+    }
+    render()
+  }
+
+  async function check(op: Operation) {
+    if (!ready() || op.posting || op.checking || op.timer !== undefined || op.failed || !operations.includes(op)) return
+    op.origin ??= selected()
+    op.checking = true
+    try {
+      const { opId, input } = op
+      const signal = AbortSignal.timeout(30000)
+      let result: Receipt
+      try {
+        result = receipt(opId, await request("/api/operations/" + opId, { signal }))
+      } catch (e) {
+        if (!(e instanceof ApiError && e.status === 404)) throw e
+        result = { opId, state: "uncertain", threadId: input?.threadId }
+      }
+      if (!view || !operations.includes(op)) return
+      if (result.state === "pending") {
+        if (!op.key && result.projectId) {
+          op.key = keyOf(result.projectId, result.firstSend ? undefined : result.threadId)
+          render()
+        }
+        op.timer = window.setTimeout(() => { op.timer = undefined; void check(op) }, 1000)
+        return
+      }
+      // A lookup can remain uncertain after an earlier review. Check fresh
+      // history by client ID, never by similar text or by timestamp.
+      const projectId = input?.projectId ?? result.projectId
+      const threadId = result.threadId ?? input?.threadId
+      let visibleHistory = false
+      if (result.state === "uncertain" && projectId && threadId &&
+        view.workspace.snapshot?.projects.some(p => p.id === projectId && p.available)) {
+        const path = "/api/projects/" + encodeURIComponent(projectId) + "/threads/" + encodeURIComponent(threadId)
+        try {
+          const history = pageSchema(turnSchema).parse(await request(path, { signal }))
+          visibleHistory = history.items.some(t => t.items.some(i => i.type === "userMessage"))
+          const match = history.items.find(t => t.items.some(i => i.type === "userMessage" && i.clientId === opId))
+          if (match) result = { ...result, threadId, turnId: match.id, state: "accepted" }
+        } catch (e) {
+          if (!(e instanceof ApiError && e.status === 404)) throw e
+        }
+      }
+      finish(op, result, undefined, visibleHistory)
+    } catch {
+      op.failed = true
+      if (view) render()
+    } finally { op.checking = false }
+  }
+
+  async function submit() {
+    if (!view || !ready()) return
+    const { projectId, threadId, activeTurnId } = view
+    const key = keyOf(projectId, threadId)
+    const draft = get(key)
+    if (!draft.text.trim() || busy(key)) return
+    const opId = crypto.randomUUID()
+    const input = { opId, projectId, threadId: threadId ?? draft.retryThread, expectedTurnId: activeTurnId, text: draft.text }
+    const op: Operation = { opId, key, input, posting: true }
+    operations.push(op)
+    saveOutstanding(operations)
+    drafts.set(key, { ...draft, retry: false, notice: undefined })
+    render()
+    try {
+      const result = await sendDraft(input)
+      if (result.state === "accepted" || result.state === "rejected") return finish(op, result)
+    } catch (e) {
+      if (e instanceof ApiError && e.status >= 400 && e.status < 500) {
+        return finish(op, { opId, state: "rejected" }, message(e))
+      }
+    }
+    op.posting = false
+    void check(op)
+  }
+
+  async function stop() {
+    if (!view || !ready()) return
+    const { projectId, threadId, activeTurnId: turnId } = view
+    const key = keyOf(projectId, threadId)
+    if (!threadId || !turnId || busy(key)) return
+    drafts.set(key, { ...get(key), stopping: true })
+    render()
+    let notice = "Stop requested. Changes already made will remain."
+    try {
+      await request("/api/stop", { method: "POST", body: JSON.stringify({ projectId, threadId, turnId }),
+        signal: AbortSignal.timeout(30000) })
+    } catch (e) { notice = e instanceof ApiError ? message(e) : "Stop delivery uncertain. Check the conversation." }
+    if (!view) return
+    drafts.set(key, { ...get(key), stopping: false, notice })
+    view.workspace.refresh()
+    render()
+  }
+
+  return {
+    sync(next: ComposerProps) {
+      const reconnect = !ready()
+      view = next
+      for (const op of operations) {
+        // A dropped socket can leave the POST hanging. On reconnect only
+        // look up its ID. A late HTTP reply is safe to settle just once.
+        if (next.workspace.connection === "offline") op.posting = false
+        if (reconnect) op.failed = false
+        void check(op)
+      }
+    },
+    close() {
+      view = undefined
+      for (const op of operations) window.clearTimeout(op.timer)
+    },
+    read({ projectId, threadId }: ComposerProps) {
+      const key = keyOf(projectId, threadId)
+      const pending = operations.find(op => !op.key || op.key === key)
+      return {
+        draft: get(key), busy: busy(key), pending, recoveryNotice, submit, stop,
+        dismiss() { recoveryNotice = ""; render() },
+        edit(text: string) { drafts.set(key, { ...get(key), text }); render() },
+        recheck() { if (pending) { pending.failed = false; void check(pending); render() } },
+      }
+    },
+  }
+}

@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Codex Web UI · Desktop &amp; mobile</title>
+<style>
+*{box-sizing:border-box}body{--paper:#fff;--rail:#f7f8f8;--fog:#f1f3f4;--ink:#1d252a;--sub:#57616b;--muted:#707b84;--edge:#e5e8e9;--a:#08796c;--act:#087e70;--sel:#dff1ed;--stage:#e9edef;--dot:#d5dcdf;--code:#192227;--amber:#b76610;--warn:#fff5e3;--line:#cdd4d6;color:var(--ink);background:var(--stage);font:14px 'Adwaita Sans',Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;letter-spacing:-.15px;margin:0}
+body.dark{color-scheme:dark;--paper:#191c1f;--rail:#141719;--fog:#272b30;--ink:#eff3f4;--sub:#bfc7ca;--muted:#9ba6ac;--edge:#2d3338;--a:#6dd9c3;--act:#108374;--sel:#1a3e39;--stage:#0c0f12;--dot:#252c30;--code:#101316;--amber:#efba63;--warn:#3f3221;--line:#42494f}
+button,textarea,input{font:inherit;color:inherit;letter-spacing:inherit}button{border:0;cursor:pointer;background:none;padding:0;display:inline-flex;align-items:center;justify-content:center;gap:7px;white-space:nowrap;border-radius:8px}button:hover{background:color-mix(in srgb,var(--muted) 11%,transparent)}button:focus-visible,input:focus-visible{outline:2px solid var(--a);outline-offset:1px}
+svg{display:block;flex-shrink:0}b,strong{font-weight:620}.row{display:flex;align-items:center;gap:10px}.fill{flex:1;min-width:0}.ico{width:32px;height:32px;flex-shrink:0;color:var(--sub)}
+#tools{height:65px;background:var(--paper);border-bottom:1px solid var(--edge);display:flex;align-items:center;justify-content:space-between;padding:0 2.3vw;gap:12px}
+#tools b{font-size:16px;letter-spacing:-.55px}#tools span{color:var(--muted);font-size:13px;border-left:1px solid var(--edge);padding-left:14px;margin-left:4px}
+#tabs{padding:4px;border-radius:11px;background:var(--fog);display:flex;position:absolute;left:50%;transform:translateX(-50%)}
+#tabs button{padding:8px 15px;color:var(--sub);font-weight:530;font-size:13px}#tabs .on{background:var(--paper);box-shadow:0 1px 5px #1323291c;color:var(--ink)}
+#stage{min-height:calc(100dvh - 65px);padding:24px 12px;display:flex;justify-content:center;align-items:center;gap:2.1vw;background:radial-gradient(var(--dot) .83px,transparent 1px) 50% 50% / 16px 16px;overflow:hidden}
+.device{display:flex;position:relative;background:var(--paper);border-radius:16px;overflow:hidden;box-shadow:0 18px 40px -17px #192a353c,0 3px 8px #192a3508,0 0 0 1px #64757b28;flex-shrink:0;isolation:isolate}
+.phone{border-radius:46px;border:7px solid #131619;box-shadow:0 0 0 1.5px #687076,0 20px 34px -12px #17232d48;flex-direction:column}
+.statusbar{display:flex;align-items:center;padding:0 24px 0 32px;justify-content:space-between;font-size:14px;font-weight:650;height:42px;flex-shrink:0;position:relative}
+.statusbar:after{content:'';position:absolute;width:100px;height:26px;background:#0d0f11;left:50%;transform:translateX(-50%);border-radius:22px}
+.phone:after{content:'';width:116px;height:4px;position:absolute;bottom:7px;left:50%;transform:translateX(-50%);border-radius:10px;background:var(--ink);z-index:9}
+aside{background:var(--rail);border-right:1px solid var(--edge);width:250px;display:flex;flex-direction:column;padding:0 12px;flex-shrink:0}
+.brand{height:65px;flex-shrink:0;padding:0 3px 0 7px;font-size:17px;font-weight:660;letter-spacing:-.55px}
+.logo{background:var(--act);border-radius:9px;color:white;display:grid;place-items:center;flex-shrink:0;width:29px;height:29px}
+.find{justify-content:flex-start;padding:11px;gap:11px;font-size:14px;color:var(--sub);font-weight:510}
+.section{font-size:12px;font-weight:600;color:var(--muted);padding:0 4px 0 11px;margin:17px 0 5px;letter-spacing:.1px}
+.projects{flex:1;overflow:auto;scrollbar-width:thin}
+.folder{font-weight:610;gap:0;margin-bottom:3px}.folder button:first-child{justify-content:flex-start;height:36px;padding:0 9px;gap:9px}.folder .ico{width:29px}
+.thread{display:flex;width:100%;font-size:13.6px;color:var(--sub);padding:10px 10px 10px 34px;gap:6px;min-height:38px;justify-content:flex-start;text-align:left}
+.cut{text-overflow:ellipsis;overflow:hidden;white-space:nowrap}.thread time{font-size:11.5px;color:var(--muted)}
+.active,.active:hover{background:var(--sel);color:var(--a);font-weight:590}.active time{color:var(--a)}
+.group{margin-bottom:13px}.dot{display:inline-block;width:7px;height:7px;background:#0ba47c;border-radius:50%;flex-shrink:0}
+.working{color:var(--a);animation:spin 2.8s linear infinite}.waiting{color:var(--amber)}.failed{color:#d36455}.unread{background:#4180dd;margin-right:4px}
+@keyframes spin{to{transform:rotate(360deg)}}@media(prefers-reduced-motion:reduce){.working{animation:none}}
+.server{padding:16px 8px;line-height:1.4;border-top:1px solid var(--edge);font-size:13px}.server small{display:flex;align-items:center;gap:6px;color:var(--sub);font-size:12px}
+.server .host{border:1px solid var(--edge);border-radius:10px;padding:8px;background:var(--paper);color:var(--sub)}
+main{display:flex;flex-direction:column;min-width:0;flex:1;min-height:0;position:relative}
+header{height:64px;border-bottom:1px solid var(--edge);padding:0 21px;flex-shrink:0}.crumb{color:var(--muted);gap:10px}header b{font-size:15px;letter-spacing:-.35px}
+header .slash{color:var(--line);font-size:19px;font-weight:350}.phone header{height:55px;padding:0 10px 5px}.phone header .ico{width:37px;height:40px;color:var(--ink)}
+.phone header b{font-size:15.5px;display:block}.phone header small{font-size:12px;color:var(--muted)}
+article{flex:1;overflow:auto;scrollbar-width:thin;scrollbar-color:var(--line) transparent;overscroll-behavior:contain}
+.wrap{width:min(710px,100% - 76px);margin:auto}.phone .wrap{width:calc(100% - 36px)}
+.chat{padding:30px 0 16px;font-size:15.5px;line-height:1.55;letter-spacing:-.13px}.phone .chat{padding-top:18px;font-size:15px;line-height:1.5}
+.user{border-radius:19px 19px 5px 19px;background:var(--fog);padding:13px 18px;margin-left:auto;max-width:81%;width:fit-content;overflow-wrap:anywhere}
+.phone .user{max-width:91%;padding:11px 15px}.by{font-weight:640;font-size:14px;gap:8px;margin:26px 0 12px}
+.by small{font-size:12px;color:var(--muted);font-weight:400;margin-left:3px}.phone .by{margin:19px 0 9px}
+.by .logo{width:24px;height:24px;border-radius:7px}.chat p{margin:0 0 12px}.chat code{padding:2px 5px;font: .9em 'Adwaita Mono',monospace;background:var(--fog);border-radius:5px}
+.steps{font-size:13.5px;color:var(--sub);margin:14px 0 17px}.steps .row{gap:10px;height:28px;position:relative}
+.steps .row:not(:last-child):after{content:'';position:absolute;top:24px;left:7px;height:12px;border-left:1px solid var(--line)}
+.steps svg{color:var(--muted)}.steps .pass svg,.pass{color:var(--a)}.steps button{font-size:13px;color:var(--sub);padding:4px}
+.term{background:var(--code);color:#e6eeef;border-radius:12px;overflow:hidden;margin:13px 0 12px}
+.term>.row{font-size:12px;color:#c0cace;padding:5px 10px 5px 16px;border-bottom:1px solid #ffffff15;gap:7px;font-weight:510}
+.term button{color:#c0cace;height:26px;width:26px}.term pre{font:13.2px/1.76 'Adwaita Mono',monospace;margin:0;padding:13px 17px 15px;white-space:pre-wrap;overflow-wrap:anywhere}
+.term em{font-style:normal;color:#73dfbf}.term span{color:#b4c1c6}.phone .term pre{font-size:12.4px;padding:11px 14px}
+.tools{gap:5px;color:var(--muted);font-size:12px}.tools .ico{color:inherit;height:27px;width:26px}
+footer{padding:12px 0 25px}.compose{position:relative;border:1px solid var(--line);border-radius:19px;padding:13px 13px 10px;background:var(--paper);box-shadow:0 3px 12px #071a2210}
+.compose:focus-within{border-color:var(--a)}textarea{width:100%;display:block;border:0;outline:none;resize:none;background:none;padding:3px 4px;height:51px;line-height:1.45;font-size:15.5px}textarea::placeholder{color:var(--muted)}
+.compose .row{gap:4px}.choose{height:32px;font-size:13px;font-weight:530;gap:5px;padding:0 8px;color:var(--sub)}
+.send,.primary{background:var(--act);color:white}.send:hover,.primary:hover{background:#086859}.send{border-radius:50%;width:34px;height:34px}
+.phone footer{padding:7px 0 24px}.phone footer.wrap{width:calc(100% - 24px)}.phone .compose{padding:10px 10px 9px}.phone textarea{height:45px;font-size:16px}
+.phone .choose{padding:0 5px}.phone .choose svg:first-child:not(:only-child){display:none}
+.phone aside{position:absolute;inset:0 auto 0 0;padding-top:46px;padding-bottom:13px;width:81%;z-index:6;box-shadow:12px 0 32px #0001}
+.veil{position:absolute;inset:0;background:#0f191f52;z-index:5;border-radius:0}.veil:hover{background:#0f191f52}
+.menu,.modal{background:var(--paper);padding:6px;position:absolute;border-radius:14px;box-shadow:0 8px 30px #10222724,0 0 0 1px var(--edge);z-index:10;min-width:172px}
+.menu button{width:100%;padding:10px;justify-content:space-between}.menu button.selected{color:var(--a);background:var(--sel)}
+.menu strong{display:block;font-size:12px;color:var(--muted);padding:8px 10px}.modal{width:min(370px,90%);top:48%;left:50%;transform:translate(-50%,-50%);padding:20px}.modal input{width:100%;background:var(--fog);border:1px solid var(--edge);border-radius:9px;padding:10px;margin:6px 0 14px}
+.modal h3{margin:0 0 15px}.modal button:not(.ico),.primary{padding:9px 13px}
+.warning{font-size:13px;padding:10px 12px;border-radius:10px;background:var(--warn);color:var(--amber);margin:12px 0}
+.toast{position:absolute;bottom:156px;max-width:84%;width:max-content;left:50%;transform:translateX(-50%);background:var(--ink);color:var(--paper);padding:10px 14px;border-radius:12px;font-size:13px;z-index:15}
+.empty{display:grid;place-items:center;align-content:center;gap:9px;height:100%}.empty h2{margin:0;font-size:23px}.empty span{color:var(--muted)}
+[hidden]{display:none!important}.thumb{display:block;max-height:90px;max-width:100%;border-radius:7px;margin:6px 0}
+@media(max-width:980px){#tools span{display:none}#tabs{position:static;transform:none}#tabs button{padding:7px 10px}}
+@media(max-width:650px){#tools{height:54px;padding:0 8px;gap:3px}#tools b,#tools .logo,#tools>div:first-child{display:none}#tools .row{gap:2px}#tabs button{padding:7px 8px;font-size:12px;gap:4px}#stage{min-height:calc(100dvh - 54px);padding:12px 0}}
+.tip{position:absolute;left:17px;top:15px;max-width:calc(100% - 34px);font-size:15.5px;line-height:1.45;color:var(--muted);gap:10px;text-align:left;white-space:normal}
+.tip:hover{color:var(--a);background:none}.tip kbd{font:500 11.5px 'Adwaita Sans',sans-serif;color:var(--sub);padding:2px 6px;background:var(--rail);border:1px solid var(--line);border-radius:5px}
+.phone .tip{top:12px;left:14px;font-size:15px;gap:7px;line-height:1.3}
+.phone .tip kbd{color:var(--a);background:var(--sel);border-color:transparent}
+.phone textarea{height:48px}
+</style></head>
+<body>
+<div id="tools"><div class="row"><b>Codex Web UI</b><span>Interactive mockup</span></div><div id="tabs"></div><div class="row" id="extras"></div></div>
+<div id="stage"><div class="device desk" id="desk"></div><div class="device phone" id="phone"></div></div>
+<script>
+const icons={"PanelLeft":"<rect width=\"18\" height=\"18\" x=\"3\" y=\"3\" rx=\"2\"/><path d=\"M9 3v18\"/>","Folder":"<path d=\"M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z\"/>","FolderOpen":"<path d=\"m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2\"/>","FolderPlus":"<path d=\"M12 10v6\"/><path d=\"M9 13h6\"/><path d=\"M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z\"/>","SquarePen":"<path d=\"M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7\"/><path d=\"M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z\"/>","Search":"<path d=\"m21 21-4.34-4.34\"/><circle cx=\"11\" cy=\"11\" r=\"8\"/>","Server":"<rect width=\"20\" height=\"8\" x=\"2\" y=\"2\" rx=\"2\" ry=\"2\"/><rect width=\"20\" height=\"8\" x=\"2\" y=\"14\" rx=\"2\" ry=\"2\"/><line x1=\"6\" x2=\"6.01\" y1=\"6\" y2=\"6\"/><line x1=\"6\" x2=\"6.01\" y1=\"18\" y2=\"18\"/>","X":"<path d=\"M18 6 6 18\"/><path d=\"m6 6 12 12\"/>","CircleAlert":"<circle cx=\"12\" cy=\"12\" r=\"10\"/><line x1=\"12\" x2=\"12\" y1=\"8\" y2=\"12\"/><line x1=\"12\" x2=\"12.01\" y1=\"16\" y2=\"16\"/>","LoaderCircle":"<path d=\"M21 12a9 9 0 1 1-6.219-8.56\"/>","MessageCircleQuestionMark":"<path d=\"M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719\"/><path d=\"M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3\"/><path d=\"M12 17h.01\"/>","Menu":"<path d=\"M4 5h16\"/><path d=\"M4 12h16\"/><path d=\"M4 19h16\"/>","Signal":"<path d=\"M2 20h.01\"/><path d=\"M7 20v-4\"/><path d=\"M12 20v-8\"/><path d=\"M17 20V8\"/><path d=\"M22 4v16\"/>","Wifi":"<path d=\"M12 20h.01\"/><path d=\"M2 8.82a15 15 0 0 1 20 0\"/><path d=\"M5 12.859a10 10 0 0 1 14 0\"/><path d=\"M8.5 16.429a5 5 0 0 1 7 0\"/>","BatteryFull":"<path d=\"M10 10v4\"/><path d=\"M14 10v4\"/><path d=\"M22 14v-4\"/><path d=\"M6 10v4\"/><rect x=\"2\" y=\"6\" width=\"16\" height=\"12\" rx=\"2\"/>","ChevronDown":"<path d=\"m6 9 6 6 6-6\"/>","Gauge":"<path d=\"m12 14 4-4\"/><path d=\"M3.34 19a10 10 0 1 1 17.32 0\"/>","Plus":"<path d=\"M5 12h14\"/><path d=\"M12 5v14\"/>","ArrowUp":"<path d=\"m5 12 7-7 7 7\"/><path d=\"M12 19V5\"/>","Terminal":"<path d=\"M12 19h8\"/><path d=\"m4 17 6-6-6-6\"/>","Copy":"<rect width=\"14\" height=\"14\" x=\"8\" y=\"8\" rx=\"2\" ry=\"2\"/><path d=\"M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2\"/>","FileText":"<path d=\"M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z\"/><path d=\"M14 2v5a1 1 0 0 0 1 1h5\"/><path d=\"M10 9H8\"/><path d=\"M16 13H8\"/><path d=\"M16 17H8\"/>","PencilLine":"<path d=\"M13 21h8\"/><path d=\"m15 5 4 4\"/><path d=\"M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z\"/>","CircleCheck":"<circle cx=\"12\" cy=\"12\" r=\"10\"/><path d=\"m9 12 2 2 4-4\"/>","Info":"<circle cx=\"12\" cy=\"12\" r=\"10\"/><path d=\"M12 16v-4\"/><path d=\"M12 8h.01\"/>","PanelsTopLeft":"<rect width=\"18\" height=\"18\" x=\"3\" y=\"3\" rx=\"2\"/><path d=\"M3 9h18\"/><path d=\"M9 21V9\"/>","Monitor":"<rect width=\"20\" height=\"14\" x=\"2\" y=\"3\" rx=\"2\"/><line x1=\"8\" x2=\"16\" y1=\"21\" y2=\"21\"/><line x1=\"12\" x2=\"12\" y1=\"17\" y2=\"21\"/>","Smartphone":"<rect width=\"14\" height=\"20\" x=\"5\" y=\"2\" rx=\"2\" ry=\"2\"/><path d=\"M12 18h.01\"/>","RotateCcw":"<path d=\"M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8\"/><path d=\"M3 3v5h5\"/>","Sun":"<circle cx=\"12\" cy=\"12\" r=\"4\"/><path d=\"M12 2v2\"/><path d=\"M12 20v2\"/><path d=\"m4.93 4.93 1.41 1.41\"/><path d=\"m17.66 17.66 1.41 1.41\"/><path d=\"M2 12h2\"/><path d=\"M20 12h2\"/><path d=\"m6.34 17.66-1.41 1.41\"/><path d=\"m19.07 4.93-1.41 1.41\"/>","Moon":"<path d=\"M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401\"/>","Check":"<path d=\"M20 6 9 17l-5-5\"/>"}
+const I=(n,s=17,c='')=>'<svg width="'+s+'" height="'+s+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="'+c+'">'+icons[n]+'</svg>'
+const logo='<div class="logo"><svg width="73%" height="73%" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3H8L2.8 12 8 21h7l5.8-9-3-5"/><path d="m9.5 8.6 3.6 3.4-3.6 3.4"/></svg></div>'
+const btn=(a,n,t,s=17)=>'<button class="ico" data-a="'+a+'" aria-label="'+t+'" title="'+t+'">'+I(n,s)+'</button>'
+const esc=v=>String(v).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
+const query=q=>document.querySelector(q),devices=[query('#desk'),query('#phone')]
+let mode=innerWidth<740?'Mobile':'Both', db, projects, views
+function reset(){
+projects=[['Gateway','~/projects/gateway'],['Review Kit','~/projects/review-kit'],['Notebook','~/projects/notebook']]
+db=[
+[0,'Backup dry run','2m','done','Add a dry-run flag so I can preview which backups would be deleted.'],
+[0,'Caddy host mapping','18m','work','Check the host gateway mapping in the Caddy container.','I’m comparing the running container with the Compose file.'],
+[0,'Database migrations','1d','','What runs the migrations?','The migration service runs before the control plane starts.'],
+[1,'CLI compatibility','1h','wait','Check whether our plugin works with the latest CLI release.','The version check requires an older release. Should I test the new one in a disposable checkout first?'],
+[1,'Review workflow','3h','unread','Summarize the review workflow.','The review uses the active checkout. It sends its findings back to the same conversation.'],
+[1,'Update release notes','2d','','Review the release notes.','The upgrade instructions now cover existing repository permissions.'],
+[2,'Login page spacing','4h','failed','Check the layout on narrow screens.','The browser stopped before the test completed.'],
+[2,'Simplify navigation','3d','','Review the navigation.','The settings link appears in two places. I suggest keeping it in the account menu.']
+].map(([p,title,time,state,user,answer])=>({p,title,time,state,user,answer,model:'GPT-6 Astra',effort:'High',extra:[]}))
+views=devices.map((e,i)=>({i,e,id:0,aside:!i,fold:new Set(),draft:{},file:{},log:false}))
+draw()
+}
+const states={work:'Working',wait:'Waiting for input',unread:'Unread result',failed:'Failed'}
+function statusMark(t){return '<span title="'+(states[t.state]||t.time)+'">'+({work:I('LoaderCircle',15,'working'),wait:I('MessageCircleQuestionMark',15,'waiting'),failed:I('CircleAlert',15,'failed'),unread:'<i class="dot unread"></i>'}[t.state]||'<time>'+t.time+'</time>')+'</span>'}
+function rail(v){
+return (v.i?'<button class="veil" aria-label="Close projects" data-a="panel"></button>':'')+'<aside><div class="row brand">'+logo+'<div class="fill">Codex Web UI</div>'+btn('panel',v.i?'X':'PanelLeft','Close sidebar',18)+'</div><button class="find" data-a="search">'+I('Search',18)+'Search chats</button><div class="row section"><div class="fill">Projects</div>'+btn('project','FolderPlus','Add project',17)+'</div><div class="projects">'+projects.map(([name,path],p)=>'<div class="group"><div class="row folder"><button class="fill" data-a="fold:'+p+'" title="'+esc(path)+'">'+I(v.fold.has(p)?'Folder':'FolderOpen',18)+'<span class="cut">'+esc(name)+'</span></button>'+btn('new:'+p,'SquarePen','New chat in '+esc(name),16)+'</div>'+(v.fold.has(p)?'':db.map((t,id)=>({t,id})).filter(x=>x.t.p===p).sort((a,b)=>(b.t.fresh||0)-(a.t.fresh||0)).map(({t,id})=>'<button class="thread '+(v.id===id?'active':'')+'" data-a="chat:'+id+'"><span class="fill cut">'+esc(t.title)+'</span>'+statusMark(t)+'</button>').join(''))+'</div>').join('')+'</div><div class="row server"><div class="host">'+I('Server',17)+'</div><div class="fill"><b>Devbox</b><small><i class="dot"></i>Connected</small></div></div></aside>'
+}
+
+const by='<div class="row by">'+logo+' Codex <small>9:39 AM</small></div>'
+const terminal='<div class="term"><div class="row">'+I('Terminal',15)+'<div class="fill">bash</div>'+btn('copy','Copy','Copy command',15)+'</div><pre><em>$</em> ./backup.sh --dry-run\n<span>Would delete  db-2026-11-18.sql.gz\nWould delete  db-2026-11-19.sql.gz</span>\n<em>2 files · 148 MB · Nothing deleted</em></pre></div>'
+function transcript(v,t){
+if(!t.user)return '<div class="empty">'+logo+'<h2>New chat</h2><span>'+esc(projects[t.p][0])+'</span></div>'
+let answer=v.id===0?'<p>I’ll reuse the cleanup script’s retention rules so the preview matches a real run.</p><div class="steps"><div class="row">'+I('FileText',16)+'Read backup.sh</div><div class="row">'+I('PencilLine',16)+'Edited backup.sh</div><div class="row pass">'+I('CircleCheck',16)+'All 8 tests passed</div></div><p>Added <code>--dry-run</code> to <code>backup.sh</code>. Here’s the preview from the test run.</p>'+terminal:'<p>'+esc(t.answer||'Preview only. This message stays in the mockup.')+'</p>'
+if(t.state==='work')answer+='<div class="row pass">'+I('LoaderCircle',17,'working')+'Working…</div>'
+if(t.state==='wait')answer+='<div class="row"><button class="primary" data-a="yes">Yes, test it</button><button data-a="no">Skip for now</button></div>'
+if(t.state==='failed')answer+='<div class="row failed">'+I('CircleAlert')+'Task failed</div>'
+return '<div class="wrap chat"><div class="user">'+(t.photo||'')+esc(t.user)+'</div>'+by+answer+'<div class="row tools">'+btn('replycopy','Copy','Copy response',15)+'</div>'+t.extra.join('')+'</div>'
+}
+function draw(){
+query('#tabs').innerHTML=['Both','Desktop','Mobile'].map((m,i)=>'<button data-mode="'+m+'" class="'+(mode===m?'on':'')+'">'+I(['PanelsTopLeft','Monitor','Smartphone'][i],15)+m+'</button>').join('')
+query('#extras').innerHTML=btn('reset','RotateCcw','Reset mockup')+btn('theme',document.body.classList.contains('dark')?'Sun':'Moon','Switch appearance',18)
+for(let v of views){
+let el=v.e,t=(v.pending||db[v.id]),name=esc(projects[t.p][0]),phone=v.i,title=esc(t.title),old=el.querySelector('article')?.scrollTop||0
+let head=phone?btn('panel','Menu','Projects and chats',21)+'<div class="fill cut" style="text-align:center"><b class="cut">'+title+'</b><small>'+name+'</small></div>'+btn('new:'+t.p,'SquarePen','New chat',19):(v.aside?'':btn('panel','PanelLeft','Open sidebar'))+'<div class="row crumb">'+I('Folder',17)+name+'<span class="slash">/</span></div><b class="fill cut">'+title+'</b>'+btn('new:'+t.p,'SquarePen','New chat',18)
+let busy=db.some(a=>a!==t&&a.p===t.p&&a.state==='work')
+let warn=(!t.user&&busy)?'<div class="row warning">'+I('Info',16)+'Another chat is working in this directory.</div>':''
+let tipVisible=v.id===0&&!t.extra.length&&!v.file[v.id]&&!v.draft[v.id]&&!v.dismissed
+let ghost=tipVisible?'<button class="tip" data-a="accept" aria-label="Accept suggested prompt" tabindex="-1"><span>'+tip+'</span><kbd>'+(phone?'Tap':'Tab')+'</kbd></button>':''
+let comp='<footer class="wrap">'+warn+'<div class="compose">'+(v.file[v.id]?'<div class="row">'+v.file[v.id]+btn('remove','X','Remove image')+'</div>':'')+ghost+'<textarea aria-label="Message Codex" placeholder="'+(tipVisible?'':t.user?'Ask for follow-up changes':'Message Codex')+'">'+esc(v.draft[v.id]||'')+'</textarea><div class="row">'+btn('attach','Plus','Attach image',21)+'<input type="file" accept="image/*" hidden><button class="choose" data-a="model">'+t.model+I('ChevronDown',14)+'</button><button class="choose" data-a="effort">'+I('Gauge',16)+t.effort+I('ChevronDown',14)+'</button><div class="fill"></div><button class="send" data-a="send" aria-label="Send message">'+I('ArrowUp',20)+'</button></div></div></footer>'
+el.innerHTML=(phone?'<div class="statusbar">9:41<div class="row" style="gap:5px">'+I('Signal',16)+I('Wifi',16)+I('BatteryFull',21)+'</div></div>':'')+(v.aside?rail(v):'')+'<main><header class="row">'+head+'</header><article>'+transcript(v,t)+'</article>'+comp+'</main>'
+el.querySelector('article').scrollTop=old
+}fit()
+}
+function fit(){
+let w=innerWidth,h=innerHeight-(w<=650?78:113),both=mode==='Both',stack=both&&w<1040
+let stage=query('#stage');stage.style.flexDirection=stack?'column':'row'
+let dw=both&&!stack?Math.min(1190,Math.max(930,(w*.935-390))):Math.max(960,Math.min(w*.95,1400))
+let dh=Math.max(814,Math.min(950,h)),ph=814,pw=389
+let scale=Math.min(1,(w*.94-w*.021)/(dw+pw),h/Math.max(dh,ph))
+devices.forEach((el,i)=>{
+el.hidden=mode===(i?'Desktop':'Mobile')
+let z=both&&!stack?scale:i?Math.min(1,(w-23)/pw,h/ph):Math.min(1,(w-24)/dw,h/dh)
+if(stack)z=i?Math.min(1,(w-24)/pw):Math.min(1,(w-24)/dw)
+el.style.zoom=Math.max(.2,z);el.style.width=(i?pw:dw)+'px';el.style.height=(i?ph:dh)+'px'
+})
+}
+function toast(v,str){v.e.querySelector('.toast')?.remove();let d=document.createElement('div');d.className='toast';d.textContent=str;v.e.append(d);setTimeout(()=>d.remove(),2700)}
+function closePop(){document.querySelectorAll('.popup').forEach(e=>e.remove())}
+function popup(v,contents){v.e.insertAdjacentHTML('beforeend','<button class="popup veil" data-a="close" style="z-index:9" aria-label="Cancel"></button><section class="popup modal">'+contents+'</section>');v.e.querySelector('.modal input')?.focus()}
+function switchThread(v,id){v.pending=null;v.id=id;if(v.i)v.aside=false;if(db[id].state==='unread')db[id].state='done';draw();v.e.querySelector('article').scrollTop=0}
+function add(v,p){
+ v.fold.delete(p)
+ if(v.i)v.aside=false
+ v.id='draft-'+p
+ v.pending={p,title:'New chat',model:'GPT-6 Astra',effort:'High',extra:[],time:'now'}
+ draw();v.e.querySelector('textarea').focus()
+}
+const tip="Add a test for an empty backup folder."
+function accept(v){
+ let input=v.e.querySelector('textarea'),prompt=v.e.querySelector('.tip')
+ if(!prompt||input.value)return
+ prompt.remove();v.draft[v.id]=input.value=tip;input.focus();input.setSelectionRange(tip.length,tip.length)
+}
+function submit(v){
+let t=(v.pending||db[v.id]),text=(v.draft[v.id]||'').trim(),photo=v.file[v.id]||''
+if(v.pending&&!text)return toast(v,'Add a message to start the chat.')
+if(!text&&!photo)return toast(v,'Type a sample message first.')
+if(!t.user){t.title=text.slice(0,30)||'Review image';t.user=text||' ';t.photo=photo}
+else t.extra.push('<div class="user">'+photo+esc(text)+'</div>'+by+'<p>Preview only. This message stays in the mockup.</p>')
+delete v.draft[v.id];delete v.file[v.id];if(v.pending){t.fresh=db.length;v.id=db.push(t)-1;v.pending=null}draw();v.e.querySelector('article').scrollTop=1e5
+}
+function pick(v,file){if(!file||!file.type.startsWith('image/'))return;v.file[v.id]='<img class="thumb" alt="Sample attachment" src="'+URL.createObjectURL(file)+'">';draw()}
+document.addEventListener('click',e=>{
+let b=e.target.closest('button'),v=views.find(x=>x.e.contains(e.target))
+if(!e.target.closest('.popup'))closePop()
+if(!b)return
+if(b.dataset.mode){mode=b.dataset.mode;draw();return}
+let [a,s]=b.dataset.a.split(':')
+if(a==='reset')return reset()
+if(a==='theme'){document.body.classList.toggle('dark');draw();return}
+let t=(v.pending||db[v.id]),el=v.e
+if(a==='panel'){v.aside=!v.aside;draw()}
+if(a==='fold'){if(v.fold.has(+s))v.fold.delete(+s);else v.fold.add(+s);draw()}
+if(a==='chat')switchThread(v,+s)
+if(a==='new')add(v,+s)
+if(a==='close')closePop()
+if(a==='project')popup(v,'<h3>Add project</h3>Display name<input placeholder="My project" aria-label="Display name">Directory on Devbox<input placeholder="~/projects/my-project" aria-label="Project directory"><div class="row"><span class="fill">Mockup only</span><button data-a="close">Cancel</button><button data-a="add" class="primary">Add project</button></div>')
+if(a==='add'){let [name,path]=[...el.querySelectorAll('.modal input')].map(i=>i.value.trim());if(!name||!path)return toast(v,'Enter a name and a directory.');if(projects.some(p=>p[1]===path))return toast(v,'This directory is already registered.');projects.push([name,path]);add(v,projects.length-1)}
+if(a==='search'){popup(v,'<h3>Search chats</h3><input placeholder="Find a conversation" aria-label="Search"><div style="max-height:300px;overflow:auto">'+db.map((t,i)=>'<button data-a="chat:'+i+'" class="thread" style="padding-left:10px">'+esc(t.title)+'</button>').join('')+'</div>');el.querySelector('.modal input').oninput=e=>el.querySelectorAll('.modal .thread').forEach(x=>x.hidden=!x.textContent.toLowerCase().includes(e.target.value.toLowerCase()))}
+if(a==='effort'||a==='model'){
+let opts=a==='model'?['GPT-6 Astra','GPT-6.2 Astra','GPT-6.1 Sol']:['Low','Medium','High','Extra high']
+b.closest('.compose').insertAdjacentHTML('beforeend','<div class="menu popup" style="bottom:52px;left:'+(a==='model'?24:130)+'px"><strong>'+(a==='model'?'Model':'Reasoning effort')+'</strong>'+opts.map(o=>'<button class="'+(o===t[a]?'selected':'')+'" data-a="set:'+a+'">'+o+(o===t[a]?I('Check',14):'')+'</button>').join('')+'</div>')
+}
+if(a==='set'){t[s]=b.textContent;draw()}
+if(a==='accept')accept(v)
+if(a==='attach')el.querySelector('input[type=file]').click()
+if(a==='remove'){delete v.file[v.id];draw()}
+if(a==='send')submit(v)
+if(a==='yes'||a==='no'){t.answer=a==='yes'?'Checking the CLI in a disposable checkout…':'I’ll leave the version check unchanged.';t.state=a==='yes'?'work':'done';draw()}
+if(a==='copy'||a==='replycopy'){navigator.clipboard.writeText(a==='copy'?'./backup.sh --dry-run':[...el.querySelectorAll('.chat p')].map(x=>x.textContent).join('\n')).then(()=>toast(v,'Copied')).catch(()=>toast(v,'Clipboard unavailable'))}
+})
+devices.forEach((e,i)=>{
+e.oninput=ev=>{if(ev.target.matches('textarea')){views[i].draft[views[i].id]=ev.target.value;if(e.querySelector('.tip')){e.querySelector('.tip').remove();views[i].dismissed=true;ev.target.placeholder='Ask for follow-up changes'}}}
+e.onchange=ev=>{if(ev.target.type==='file')pick(views[i],ev.target.files[0])}
+e.onpaste=ev=>{if(ev.clipboardData.files.length)pick(views[i],ev.clipboardData.files[0])}
+e.ondragover=ev=>ev.preventDefault();e.ondrop=ev=>{ev.preventDefault();pick(views[i],ev.dataTransfer.files[0])}
+e.onkeydown=ev=>{
+if(ev.target.matches('textarea')&&e.querySelector('.tip')){
+ if(ev.key==='Tab'&&!ev.shiftKey){ev.preventDefault();accept(views[i]);return}
+ if(ev.key==='Escape'){e.querySelector('.tip').remove();views[i].dismissed=true;ev.target.placeholder='Ask for follow-up changes';return}
+}
+if(ev.key==='Escape')closePop();if(ev.key==='Enter'&&!ev.shiftKey&&ev.target.matches('textarea')&&!i){ev.preventDefault();submit(views[i])}}
+})
+window.addEventListener('resize',fit);reset()
+</script>
+</body></html>
+<!--ISC License
+
+Copyright (c) 2026 Lucide Icons and Contributors
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+---
+
+The following Lucide icons are derived from the Feather project:
+
+airplay, alert-circle, alert-octagon, alert-triangle, aperture, arrow-down-circle, arrow-down-left, arrow-down-right, arrow-down, arrow-left-circle, arrow-left, arrow-right-circle, arrow-right, arrow-up-circle, arrow-up-left, arrow-up-right, arrow-up, at-sign, calendar, cast, check, chevron-down, chevron-left, chevron-right, chevron-up, chevrons-down, chevrons-left, chevrons-right, chevrons-up, circle, clipboard, clock, code, columns, command, compass, corner-down-left, corner-down-right, corner-left-down, corner-left-up, corner-right-down, corner-right-up, corner-up-left, corner-up-right, crosshair, database, divide-circle, divide-square, dollar-sign, download, external-link, feather, frown, hash, headphones, help-circle, info, italic, key, layout, life-buoy, link-2, link, loader, lock, log-in, log-out, maximize, meh, minimize, minimize-2, minus-circle, minus-square, minus, monitor, moon, more-horizontal, more-vertical, move, music, navigation-2, navigation, octagon, pause-circle, percent, plus-circle, plus-square, plus, power, radio, rss, search, server, share, shopping-bag, sidebar, smartphone, smile, square, table-2, tablet, target, terminal, trash-2, trash, triangle, tv, type, upload, x-circle, x-octagon, x-square, x, zoom-in, zoom-out
+
+The MIT License (MIT) (for the icons listed above)
+
+Copyright (c) 2013-present Cole Bemis
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+-->

@@ -1,0 +1,26 @@
+# Private planning sessions and local agent state
+.superpowers/
+.codex/
+.agents/
+.aws/
+
+# Local configuration and service state
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.sqlite*
+*.db
+*.db-*
+*.log
+.local/
+
+# Dependencies, builds and test output
+node_modules/
+dist/
+coverage/
+playwright-report/
+test-results/
+*.tsbuildinfo
+.DS_Store

@@ -1,0 +1,202 @@
+import { useEffect, useRef, useState } from "react"
+import type { Page, Summary, Target, Turn } from "../shared/api"
+import {
+  applyEnvelope, envelopeSchema, sameTarget, siblingWarning, snapshotSchema, type Envelope, type Snapshot,
+} from "../shared/events"
+import { ApiError, message, request } from "./client"
+
+class Gap extends Error {}
+
+export function merge(snapshot: Snapshot, events: Envelope[]): Snapshot {
+  for (const event of events) {
+    if (snapshot.generation !== event.generation || event.seq > snapshot.seq + 1) throw new Gap()
+    if (event.seq > snapshot.seq) snapshot = applyEnvelope(snapshot, event)
+  }
+  return snapshot
+}
+
+export function search(projectId: string, q: string, cursor?: string, signal?: AbortSignal) {
+  return request<Page<Summary>>(`/api/projects/${encodeURIComponent(projectId)}/threads/search`, {
+    method: "POST", body: JSON.stringify({ q, cursor }), signal,
+  })
+}
+
+type State = {
+  snapshot?: Snapshot
+  connection: "connecting" | "connected" | "offline"
+  invalid?: Target
+  error?: string
+}
+
+export type Workspace = State & {
+  refresh(): void
+  loadThreads(projectId: string): Promise<void>
+  loadTurns(): Promise<void>
+}
+
+// One subscription survives selection changes. Only the current snapshot request
+// can publish data, and its watermark covers all events received before it began.
+function subscribe(render: (state: State) => void) {
+  let socket: WebSocket | undefined
+  let target: Target | undefined
+  let state: State = { connection: "connecting" }
+  let active: AbortController | undefined
+  let buffer: Envelope[] | undefined
+  let timer: number | undefined
+  let attempts = 0
+  let stopped = false
+
+  function update(next: State) {
+    state = next
+    if (!stopped) render(state)
+  }
+
+  function disconnected(error?: string) {
+    active?.abort()
+    const old = socket
+    socket = undefined
+    old?.close()
+    if (stopped) return
+    update({ snapshot: state.snapshot, connection: "offline", error })
+    window.clearTimeout(timer)
+    const delay = Math.min(30000, 500 * 2 ** Math.min(attempts++, 6)) * (0.75 + Math.random() / 4)
+    timer = window.setTimeout(connect, delay)
+  }
+
+  async function refresh() {
+    if (stopped) return
+    if (!socket) { connect(); return }
+    if (socket.readyState !== 1) return
+    active?.abort()
+    const { signal } = active = new AbortController()
+    const selected = target
+    buffer = []
+    update({ connection: "connecting", snapshot: state.snapshot })
+    try {
+      let invalid: Target | undefined
+      let fresh: Snapshot
+      try {
+        const query = selected ? "?" + new URLSearchParams({
+          projectId: selected.projectId, threadId: selected.threadId,
+        }) : ""
+        fresh = snapshotSchema.parse(await request("/api/snapshot" + query, { signal }))
+      } catch (e) {
+        if (signal.aborted || !selected || !(e instanceof ApiError) || ![404, 409, 503].includes(e.status)) throw e
+        // A missing target must not hide the chooser. A runtime outage must
+        // not discard a good link or the last readable conversation.
+        if (e.status !== 503) invalid = selected
+        fresh = snapshotSchema.parse(await request("/api/snapshot", { signal }))
+        if (!invalid) {
+          if (fresh.runtime.generation) throw e
+          const previous = state.snapshot
+          if (previous && sameTarget(previous.target, selected) && fresh.projects.some(p => p.id === selected.projectId)) {
+            fresh = { ...fresh, target: selected, turns: previous.turns }
+          }
+        }
+      }
+      if (signal.aborted) return
+      const snapshot = merge(fresh, buffer)
+      buffer = undefined
+      attempts = 0
+      if (fresh.target && !snapshot.target) invalid = fresh.target
+      update({ connection: "connected", snapshot, invalid })
+    } catch (e) {
+      if (signal.aborted) return
+      if (e instanceof Gap) void refresh()
+      else disconnected(message(e))
+    }
+  }
+
+  function connect() {
+    if (socket || stopped) return
+    window.clearTimeout(timer)
+    const url = new URL("/api/live", location.href)
+    url.protocol = location.protocol === "https:" ? "wss:" : "ws:"
+    const ws = socket = new WebSocket(url.href)
+    ws.onopen = () => { if (socket === ws) void refresh() }
+    ws.onclose = () => {
+      if (socket !== ws) return
+      disconnected()
+      // Browsers hide the status of a rejected upgrade. Check for revocation
+      // over HTTP even when the next socket can no longer authenticate.
+      void request("/api/session").catch(() => undefined)
+    }
+    ws.onmessage = event => {
+      if (socket !== ws) return
+      try {
+        const frame = envelopeSchema.parse(JSON.parse(event.data))
+        if (buffer) {
+          if (buffer.length >= 512) void refresh()
+          else buffer.push(frame)
+          return
+        }
+        if (!state.snapshot) return
+        const snapshot = merge(state.snapshot, [frame])
+        const invalid = state.snapshot.target && !snapshot.target ? state.snapshot.target : state.invalid
+        update({ ...state, snapshot, invalid })
+      } catch { void refresh() }
+    }
+  }
+
+  async function loadThreads(projectId: string) {
+    const cursor = state.snapshot?.next[projectId]
+    const signal = active?.signal
+    if (!cursor || state.connection !== "connected") return
+    const page = await search(projectId, "", cursor, signal)
+    const current = state.snapshot
+    if (signal?.aborted || !current || current.next[projectId] !== cursor) return
+    const older = page.items.filter(row => !current.summaries.some(s => sameTarget(s, row)))
+    const summaries = [...current.summaries, ...older.map(row => ({ ...row, unread: false }))]
+    update({ ...state, snapshot: { ...current, summaries, warning: siblingWarning(summaries, current.target),
+      next: { ...current.next, [projectId]: page.next } } })
+  }
+
+  async function loadTurns() {
+    const cursor = state.snapshot?.turns.next
+    const selected = state.snapshot?.target
+    const signal = active?.signal
+    if (!cursor || !selected || state.connection !== "connected") return
+    const path = `/api/projects/${encodeURIComponent(selected.projectId)}/threads/${encodeURIComponent(selected.threadId)}`
+    const page = await request<Page<Turn>>(path + "?" + new URLSearchParams({ cursor }), { signal })
+    const current = state.snapshot
+    if (signal?.aborted || !current || current.turns.next !== cursor || !sameTarget(current.target, selected)) return
+    const items = [...current.turns.items, ...page.items.filter(t => !current.turns.items.some(item => item.id === t.id))]
+    update({ ...state, snapshot: { ...current, turns: { items, next: page.next } } })
+  }
+
+  const offline = () => disconnected()
+  const foreground = () => { if (!document.hidden) void refresh() }
+  window.addEventListener("offline", offline)
+  window.addEventListener("online", refresh)
+  window.addEventListener("focus", refresh)
+  document.addEventListener("visibilitychange", foreground)
+  return {
+    select(next?: Target) { target = next; void refresh() },
+    refresh, loadThreads, loadTurns,
+    close() {
+      stopped = true
+      window.clearTimeout(timer)
+      disconnected()
+      window.removeEventListener("offline", offline)
+      window.removeEventListener("online", refresh)
+      window.removeEventListener("focus", refresh)
+      document.removeEventListener("visibilitychange", foreground)
+    },
+  }
+}
+
+export function useWorkspace(target?: Target): Workspace {
+  const [state, setState] = useState<State>({ connection: "connecting" })
+  const stream = useRef<ReturnType<typeof subscribe>>(undefined)
+  useEffect(() => {
+    const current = stream.current = subscribe(setState)
+    return current.close
+  }, [])
+  useEffect(() => stream.current?.select(target), [target?.projectId, target?.threadId])
+  return {
+    ...state,
+    refresh: () => { void stream.current?.refresh() },
+    loadThreads: async projectId => stream.current?.loadThreads(projectId),
+    loadTurns: async () => stream.current?.loadTurns(),
+  }
+}

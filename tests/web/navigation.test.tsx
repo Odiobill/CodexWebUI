@@ -1,0 +1,365 @@
+// @vitest-environment jsdom
+import "@testing-library/jest-dom/vitest"
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import type { Envelope, Snapshot } from "../../src/shared/events"
+import { App } from "../../src/web/App"
+
+const target = { projectId: "p", threadId: "t" }
+const project = { id: "p", name: "Gateway", path: "/srv/gateway", available: true }
+const row = { ...target, title: "Backups", state: "waiting" as const, updatedAt: 123, unread: false }
+const session = { id: "owner", expiresAt: Date.now() + 600000, csrfToken: "secret" }
+const error = (status: number, message: string) => Response.json({ code: "error", message, retryable: false }, { status })
+const empty = () => new Response(null, { status: 204 })
+const requests: { url: string; method: string; body: any; csrf: string | null }[] = []
+const sockets: Socket[] = []
+let data: Snapshot
+let signedIn: boolean
+let handle: (url: string, method: string, body: any) => Response | Promise<Response> | undefined
+let mobile: boolean
+
+class Socket {
+  readyState = 0
+  onopen?: () => void
+  onclose?: () => void
+  onmessage?: (event: { data: string }) => void
+  constructor(readonly url: string) {
+    sockets.push(this)
+    queueMicrotask(() => {
+      if (this.readyState === 0) {
+        this.readyState = 1
+        this.onopen?.()
+      }
+    })
+  }
+  emit(event: Envelope) { this.onmessage?.({ data: JSON.stringify(event) }) }
+  close() {
+    this.readyState = 3
+    this.onclose?.()
+  }
+}
+
+beforeEach(() => {
+  signedIn = true
+  mobile = false
+  handle = () => undefined
+  data = {
+    generation: "g", seq: 7, target: null, projects: [project], summaries: [row],
+    next: { p: null }, turns: { items: [], next: null }, partials: [], pending: [], notices: [],
+    runtime: { generation: "g", message: "Connected" }, warning: null,
+  }
+  HTMLDialogElement.prototype.showModal = function () { this.open = true }
+  HTMLDialogElement.prototype.close = function () { this.open = false }
+  vi.stubGlobal("matchMedia", () => ({ matches: mobile, addEventListener() {}, removeEventListener() {} }))
+  vi.stubGlobal("WebSocket", Socket)
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
+    const method = init.method ?? "GET"
+    const body = init.body && JSON.parse(String(init.body))
+    const csrf = new Headers(init.headers).get("x-csrf-token")
+    requests.push({ url, method, body, csrf })
+    if (url === "/api/login") {
+      signedIn = body.password === "owner"
+      return signedIn ? Response.json(session) : error(401, "Invalid password")
+    }
+    if (!signedIn) return error(401, "Sign in required")
+    if (url === "/api/session") return Response.json(session)
+    if (method !== "GET" && csrf !== "secret") return error(403, "Missing CSRF")
+    if (url === "/api/logout") { signedIn = false; return empty() }
+    const custom = handle(url, method, body)
+    if (custom) return custom
+    if (url.startsWith("/api/snapshot")) {
+      if (sockets.at(-1)?.readyState !== 1) return error(503, "Socket not open")
+      const params = new URL(url, location.href).searchParams
+      if (params.size && (params.get("threadId") !== "t" || params.get("projectId") !== "p")) return error(404, "Unknown thread")
+      return Response.json({ ...data, target: params.size ? target : null })
+    }
+    return error(400, "Unexpected route")
+  })
+})
+
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+  requests.length = sockets.length = 0
+  localStorage.clear()
+  history.replaceState(null, "", "/")
+})
+
+const button = (name: string | RegExp) => screen.findByRole("button", { name })
+const click = async (name: string | RegExp) => fireEvent.click(await button(name))
+const snapshots = () => requests.filter(r => r.url.startsWith("/api/snapshot"))
+const main = () => within(screen.getByRole("main"))
+const link = "/#/p/p/t/t"
+
+it("authenticates a deep link before displaying it, applies appearance locally and clears private state on logout", async () => {
+  signedIn = false
+  history.replaceState(null, "", link)
+  render(<App />)
+  const input = await screen.findByLabelText("Owner password")
+  fireEvent.change(input, { target: { value: "bad" } })
+  await click("Sign in")
+  expect(await screen.findByRole("alert")).toHaveTextContent("Invalid password")
+  fireEvent.change(input, { target: { value: "owner" } })
+  await click("Sign in")
+  expect(await screen.findByRole("heading", { name: "Backups" })).toBeVisible()
+  expect(snapshots()[0].url).toBe("/api/snapshot?projectId=p&threadId=t")
+  fireEvent.change(screen.getByLabelText("Appearance"), { target: { value: "dark" } })
+  expect(document.documentElement.dataset.theme).toBe("dark")
+  expect(JSON.stringify(localStorage)).not.toMatch(/Gateway|Backups|secret|owner|srv/)
+  await click("Sign out")
+  expect(await screen.findByLabelText("Owner password")).toBeVisible()
+  expect(screen.queryByText("Backups")).toBeNull()
+  expect(sockets[0].readyState).toBe(3)
+  expect(location.hash).toBe("")
+  expect(localStorage.length).toBe(1)
+})
+
+it("validates the last selection after a stale link and falls back to the chooser when both fail", async () => {
+  localStorage.setItem("selection", JSON.stringify(target))
+  history.replaceState(null, "", "/#/p/x/t/gone")
+  const view = render(<App />)
+  await screen.findByRole("heading", { name: "Backups" })
+  expect(location.hash).toBe("#/p/p/t/t")
+  view.unmount()
+  handle = url => url.startsWith("/api/snapshot?") ? error(404, "Gone") : undefined
+  render(<App />)
+  expect(await screen.findByRole("heading", { name: "Choose a project" })).toBeVisible()
+  expect(localStorage.getItem("selection")).toBeNull()
+  fireEvent.click(main().getByRole("button", { name: "Gateway" }))
+  expect(await screen.findByRole("heading", { name: "New chat" })).toBeVisible()
+  expect(localStorage.getItem("selection")).toBeNull()
+})
+
+it("previews the canonical alias and requires explicit confirmation before creating or registering", async () => {
+  data.projects = []
+  const preview = { path: "/srv/gateway", handle: "opaque", create: true }
+  handle = url => {
+    if (url === "/api/projects/preview") return Response.json(preview)
+    if (url === "/api/projects") { data.projects = [project]; return Response.json(project) }
+  }
+  render(<App />)
+  await screen.findByRole("heading", { name: "Add project" })
+  fireEvent.click(main().getByRole("button", { name: "Add project" }))
+  fireEvent.change(screen.getByLabelText("Display name"), { target: { value: "Gateway" } })
+  fireEvent.change(screen.getByLabelText("Project directory"), { target: { value: "~/alias/gateway" } })
+  fireEvent.click(screen.getByLabelText("Create directory"))
+  await click("Preview directory")
+  expect(await screen.findByText("/srv/gateway")).toBeVisible()
+  expect(requests.at(-1)).toMatchObject({ url: "/api/projects/preview", body: { path: "~/alias/gateway", create: true } })
+  await click("Create and add project")
+  await screen.findByRole("heading", { name: "New chat" })
+  expect(requests.find(r => r.url === "/api/projects")?.body).toEqual({ name: "Gateway", preview })
+  expect(location.href).not.toContain("gateway")
+})
+
+it("reconnects an unavailable directory only after a new preview and confirmation", async () => {
+  data.projects = [{ ...project, available: false }]
+  const preview = { path: project.path, handle: "again", create: false }
+  handle = url => {
+    if (url.endsWith("/preview")) return Response.json(preview)
+    if (url.endsWith("/reconnect")) { data.projects = [project]; return Response.json(project) }
+  }
+  render(<App />)
+  await click("Project options for Gateway")
+  await click("Reconnect directory")
+  await click("Preview directory")
+  await screen.findByText(project.path)
+  expect(requests.find(r => r.url.endsWith("/reconnect"))).toBeUndefined()
+  await click("Confirm reconnection")
+  expect(await button("New chat in Gateway")).toBeEnabled()
+  expect(requests.find(r => r.url.endsWith("/reconnect"))?.body).toEqual({ preview })
+})
+
+it("renames a project, explains removal and keeps the project when the server reports active work", async () => {
+  handle = (url, method, body) => {
+    if (url === "/api/projects/p" && method === "PATCH") {
+      data.projects = [{ ...project, name: body.name }]
+      return Response.json(data.projects[0])
+    }
+    if (url === "/api/projects/p" && method === "DELETE") return error(409, "Project has active work")
+  }
+  render(<App />)
+  await click("Project options for Gateway")
+  await click("Rename project")
+  fireEvent.change(screen.getByLabelText("Display name"), { target: { value: "Kit" } })
+  await click("Save name")
+  await click("Project options for Kit")
+  await click("Remove project")
+  expect(screen.getByText(/history.*intact/i)).toBeVisible()
+  await click("Confirm removal")
+  expect(await screen.findByRole("alert")).toHaveTextContent("Project has active work")
+  await click("Cancel")
+  expect(await button("New chat in Kit")).toBeVisible()
+})
+
+it("keeps attention visible on the closed phone drawer and collapsed folders and returns focus on Escape", async () => {
+  mobile = true
+  const user = userEvent.setup()
+  render(<App />)
+  const toggle = await button("Projects and chats")
+  await within(toggle).findByLabelText("Waiting for input")
+  await user.click(toggle)
+  expect(screen.getByRole("button", { name: "Close sidebar" })).toHaveFocus()
+  const folder = within(screen.getByRole("complementary")).getByRole("button", { name: "Gateway" })
+  await user.click(folder)
+  expect(within(folder).getByLabelText("Waiting for input")).toBeVisible()
+  await user.keyboard("{Escape}")
+  expect(await button("Projects and chats")).toHaveFocus()
+})
+
+it("sends search terms only in bodies and pages search results and sidebar threads on demand", async () => {
+  data.next.p = "more"
+  handle = (url, _, body) => {
+    if (url.endsWith("/threads/search")) {
+      const title = body.q ? body.cursor ? "Key rotation" : "Key handler" : "Older"
+      return Response.json({ items: [{ ...row, threadId: title, title }], next: body.q && !body.cursor ? "next" : null })
+    }
+  }
+  render(<App />)
+  await click("Load older chats in Gateway")
+  await button(/Older/)
+  await click("Search chats")
+  fireEvent.change(screen.getByLabelText("Search"), { target: { value: "Key" } })
+  await button(/Key handler/)
+  await click("Load more results")
+  await button(/Key rotation/)
+  expect(requests.filter(r => r.url.endsWith("/search")).map(r => r.body)).toEqual([
+    { q: "", cursor: "more" }, { q: "Key" }, { q: "Key", cursor: "next" },
+  ])
+  expect(requests.some(r => r.url.includes("Key"))).toBe(false)
+})
+
+it("applies buffered changes once and resyncs on a gap", async () => {
+  const { useWorkspace } = await import("../../src/web/workspace")
+  const pending = Promise.withResolvers<Response>()
+  handle = url => url.startsWith("/api/snapshot") ? pending.promise : undefined
+  const view = renderHook(() => useWorkspace(target))
+  await waitFor(() => expect(snapshots()).toHaveLength(1))
+  const delta = (seq: number, offset: number, text: string): Envelope => ({
+    generation: "g", seq, change: { type: "delta", target, turnId: "turn", itemId: "item",
+      kind: "agentMessage", field: "text", offset, delta: text },
+  })
+  const seq8 = delta(8, 0, "hel")
+  const seq9 = delta(9, 3, "lo")
+  for (const event of [delta(7, 0, "skip"), seq8, seq8, seq9]) sockets[0].emit(event)
+  pending.resolve(Response.json({ ...data, target }))
+  await waitFor(() => expect(view.result.current.snapshot?.turns.items[0]?.items[0]?.text).toBe("hello"))
+  handle = () => undefined
+  data.seq = 11
+  act(() => sockets[0].emit(delta(11, 6, "!")))
+  await waitFor(() => expect(view.result.current.snapshot?.seq).toBe(11))
+  expect(snapshots()).toHaveLength(2)
+  data.generation = "new"
+  act(() => sockets[0].emit({ ...seq8, generation: "new" }))
+  await waitFor(() => expect(view.result.current.snapshot?.generation).toBe("new"))
+  expect(sockets).toHaveLength(1)
+})
+
+it("falls back to Add project after live removal of the selected project", async () => {
+  history.replaceState(null, "", link)
+  render(<App />)
+  await screen.findByRole("heading", { name: "Backups" })
+  data.projects = []
+  data.summaries = []
+  act(() => sockets[0].emit({ generation: "g", seq: 8, change: { type: "projects", projects: [] } }))
+  expect(await screen.findByRole("heading", { name: "Add project" })).toBeVisible()
+  expect(localStorage.getItem("selection")).toBeNull()
+})
+
+it("retains stale content, disables mutations, refreshes on focus and clears revoked sessions", async () => {
+  render(<App />)
+  await button(/Backups/)
+  fireEvent.focus(window)
+  await waitFor(() => expect(snapshots()).toHaveLength(2))
+  act(() => sockets[0].close())
+  expect(await screen.findByText(/stale/i)).toBeVisible()
+  expect(await button(/Backups/)).toBeVisible()
+  for (const add of screen.getAllByRole("button", { name: "Add project" })) expect(add).toBeDisabled()
+  signedIn = false
+  fireEvent(window, new Event("online"))
+  expect(await screen.findByLabelText("Owner password")).toBeVisible()
+  expect(screen.queryByText("Backups")).toBeNull()
+})
+
+it("shows SSH setup guidance and lets the owner explicitly retry the runtime", async () => {
+  data.runtime = { generation: null, message: "Sign in over SSH" }
+  handle = url => {
+    if (url === "/api/runtime/retry") {
+      data.runtime = { generation: "g", message: "Connected" }
+      return Response.json(data.runtime)
+    }
+  }
+  render(<App />)
+  expect(await screen.findByText(/Sign in over SSH/)).toBeVisible()
+  await click("Retry Codex")
+  expect(await button("New chat in Gateway")).toBeEnabled()
+  expect(requests.find(r => r.url.endsWith("/retry"))).toMatchObject({ method: "POST", csrf: "secret" })
+})
+
+it("retains the title of a selected search result outside the first page after refreshing", async () => {
+  data.summaries = []
+  data.next.p = "more"
+  handle = url => url.endsWith("/threads/search") ? Response.json({ items: [row], next: null }) : undefined
+  render(<App />)
+  await screen.findByRole("heading", { name: "Choose a project" })
+  await click("Search chats")
+  fireEvent.change(screen.getByLabelText("Search"), { target: { value: "Back" } })
+  await click(/Backups/)
+  expect(await screen.findByRole("heading", { name: "Backups" })).toBeVisible()
+  expect(localStorage.getItem("selection")).toBe(JSON.stringify(target))
+  expect(sockets).toHaveLength(1)
+})
+
+it("ignores older turns which resolve after a navigation and keeps a newer live turn during paging", async () => {
+  const { useWorkspace } = await import("../../src/web/workspace")
+  data.turns.next = "opaque+cursor"
+  const first = Promise.withResolvers<Response>()
+  const second = Promise.withResolvers<Response>()
+  handle = url => url.endsWith("/threads/t?cursor=opaque%2Bcursor") ? first.promise : undefined
+  const view = renderHook(({ selected }: { selected?: typeof target }) => useWorkspace(selected),
+    { initialProps: { selected: target } as { selected?: typeof target } })
+  await waitFor(() => expect(view.result.current.connection).toBe("connected"))
+  const paging = view.result.current.loadTurns()
+  act(() => sockets[0].emit({ generation: "g", seq: 8, change: { type: "turn", target,
+    turn: { id: "latest", items: [], state: "inProgress" }, updatedAt: 14 } }))
+  await act(async () => {
+    first.resolve(Response.json({ items: [{ id: "older", state: "completed", items: [] }], next: "last" }))
+    await paging
+  })
+  expect(view.result.current.snapshot?.turns.items.map(t => t.id)).toEqual(["latest", "older"])
+  handle = url => url.endsWith("/threads/t?cursor=last") ? second.promise : undefined
+  const late = view.result.current.loadTurns()
+  view.rerender({})
+  await waitFor(() => expect(view.result.current.snapshot?.target).toBeNull())
+  await act(async () => {
+    second.resolve(Response.json({ items: [{ id: "late", state: "completed", items: [] }], next: null }))
+    await late
+  })
+  expect(view.result.current.snapshot?.turns.items).toHaveLength(0)
+})
+
+it("stops a delayed search from posting after the connection drops", async () => {
+  render(<App />)
+  await screen.findByRole("heading", { name: "Choose a project" })
+  await click("Search chats")
+  fireEvent.change(screen.getByLabelText("Search"), { target: { value: "Private" } })
+  act(() => sockets[0].close())
+  await screen.findByText(/stale/i)
+  await act(() => new Promise(resolve => setTimeout(resolve, 250)))
+  expect(requests.some(r => r.url.endsWith("/search"))).toBe(false)
+})
+
+it("sends only target IDs when the caller uses a full sidebar row", async () => {
+  const { useWorkspace } = await import("../../src/web/workspace")
+  renderHook(() => useWorkspace(row))
+  await waitFor(() => expect(snapshots()).toHaveLength(1))
+  expect(snapshots()[0].url).toBe("/api/snapshot?projectId=p&threadId=t")
+})
+
+it("ignores an empty device ID before making a snapshot request", async () => {
+  localStorage.setItem("selection", JSON.stringify({ projectId: "p", threadId: "" }))
+  render(<App />)
+  await screen.findByRole("heading", { name: "Choose a project" })
+  expect(snapshots().map(r => r.url)).toEqual(["/api/snapshot"])
+})

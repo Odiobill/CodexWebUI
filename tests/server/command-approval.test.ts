@@ -90,8 +90,10 @@ it("preserves explicit nulls and accepts the other parsed action variants", () =
   } } })
 })
 
+const { availableDecisions, ...scopeWithoutChoices } = pwdScope
 const invalid: [string, unknown, CommandProblem][] = [
-  ["missing", { ...pwdScope, availableDecisions: undefined }, "missingChoices"],
+  ["missing property", scopeWithoutChoices, "missingChoices"],
+  ["undefined", { ...pwdScope, availableDecisions: undefined }, "missingChoices"],
   ["null", { ...pwdScope, availableDecisions: null }, "missingChoices"],
   ["empty", { ...pwdScope, availableDecisions: [] }, "missingChoices"],
   ["non-array", { ...pwdScope, availableDecisions: "accept" }, "invalidChoices"],

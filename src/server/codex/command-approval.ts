@@ -16,7 +16,7 @@ const nativeScope = commandScopeSchema.extend({
   commandActions: z.array(commandAction).nullish(),
   proposedExecpolicyAmendment: prefixSchema.nullish(),
   proposedNetworkPolicyAmendments: z.array(networkRuleSchema).nullish(),
-  availableDecisions: z.unknown(),
+  availableDecisions: z.unknown().optional(),
 })
 const nativeChoice = z.union([
   simpleCommandSchema,

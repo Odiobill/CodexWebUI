@@ -16,6 +16,8 @@ const thread = existsSync(fixture) && {
 const threads = new Map()
 const turns = new Map()
 const receivedDecisions = []
+const approvals = new Map()
+let approvalId = 0
 let starts = 0
 let waiting
 const input = createInterface({ input: process.stdin })
@@ -58,6 +60,30 @@ for await (const line of input) {
     }] }
     turns.set(chat.id, turn)
     respond({ turn })
+  } else if (thread && method === "fixture/approval") {
+    const { threadId, scope } = params
+    const turn = turns.get(threadId)
+    if (turn?.status !== "inProgress" || !scope || typeof scope !== "object" || Array.isArray(scope)) {
+      respond(false)
+      continue
+    }
+    const requestId = "approval-" + ++approvalId
+    approvals.set(requestId, { threadId, turn })
+    send({ id: requestId, method: "item/commandExecution/requestApproval", trace: { private: "trace" },
+      params: { ...scope, threadId, turnId: turn.id } })
+    respond(true)
+  } else if (thread && typeof id === "string" && id.startsWith("approval-")) {
+    // Record duplicates too, even after the first reply has settled this turn.
+    receivedDecisions.push(error ?? result)
+    const pending = approvals.get(id)
+    if (!pending) continue
+    approvals.delete(id)
+    const { threadId, turn } = pending
+    send({ method: "serverRequest/resolved", params: { threadId, requestId: id } })
+    if (turns.get(threadId) !== turn || turn.status !== "inProgress") continue
+    turn.status = result?.decision === "cancel" ? "interrupted" : "completed"
+    threads.get(threadId).status = { type: "idle" }
+    send({ method: "turn/completed", params: { threadId, turn } })
   } else if (thread && method === "fixture/question") {
     // Keep the delta out of stored history until completion. Reopening the
     // conversation has to merge the service's live output with the user item.

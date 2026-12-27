@@ -56,9 +56,11 @@ beforeEach(async () => {
   projectId = (await session.register("Work", await session.preview(root, false))).id
   vi.spyOn(app.turns, "target").mockImplementation(id => id === threadId ? { projectId, threadId } : undefined)
   vi.spyOn(app.turns, "active").mockReturnValue("turn")
+  vi.spyOn(app.turns, "approvalStart").mockReturnValue({ startId: "start", confirmedTurnId: "turn" })
 })
 
 afterEach(async () => {
+  vi.useRealTimers()
   await app.close()
   vi.restoreAllMocks()
   db.close()
@@ -222,9 +224,172 @@ it("never retries a failed write", async () => {
   expect(rpc.reply).toHaveBeenCalledTimes(1)
 })
 
-it.each(["rejected", "completed"])("expires early prompts when turn/start is %s without a notification", async status => {
+function realTurns() {
   vi.mocked(app.turns.target).mockRestore()
   vi.mocked(app.turns.active).mockRestore()
+  vi.mocked(app.turns.approvalStart).mockRestore()
+}
+
+const command = "item/commandExecution/requestApproval"
+const turn = (id = "turn", status = "inProgress") => ({ id, status, items: [] })
+const started = (id = "turn") => emit({ kind: "notification", method: "turn/started", params: { threadId, turn: turn(id) } })
+const completed = () => emit({ kind: "notification", method: "turn/completed", params: { threadId, turn: turn("turn", "completed") } })
+
+async function deferredStart(beforeDispatch?: () => void) {
+  realTurns()
+  const dispatched = Promise.withResolvers<void>()
+  const response = Promise.withResolvers<{ turn: ReturnType<typeof turn> }>()
+  rpc.call.mockImplementation(async method => {
+    if (method === "thread/start") return { thread: { id: threadId, cwd: root } }
+    if (method === "config/read") beforeDispatch?.()
+    if (method === "turn/start") {
+      dispatched.resolve()
+      return response.promise
+    }
+    return {}
+  })
+  const receipt = app.turns.submit({ opId: crypto.randomUUID(), projectId, text: "start" })
+  await dispatched.promise
+  return { receipt, response }
+}
+
+it.each(["notification", "response"])("holds approvals only during the matching start (%s)", async confirmation => {
+  const approvals = (prefix: string) => {
+    ask(command, { ...common, ...pwdScope }, prefix + "command")
+    ask("item/fileChange/requestApproval", common, prefix + "file")
+    ask("item/permissions/requestApproval", { ...common, cwd: root, permissions: {} }, prefix + "permissions")
+  }
+  const { receipt, response } = await deferredStart(() => approvals("before"))
+  expect(app.requests.pending()).toEqual([])
+  expect(rpc.replyError.mock.calls).toEqual(["command", "file", "permissions"].map(kind => ["before" + kind, -32602, expect.any(String)]))
+  vi.useFakeTimers()
+  approvals("early")
+  expect(app.requests.busy(projectId)).toBe(true)
+  expect(app.requests.pending()).toEqual([])
+  expect(rpc.reply).not.toHaveBeenCalled()
+  if (confirmation === "notification") {
+    started()
+    expect(app.turns.active(threadId)).toBeUndefined()
+  } else {
+    response.resolve({ turn: turn() })
+    await receipt
+  }
+  expect(app.requests.pending().map(p => p.kind)).toEqual(["command", "file", "permissions"])
+  approvals("after")
+  await vi.advanceTimersByTimeAsync(15_000)
+  vi.useRealTimers()
+  expect(app.requests.pending()).toHaveLength(6)
+  expect(rpc.replyError).toHaveBeenCalledTimes(3)
+  expect(await post({ action: "command", index: 0 }, key("earlycommand"))).toBe(200)
+  if (confirmation === "notification") response.resolve({ turn: turn() })
+  await receipt
+  expect(app.requests.pending()).toHaveLength(5)
+  expect(rpc.reply).toHaveBeenCalledOnce()
+})
+
+it.each(["resolved", "completed", "terminal response", "mismatch", "rejected", "exit", "timeout"])(
+  "never resurrects a held approval (%s)", async end => {
+    const { receipt, response } = await deferredStart()
+    vi.useFakeTimers()
+    ask(command, { ...common, ...pwdScope })
+    expect(app.requests.pending()).toEqual([])
+    if (end === "resolved") emit({ kind: "notification", method: "serverRequest/resolved", params: { threadId, requestId: 1 } })
+    if (end === "completed") {
+      completed()
+      started()
+    }
+    if (end === "exit") emit({ kind: "exit" })
+    if (end === "timeout") await vi.advanceTimersByTimeAsync(15_000)
+    if (end === "rejected") response.reject(Object.assign(new Error(), { code: -32602 }))
+    else response.resolve({ turn: turn(end === "mismatch" ? "other" : "turn", end === "terminal response" ? "completed" : "inProgress") })
+    await receipt
+    expect(app.requests.pending()).toEqual([])
+    expect(app.requests.busy(projectId)).toBe(false)
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(rpc.reply).not.toHaveBeenCalled()
+    if (["mismatch", "timeout", "rejected"].includes(end)) {
+      expect(rpc.replyError.mock.calls).toEqual([[1, -32602, expect.any(String)]])
+    } else expect(rpc.replyError).not.toHaveBeenCalled()
+  })
+
+it.each(["response", "notification", "completion"])("retires confirmed approvals after conflicting or terminal %s", async source => {
+  const { receipt, response } = await deferredStart()
+  ask(command, { ...common, ...pwdScope })
+  started()
+  const original = key()
+  if (source === "notification") started("other")
+  if (source === "completion") completed()
+  response.resolve({ turn: turn(source === "response" ? "other" : "turn") })
+  await receipt
+  started()
+  ask(command, { ...common, ...pwdScope, turnId: app.turns.active(threadId) ?? "turn" }, 2)
+  expect(app.requests.pending()).toEqual([])
+  expect(await post({ action: "command", index: 0 }, original)).toBe(409)
+  expect(rpc.reply).not.toHaveBeenCalled()
+})
+
+it("keeps an unrelated completion from expiring a held approval", async () => {
+  const { receipt, response } = await deferredStart()
+  ask(command, { ...common, ...pwdScope })
+  emit({ kind: "notification", method: "turn/completed", params: { threadId, turn: turn("prior", "completed") } })
+  response.resolve({ turn: turn() })
+  await receipt
+  expect(app.requests.pending()).toHaveLength(1)
+  expect(rpc.replyError).not.toHaveBeenCalled()
+})
+
+it("does not publish a held approval after its project becomes unavailable", async () => {
+  const { receipt, response } = await deferredStart()
+  ask(command, { ...common, ...pwdScope })
+  vi.spyOn(app.projects, "list").mockReturnValue([{ id: projectId, name: "Work", path: root, available: false }])
+  response.resolve({ turn: turn() })
+  await receipt
+  expect(app.requests.pending()).toEqual([])
+  expect(rpc.replyError.mock.calls).toEqual([[1, -32602, expect.any(String)]])
+})
+
+it("does not promote from a notification conflicting with a statusless response", async () => {
+  const { receipt, response } = await deferredStart()
+  ask(command, { ...common, ...pwdScope })
+  response.resolve({ turn: turn("other", "") })
+  await receipt
+  started()
+  expect(app.requests.pending()).toEqual([])
+  expect(rpc.replyError.mock.calls).toEqual([[1, -32602, expect.any(String)]])
+})
+
+it("warns about a mismatched approval after confirmation", () => {
+  const events = vi.fn()
+  app.requests.subscribe(events)
+  ask(command, { ...common, ...pwdScope, turnId: "other" })
+  expect(app.requests.pending()).toEqual([])
+  expect(rpc.replyError.mock.calls).toEqual([[1, -32602, expect.any(String)]])
+  expect(events).toHaveBeenCalledWith(expect.objectContaining({ type: "unsupported" }))
+})
+
+it.each(["request", "session", "start", "turn"])("expires while membership is being checked (%s)", async expired => {
+  ask(command, { ...common, ...pwdScope })
+  const checking = Promise.withResolvers<void>()
+  const resume = Promise.withResolvers<void>()
+  const verify = app.projects.requireProject
+  vi.spyOn(app.projects, "requireProject").mockImplementationOnce(async id => {
+    checking.resolve()
+    await resume.promise
+    return verify(id)
+  })
+  const status = post({ action: "command", index: 0 })
+  await Promise.race([checking.promise, status])
+  if (expired === "request") emit({ kind: "notification", method: "serverRequest/resolved", params: { threadId, requestId: 1 } })
+  if (expired === "session") db.exec("DELETE FROM sessions")
+  if (expired === "start") vi.mocked(app.turns.approvalStart).mockReturnValue({ startId: "replacement", confirmedTurnId: "turn" })
+  if (expired === "turn") vi.mocked(app.turns.approvalStart).mockReturnValue({ startId: "start", confirmedTurnId: "replacement" })
+  resume.resolve()
+  expect(await status).toBe(expired === "session" ? 401 : 409)
+  expect(rpc.reply).not.toHaveBeenCalled()
+})
+
+it.each(["rejected", "completed"])("expires early prompts when turn/start is %s without a notification", async status => {
+  realTurns()
   rpc.call.mockImplementation(async method => {
     if (method === "thread/start") return { thread: { id: threadId, cwd: root } }
     if (method === "turn/start") {

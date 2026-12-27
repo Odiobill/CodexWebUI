@@ -14,7 +14,8 @@ const context = z.looseObject({ threadId: id, turnId: id.nullish() })
 const resolved = requestKeySchema.pick({ threadId: true, requestId: true }).strip()
 const completed = z.object({ threadId: id, turn: z.object({ id }) })
 type Offer = { pending: Pending; command?: Extract<ParsedCommand, { ok: true }> }
-type Entry = Offer & { rpc: Rpc; key: RequestKey }
+type Entry = Offer & { rpc: Rpc; key: RequestKey; startId?: string }
+type Held = Entry & { timer: NodeJS.Timeout }
 
 function normalize(method: string, key: RequestKey, params: z.infer<typeof context>, active?: string): Offer | undefined {
   const { threadId, turnId, ...scope } = params
@@ -111,22 +112,75 @@ function response(entry: Entry, decision: Decision): unknown {
 
 export function createRequests(app: FastifyInstance) {
   const waiting = new Map<RequestKey["requestId"], Entry>()
+  const held = new Map<RequestKey["requestId"], Held>()
   const listeners = new Set<(event: RequestEvent) => void>()
+
+  function entries() {
+    return [...held.values(), ...waiting.values()]
+  }
+
+  function availableTarget(threadId: string) {
+    const target = app.turns.target(threadId)
+    if (target && app.projects.list().some(project => project.id === target.projectId && project.available)) return target
+  }
+
   function publish(event: RequestEvent) {
     for (const listener of listeners) {
       try { listener(event) } catch { console.error("Request subscriber failed") }
     }
   }
 
-  function expire(entry: Entry) {
-    if (waiting.get(entry.key.requestId) !== entry) return
-    waiting.delete(entry.key.requestId)
-    entry.rpc.forget?.(entry.key.requestId)
-    publish({ type: "resolved", key: entry.key })
+  function offer(entry: Entry) {
+    waiting.set(entry.key.requestId, entry)
+    publish({ type: "pending", pending: entry.pending })
+  }
+
+  function rejectContext(rpc: Rpc, key: RequestKey) {
+    if (app.runtime.current !== rpc) return
+    const message = "No matching active conversation"
+    try { rpc.replyError(key.requestId, -32602, message) }
+    catch { rpc.forget?.(key.requestId) }
+    publish({ type: "unsupported", key, message })
+  }
+
+  function unhold(entry: Held) {
+    clearTimeout(entry.timer)
+    held.delete(entry.key.requestId)
+  }
+
+  function expire(entry: Entry, reject = false) {
+    const id = entry.key.requestId
+    const early = held.get(id)
+    if (early === entry) unhold(early)
+    else if (waiting.get(id) === entry) {
+      waiting.delete(id)
+      publish({ type: "resolved", key: entry.key })
+    } else return
+    if (reject) rejectContext(entry.rpc, entry.key)
+    else entry.rpc.forget?.(id)
+  }
+
+  function rejectStart(rpc: Rpc, threadId: string, startId: string) {
+    for (const entry of entries()) {
+      if (entry.rpc === rpc && entry.key.threadId === threadId && entry.startId === startId) expire(entry, true)
+    }
+  }
+
+  function confirmStart(rpc: Rpc, threadId: string, startId: string, turnId: string) {
+    if (!held.size || rpc !== app.runtime.current) return
+    const target = availableTarget(threadId)
+    for (const entry of held.values()) {
+      if (entry.rpc !== rpc || entry.key.threadId !== threadId || entry.startId !== startId) continue
+      if (entry.pending.turnId !== turnId || target?.projectId !== entry.key.projectId) expire(entry, true)
+      else {
+        unhold(entry)
+        offer(entry)
+      }
+    }
   }
 
   function release(rpc: Rpc, threadId: string, turnId?: string) {
-    for (const entry of waiting.values()) {
+    for (const entry of entries()) {
       if (entry.rpc === rpc && entry.key.threadId === threadId &&
         (!turnId || !entry.pending.turnId || entry.pending.turnId === turnId)) expire(entry)
     }
@@ -134,14 +188,14 @@ export function createRequests(app: FastifyInstance) {
 
   app.runtime.onFrame((frame, rpc) => {
     if (frame.kind === "exit") {
-      for (const entry of waiting.values()) if (entry.rpc === rpc) expire(entry)
+      for (const entry of entries()) if (entry.rpc === rpc) expire(entry)
       return
     }
     if (app.runtime.current !== rpc) return
     if (frame.kind === "notification") {
       if (frame.method === "serverRequest/resolved") {
         const data = resolved.safeParse(frame.params).data
-        const entry = data && waiting.get(data.requestId)
+        const entry = data && (held.get(data.requestId) ?? waiting.get(data.requestId))
         if (entry && entry.rpc === rpc && entry.key.threadId === data.threadId) expire(entry)
       } else if (frame.method === "turn/completed") {
         const data = completed.safeParse(frame.params).data
@@ -151,36 +205,55 @@ export function createRequests(app: FastifyInstance) {
     }
 
     const params = context.safeParse(frame.params).data
-    const target = params && app.turns.target(params.threadId)
+    const target = params && availableTarget(params.threadId)
     const active = params && app.turns.active(params.threadId)
-    if (!params || !target || !app.projects.list().some(project => project.id === target.projectId && project.available) ||
-      (params.turnId && active && params.turnId !== active)) {
+    if (!params || !target) {
       rpc.replyError(frame.id, -32602, "No matching active conversation")
       return
     }
     const key = { ...target, generation: rpc.generation, requestId: frame.id, token: randomUUID() }
-    let offer: Offer | undefined
-    try { offer = normalize(frame.method, key, params, active) } catch { /* Unsupported schema */ }
-    if (!offer) {
+    const approval = frame.method === "item/commandExecution/requestApproval" ||
+      frame.method === "item/fileChange/requestApproval" || frame.method === "item/permissions/requestApproval"
+    const start = approval ? app.turns.approvalStart(params.threadId) : undefined
+    if (approval) {
+      if (!start || !params.turnId || (start.confirmedTurnId && start.confirmedTurnId !== params.turnId) ||
+        (active && active !== params.turnId)) return rejectContext(rpc, key)
+    } else if (params.turnId && active && params.turnId !== active) {
+      rpc.replyError(frame.id, -32602, "No matching active conversation")
+      return
+    }
+    let parsed: Offer | undefined
+    try { parsed = normalize(frame.method, key, params, active) } catch { /* Unsupported schema */ }
+    if (!parsed) {
       const message = "This request is unsupported in the web UI and was cancelled."
       publish({ type: "unsupported", key, message })
       if (frame.method === mcp) rpc.reply(frame.id, { action: "cancel" })
       else rpc.replyError(frame.id, -32601, message)
       return
     }
-    waiting.set(frame.id, { ...offer, key, rpc })
-    publish({ type: "pending", pending: offer.pending })
+    const entry = { ...parsed, key, rpc, startId: start?.startId }
+    if (start && !start.confirmedTurnId) {
+      const early: Held = { ...entry, timer: setTimeout(() => expire(early, true), 15_000) }
+      held.set(frame.id, early)
+    } else offer(entry)
   })
 
-  function answer(key: RequestKey, decision: Decision): void {
+  function assertPending(key: RequestKey): void {
     const entry = waiting.get(key.requestId)
     const active = app.turns.active(key.threadId)
+    const start = entry?.startId && app.turns.approvalStart(key.threadId)
     if (!entry || entry.key.token !== key.token || entry.rpc !== app.runtime.current || entry.rpc.generation !== key.generation ||
       entry.key.projectId !== key.projectId || entry.key.threadId !== key.threadId ||
       app.turns.target(key.threadId)?.projectId !== key.projectId ||
+      (entry.startId && (!start || start.startId !== entry.startId || start.confirmedTurnId !== entry.pending.turnId)) ||
       (active && entry.pending.turnId && active !== entry.pending.turnId)) {
       throw new HistoryError(409, "Request expired. Refresh the conversation.")
     }
+  }
+
+  function answer(key: RequestKey, decision: Decision): void {
+    assertPending(key)
+    const entry = waiting.get(key.requestId)!
     const result = response(entry, decision)
     waiting.delete(key.requestId)
     try {
@@ -194,9 +267,9 @@ export function createRequests(app: FastifyInstance) {
   }
 
   return {
-    answer, release,
+    assertPending, answer, release, confirmStart, rejectStart,
     pending: () => Array.from(waiting.values(), e => e.pending),
-    busy: (id: string) => [...waiting.values()].some(e => e.key.projectId === id),
+    busy: (id: string) => entries().some(e => e.key.projectId === id),
     subscribe(fn: (event: RequestEvent) => void) {
       listeners.add(fn)
       return () => listeners.delete(fn)

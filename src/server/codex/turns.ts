@@ -10,8 +10,9 @@ import type { Rpc } from "./transport.js"
 const id = z.string().min(1)
 const started = z.object({ thread: z.object({ id, cwd: z.string() }) })
 const turn = z.object({ id, status: z.string().optional() })
-const completed = z.object({ threadId: id, turn })
-type Work = Target & { rpc: Rpc; imageSize: number; turnId?: string; completed?: z.infer<typeof turn> }
+const turnEvent = z.object({ threadId: id, turn })
+type Start = { startId: string; confirmedTurnId?: string }
+type Work = Target & { rpc: Rpc; imageSize: number; turnId?: string; completed?: z.infer<typeof turn>; approval?: Start }
 
 const config = z.object({ config: z.object({
   model: id.nullish(), model_reasoning_effort: id.nullish(), model_provider: id.nullish(),
@@ -137,18 +138,52 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
     }
   }
 
+  function invalidate(current: Work) {
+    const start = current.approval
+    if (!start) return
+    current.approval = undefined
+    app.requests.rejectStart(current.rpc, current.threadId, start.startId)
+  }
+
+  function confirm(current: Work, evidence: z.infer<typeof turn>) {
+    const { approval, threadId, rpc } = current
+    if (!approval || work.get(threadId) !== current || app.runtime.current !== rpc) return
+    if (current.completed?.id === evidence.id || (current.turnId && current.turnId !== evidence.id) ||
+      (approval.confirmedTurnId && approval.confirmedTurnId !== evidence.id)) return invalidate(current)
+    if (evidence.status !== "inProgress") {
+      if (evidence.status) {
+        app.requests.release(rpc, threadId, evidence.id)
+        invalidate(current)
+      }
+      return
+    }
+    if (approval.confirmedTurnId) return
+    approval.confirmedTurnId = evidence.id
+    app.requests.confirmStart(rpc, threadId, approval.startId, evidence.id)
+  }
+
   app.runtime.onFrame((frame, rpc) => {
     if (frame.kind === "exit") {
       for (const [key, value] of work) if (value.rpc === rpc) work.delete(key)
       return
     }
-    if (frame.kind !== "notification" || frame.method !== "turn/completed") return
-    const event = completed.safeParse(frame.params)
+    if (frame.kind !== "notification" || rpc !== app.runtime.current ||
+      (frame.method !== "turn/completed" && frame.method !== "turn/started")) return
+    const event = turnEvent.safeParse(frame.params)
     if (!event.success) return
     const current = work.get(event.data.threadId)
     if (!current || current.rpc !== rpc) return
-    if (!current.turnId) current.completed = event.data.turn
-    else if (current.turnId === event.data.turn.id) void release(current, event.data.turn.status)
+    if (frame.method === "turn/started") return confirm(current, event.data.turn)
+    if (!current.turnId) {
+      // The response can arrive after completion. Remember the terminal ID so
+      // neither source of confirmation can promote it, even on a late request.
+      if (current.approval?.confirmedTurnId === event.data.turn.id ||
+        (!current.approval?.confirmedTurnId && current.completed && current.completed.id !== event.data.turn.id)) {
+        app.requests.release(rpc, current.threadId, event.data.turn.id)
+        invalidate(current)
+      }
+      current.completed = event.data.turn
+    } else if (current.turnId === event.data.turn.id) void release(current, event.data.turn.status)
   })
 
   async function submit(raw: Send): Promise<Receipt> {
@@ -241,9 +276,11 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
       if (fallback && override) app.live.publish({ type: "choice", target, choice: override, fallback })
       operations.save(opId, phase, "pending", threadId)
       sent = true
+      current.approval = { startId: opId }
       const result = await rpc.call("turn/start", { ...params, ...override })
       const response = z.object({ turn }).parse(result).turn
       current.turnId = response.id
+      confirm(current, response)
       const receipt = operations.save(opId, phase, "accepted", threadId, response.id)
       if (current.completed?.id !== response.id && app.runtime.current === rpc) {
         app.live.accepted(target, result, input)
@@ -258,7 +295,10 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
       if (sent && known && steering) steering.imageSize -= imageSize
       const state = sent && !known ? "uncertain" : "rejected"
       const receipt = operations.save(opId, phase, state, threadId, sent ? expectedTurnId : undefined)
-      if (current) await release(current)
+      if (current) {
+        invalidate(current)
+        await release(current)
+      }
       if (!sent) throw error
       if (known && expectedTurnId) throw stale()
       if (error instanceof Error && "code" in error && error.code === "runtime_lost" && known) {
@@ -316,6 +356,10 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
   return {
     submit, stop, lookup, choices, choose,
     active: (threadId: string) => work.get(threadId)?.turnId,
+    approvalStart(threadId: string): Start | undefined {
+      const current = work.get(threadId)
+      if (current && current.rpc === app.runtime.current) return current.approval
+    },
     target(threadId: string): Target | undefined {
       const current = work.get(threadId)
       if (current) return { threadId, projectId: current.projectId }

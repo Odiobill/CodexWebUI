@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto"
 import type { FastifyInstance } from "fastify"
 import { z } from "zod"
+import type { Target } from "../../shared/api.js"
+import type { CommandProblem } from "../../shared/command-approval.js"
+import type { NoticeReason } from "../../shared/notices.js"
 import {
   pendingSchema, requestKeySchema, type Decision, type Pending, type RequestEvent, type RequestKey,
 } from "../../shared/events.js"
@@ -13,17 +16,13 @@ const mcp = "mcpServer/elicitation/request"
 const id = z.string().min(1)
 const context = z.looseObject({ threadId: id, turnId: id.nullish() })
 const attribution = context.pick({ threadId: true })
-const refusal = {
-  ambiguousId: "Approval ID reused before native resolution.",
-  trackingFull: "Approval ID tracking limit exceeded.",
-}
 const resolved = requestKeySchema.pick({ threadId: true, requestId: true }).strip()
 const completed = z.object({ threadId: id, turn: z.object({ id }) })
 type Offer = { pending: Pending; command?: Extract<ParsedCommand, { ok: true }> }
 type Entry = Offer & { rpc: Rpc; key: RequestKey; startId?: string }
 type Held = Entry & { timer: NodeJS.Timeout }
 
-function normalize(method: string, key: RequestKey, params: z.infer<typeof context>, active?: string): Offer | undefined {
+function normalize(method: string, key: RequestKey, params: z.infer<typeof context>, active?: string): Offer | CommandProblem | undefined {
   const { threadId, turnId, ...scope } = params
   const base = { ...key, turnId: turnId ?? active ?? null, text: scope.reason ?? "" }
   const decisions = ["accept", "acceptForSession", "decline", "cancel"]
@@ -31,7 +30,7 @@ function normalize(method: string, key: RequestKey, params: z.infer<typeof conte
   switch (method) {
     case "item/commandExecution/requestApproval": {
       const command = parseCommand(scope)
-      if (!command.ok) return
+      if (!command.ok) return command.reason
       const pending = pendingSchema.parse({ ...base, kind: "command", ...command.view })
       return { pending, command }
     }
@@ -151,11 +150,30 @@ export function createRequests(app: FastifyInstance) {
     publish({ type: "pending", pending: entry.pending })
   }
 
-  function rejectContext(rpc: Rpc, key: RequestKey, message = "No matching active conversation") {
+  function warn(reason: NoticeReason, owner: Target | null, suppliedTurn: string | null) {
+    // Never pass through a request key, even though it also satisfies Target.
+    const target = owner && { projectId: owner.projectId, threadId: owner.threadId }
+    const active = target && app.turns.active(target.threadId)
+    const verified = target && (app.turns.approvalStart(target.threadId)?.confirmedTurnId ?? active)
+    const turnId = verified && suppliedTurn === verified && (!active || active === verified) ? verified : null
+    publish({ type: "unsupported", summaryId: randomUUID(),
+      notice: { id: randomUUID(), target, turnId, reason, count: 1, dismissed: false } })
+  }
+
+  function reject(rpc: Rpc, id: RequestKey["requestId"], reason: NoticeReason | null,
+    target: Target | null = null, turnId: string | null = null, cancelMcp = false) {
     if (app.runtime.current !== rpc) return
-    try { rpc.replyError(key.requestId, -32602, message) }
-    catch { rpc.forget?.(key.requestId) }
-    publish({ type: "unsupported", key, message })
+    try {
+      if (cancelMcp) rpc.reply(id, { action: "cancel" })
+      else if (!reason || reason === "unassigned" || reason === "invalidContext" ||
+        reason === "ambiguousId" || reason === "trackingFull") {
+        rpc.replyError(id, -32602, "Invalid request context")
+      } else rpc.replyError(id, -32601, "This request is unsupported in the web UI.")
+    } catch {
+      rpc.forget?.(id)
+      reason = "uncertain"
+    }
+    if (reason) warn(reason, target, turnId)
   }
 
   function unhold(entry: Held) {
@@ -163,7 +181,7 @@ export function createRequests(app: FastifyInstance) {
     held.delete(entry.key.requestId)
   }
 
-  function expire(entry: Entry, reject = false) {
+  function expire(entry: Entry, rejectOpen = false) {
     const id = entry.key.requestId
     const early = held.get(id)
     if (early === entry) unhold(early)
@@ -171,8 +189,11 @@ export function createRequests(app: FastifyInstance) {
       waiting.delete(id)
       publish({ type: "resolved", key: entry.key })
     } else return
-    if (reject) rejectContext(entry.rpc, entry.key)
-    else entry.rpc.forget?.(id)
+    if (rejectOpen) {
+      const target = availableTarget(entry.key.threadId)
+      const owner = target?.projectId === entry.key.projectId ? target : null
+      reject(entry.rpc, id, owner ? "invalidContext" : "unassigned", owner)
+    } else entry.rpc.forget?.(id)
   }
 
   function rejectStart(rpc: Rpc, threadId: string, startId: string) {
@@ -221,6 +242,9 @@ export function createRequests(app: FastifyInstance) {
       return
     }
 
+    if (frame.method === "execCommandApproval" || frame.method === "applyPatchApproval") {
+      return reject(rpc, frame.id, "unassigned")
+    }
     const approval = frame.method === "item/commandExecution/requestApproval" ||
       frame.method === "item/fileChange/requestApproval" || frame.method === "item/permissions/requestApproval"
     const params = context.safeParse(frame.params).data
@@ -228,30 +252,22 @@ export function createRequests(app: FastifyInstance) {
     const threadId = params?.threadId ?? (approval ? attribution.safeParse(frame.params).data?.threadId : undefined)
     const claim = approval && threadId ? claimApproval(rpc, threadId, frame.id) : "ok"
     const target = threadId && availableTarget(threadId)
-    if (!target) {
-      rpc.replyError(frame.id, -32602, "No matching active conversation")
-      return
-    }
-    const key = { ...target, generation: rpc.generation, requestId: frame.id, token: randomUUID() }
-    if (claim !== "ok") return rejectContext(rpc, key, refusal[claim])
-    if (!params) return rejectContext(rpc, key)
+    if (!target) return reject(rpc, frame.id, approval ? "unassigned" : null)
+    if (!params) return reject(rpc, frame.id, claim === "ok" ? "invalidContext" : claim, target)
     const active = app.turns.active(params.threadId)
     const start = approval ? app.turns.approvalStart(params.threadId) : undefined
+    if (claim !== "ok") return reject(rpc, frame.id, claim, target, params.turnId)
     if (approval) {
       if (!start || !params.turnId || (start.confirmedTurnId && start.confirmedTurnId !== params.turnId) ||
-        (active && active !== params.turnId)) return rejectContext(rpc, key)
+        (active && active !== params.turnId)) return reject(rpc, frame.id, "invalidContext", target)
     } else if (params.turnId && active && params.turnId !== active) {
-      rpc.replyError(frame.id, -32602, "No matching active conversation")
-      return
+      return reject(rpc, frame.id, null)
     }
-    let parsed: Offer | undefined
+    const key = { ...target, generation: rpc.generation, requestId: frame.id, token: randomUUID() }
+    let parsed: ReturnType<typeof normalize>
     try { parsed = normalize(frame.method, key, params, active) } catch { /* Unsupported schema */ }
-    if (!parsed) {
-      const message = "This request is unsupported in the web UI and was cancelled."
-      publish({ type: "unsupported", key, message })
-      if (frame.method === mcp) rpc.reply(frame.id, { action: "cancel" })
-      else rpc.replyError(frame.id, -32601, message)
-      return
+    if (!parsed || typeof parsed === "string") {
+      return reject(rpc, frame.id, parsed ?? "unsupportedRequest", target, params.turnId, frame.method === mcp)
     }
     const entry = { ...parsed, key, rpc, startId: start?.startId }
     if (start && !start.confirmedTurnId) {
@@ -282,6 +298,7 @@ export function createRequests(app: FastifyInstance) {
       entry.rpc.reply(key.requestId, result)
     } catch {
       entry.rpc.forget?.(key.requestId)
+      warn("uncertain", entry.key, entry.pending.turnId)
       throw new HistoryError(503, "Delivery uncertain. Check the conversation.")
     } finally {
       publish({ type: "resolved", key })

@@ -42,6 +42,14 @@ const complete = (status = "completed") => notify("turn/completed", { threadId: 
 function ask(method = "item/fileChange/requestApproval") {
   emit({ kind: "request", method, id: 1, params: { threadId: a.threadId, turnId, itemId: "file", startedAtMs: 1 } })
 }
+function missingList(id = 1) {
+  emit({ kind: "request", method: "item/commandExecution/requestApproval", id, params: {
+    threadId: a.threadId, turnId, itemId: "private-sentinel", startedAtMs: 1, command: "private-sentinel",
+  } })
+}
+async function postDismiss(payload: object, h = headers) {
+  return (await app.inject({ url: "/api/notices/dismiss", method: "POST", headers: h, payload })).statusCode
+}
 async function submit(target = a) {
   expect(await app.turns.submit({ ...target, text: "start", opId: randomUUID() })).toMatchObject({ state: "accepted" })
 }
@@ -228,6 +236,98 @@ it("acknowledges only the named completion across devices when read markers race
   expect(phone.frames.map(f => f.seq)).toEqual(phone.frames.map((_, i) => phone.frames[0].seq + i))
 })
 
+it("dismisses exactly one retained warning across sessions", async () => {
+  const firstHeaders = session(), secondHeaders = session()
+  const devices = [await connect(firstHeaders), await connect(secondHeaders)]
+  const answer = vi.spyOn(child, "reply")
+  const error = vi.spyOn(child, "replyError")
+  await submit()
+  missingList()
+  complete()
+  const initial = await snapshot()
+  expect(JSON.stringify(initial.notices)).not.toContain("private-sentinel")
+  expect(initial.notices).toMatchObject([{ id: expect.any(String), target: a, turnId, reason: "missingChoices", dismissed: false }])
+  const { id, target } = initial.notices[0]
+  const dismiss = (h: typeof headers) => postDismiss({ id, target }, h)
+  expect(await Promise.all([dismiss(firstHeaders), dismiss(secondHeaders)])).toEqual([204, 204])
+  expect((await snapshot()).notices).toEqual([{ ...initial.notices[0], dismissed: true }])
+  expect((await snapshot()).unread).toEqual(initial.unread)
+  expect(initial.unread).toEqual([{ ...a, turnId }])
+  const after = await snapshot()
+  expect(after.seq).toBe(initial.seq + 1)
+  for (const device of devices) {
+    await vi.waitFor(() => expect(device.frames.at(-1)?.seq).toBe(after.seq))
+    expect(device.frames.filter(f => f.change.type === "noticeDismissed").map(f => f.change)).toEqual([{ type: "noticeDismissed", id }])
+    expect(JSON.stringify(device.frames)).not.toContain("private-sentinel")
+  }
+  expect(error).toHaveBeenCalledOnce()
+  expect(answer).not.toHaveBeenCalled()
+})
+
+it("checks dismissal security, exact targets and registration even offline", async () => {
+  await submit()
+  missingList()
+  complete()
+  app.live.read(a, turnId)
+  const initial = await snapshot()
+  expect(initial.notices[0].dismissed).toBe(false)
+  const id = initial.notices[0].id
+  const input = { id, target: a }
+  expect(await postDismiss(input, { ...headers, cookie: "" })).toBe(401)
+  expect(await postDismiss(input, { ...headers, origin: origin + ".evil" })).toBe(403)
+  expect(await postDismiss(input, { ...headers, "x-csrf-token": "invalid" })).toBe(403)
+  for (const body of [{ id }, { id: "invalid", target: a }, { ...input, extra: true }, { id, target: { ...a, extra: true } }]) {
+    expect(await postDismiss(body)).toBe(400)
+  }
+  for (const target of [null, b, { ...a, projectId: c.projectId }]) expect(await postDismiss({ id, target })).toBe(409)
+  expect(await postDismiss({ ...input, id: randomUUID() })).toBe(409)
+  rpc = null
+  emit({ kind: "exit" })
+  const projects = app.projects.list()
+  const list = vi.spyOn(app.projects, "list").mockReturnValueOnce([])
+  expect(await postDismiss(input)).toBe(409)
+  list.mockReturnValue(projects.map(p => ({ ...p, available: false })))
+  expect((await app.live.snapshot()).notices).toEqual(initial.notices)
+  expect(await postDismiss(input)).toBe(204)
+  expect((await app.live.snapshot()).notices[0].dismissed).toBe(true)
+})
+
+it("replays overflow and dismissal during a slow snapshot without clearing a newer count", async () => {
+  await submit()
+  const loaded = Promise.withResolvers<{ items: Turn[]; next: null }>()
+  const read = vi.spyOn(app.history, "read").mockReturnValueOnce(loaded.promise)
+  const result = snapshot()
+  await vi.waitFor(() => expect(read).toHaveBeenCalled())
+  for (let id = 1; id <= 65; id++) missingList(id)
+  const stale = (await snapshot()).notices[0]
+  expect(stale).toMatchObject({ reason: "overflow", count: 2 })
+  missingList(66)
+  expect(await postDismiss({ id: stale.id, target: null })).toBe(409)
+  const summary = (await snapshot()).notices[0]
+  expect(summary).toMatchObject({ count: 3, dismissed: false })
+  expect(await postDismiss({ id: summary.id, target: a })).toBe(409)
+  expect(await postDismiss({ id: summary.id, target: null })).toBe(204)
+  loaded.resolve({ items: [], next: null })
+  const replay = await result
+  expect(replay.notices[0]).toEqual({ ...summary, dismissed: true })
+  expect(replay.notices).toEqual((await snapshot()).notices)
+})
+
+it("keeps notices on child replacement but starts a fresh service without them", async () => {
+  await submit()
+  missingList()
+  complete()
+  const initial = await snapshot()
+  expect(initial.notices).toHaveLength(1)
+  rpc = { ...child, generation: "next" }
+  emit({ kind: "exit" })
+  expect((await snapshot()).notices).toEqual(initial.notices)
+  await app.close()
+  app = buildApp(readConfig({ ORIGIN: origin, STATE_DIR: join(root, "state") }), db)
+  expect((await app.live.snapshot()).notices).toEqual([])
+  expect(await postDismiss({ id: initial.notices[0].id, target: a })).toBe(409)
+})
+
 it("keeps early terminal states and unsupported explanations after release", async () => {
   early = true
   await submit()
@@ -238,7 +338,7 @@ it("keeps early terminal states and unsupported explanations after release", asy
   ask("unsupported")
   complete("failed")
   const state = await snapshot()
-  expect(state.notices[0].message).toContain("unsupported")
+  expect(state.notices[0]).toMatchObject({ reason: "unsupportedRequest", target: a, turnId })
   expect(state.turns.items[0].state).toBe("failed")
 })
 

@@ -3,6 +3,7 @@ import Markdown, { type Components } from "react-markdown"
 import { Check, Copy, LoaderCircle, Terminal } from "lucide-react"
 import { imageBytes, type Item, type Target } from "../shared/api"
 import { sameTarget, unreadTurnId, type LiveTurn, type Snapshot } from "../shared/events"
+import { noticeText } from "../shared/notices"
 import { ApiError, message, request } from "./client"
 import { Logo } from "./Navigation"
 import { RequestForm, type RequestProps } from "./RequestForm"
@@ -196,8 +197,8 @@ function Transcript({ workspace, target, snapshot, covered }: ConversationProps 
         </section>
       })}
       {pending.filter(p => !turns.items.some(t => t.id === p.turnId)).map(prompt)}
-      {snapshot.notices.filter(n => sameTarget(n.key, target)).map(n =>
-        <p key={n.key.token} className="warning">{n.message}</p>)}
+      {snapshot.notices.filter(n => sameTarget(n.target, target)).map(n =>
+        <p key={n.id} className="warning">{noticeText(n)}</p>)}
       {delivery && !pending.some(p => p.token === delivery.token) && <p role="status">{delivery.message}</p>}
       {error && <p role="alert">{error}</p>}
     </div>

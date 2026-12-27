@@ -4,6 +4,7 @@ import type { FastifyInstance } from "fastify"
 import { WebSocket, WebSocketServer } from "ws"
 import { z } from "zod"
 import { turnSchema, type Send, type Target } from "../shared/api.js"
+import type { dismissSchema } from "../shared/notices.js"
 import {
   applyEnvelope, overlayTurn, sameTarget, siblingWarning, snapshotSchema, unreadTurnId,
   type Change, type Envelope, type LiveSummary, type LiveTurn, type Snapshot,
@@ -120,6 +121,15 @@ export function createLive(app: FastifyInstance, db: DatabaseSync, origin: strin
       throw new HistoryError(409, "Result changed. Refresh the conversation.")
     }
     publish({ type: "read", target, turnId })
+  }
+
+  function dismiss({ id, target }: z.infer<typeof dismissSchema>): void {
+    const notice = state.notices.find(n => n.id === id)
+    if (!notice || (target ? !sameTarget(notice.target, target) : notice.target !== null) ||
+      (target && !app.projects.list().some(p => p.id === target.projectId))) {
+      throw new HistoryError(409, "Warning changed. Refresh the conversation.")
+    }
+    if (!notice.dismissed) publish({ type: "noticeDismissed", id })
   }
 
   const timer = setInterval(() => { sync(); broadcast() }, 1000).unref()
@@ -309,5 +319,5 @@ export function createLive(app: FastifyInstance, db: DatabaseSync, origin: strin
     }
   }
 
-  return { publish, snapshot, read, accepted }
+  return { publish, snapshot, read, accepted, dismiss }
 }

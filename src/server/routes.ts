@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite"
 import { createOperations } from "./operations.js"
 import { answerSchema, readSchema, snapshotQuerySchema } from "../shared/events.js"
+import { dismissSchema } from "../shared/notices.js"
 import { createLive } from "./live.js"
 import { createRequests } from "./codex/requests.js"
 import { createTurns } from "./codex/turns.js"
@@ -109,6 +110,12 @@ export function installHistory(app: FastifyInstance, db: DatabaseSync, origin: s
       const { turnId, ...target } = input.data
       await app.projects.requireProject(target.projectId)
       app.live.read(target, turnId)
+      return reply.code(204).send()
+    })
+    routes.post("/api/notices/dismiss", async (request, reply) => {
+      const input = dismissSchema.safeParse(request.body)
+      if (!input.success) throw new HistoryError(400, "Invalid warning dismissal")
+      app.live.dismiss(input.data)
       return reply.code(204).send()
     })
     routes.post("/api/answers", async request => {

@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { appendNotice, noticeSchema } from "./notices.js"
 import { commandSelectionSchema, commandViewSchema, permissionsSchema } from "./command-approval.js"
 import { choiceSchema, itemSchema, pageSchema, projectSchema, receiptSchema, summarySchema, targetSchema, turnSchema, type Item, type Target } from "./api.js"
 
@@ -61,7 +62,7 @@ export type Pending = z.infer<typeof pendingSchema>
 export const requestEventSchema = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("pending"), pending: pendingSchema }),
   z.strictObject({ type: z.literal("resolved"), key: requestKeySchema }),
-  z.strictObject({ type: z.literal("unsupported"), key: requestKeySchema, message: z.string() }),
+  z.strictObject({ type: z.literal("unsupported"), notice: noticeSchema, summaryId: z.uuid() }),
 ])
 export type RequestEvent = z.infer<typeof requestEventSchema>
 
@@ -87,6 +88,7 @@ const prediction = z.strictObject({ target, sourceTurnId: id, text: id })
 const choiceChange = z.strictObject({ type: z.literal("choice"), target, choice: choiceSchema, fallback: z.boolean().optional() })
 export const changeSchema = z.discriminatedUnion("type", [
   ...requestEventSchema.options,
+  z.strictObject({ type: z.literal("noticeDismissed"), id: z.uuid() }),
   choiceChange,
   prediction.extend({ type: z.literal("prediction") }),
   z.strictObject({ type: z.literal("runtime"), runtime: runtimeSchema }),
@@ -107,7 +109,7 @@ export const snapshotSchema = z.strictObject({
   unread: z.array(readSchema),
   next: z.record(id, z.string().nullable()), turns: pageSchema(liveTurnSchema),
   partials: z.array(target.extend({ turn: liveTurnSchema })), pending: z.array(pendingSchema),
-  notices: z.array(requestEventSchema.options[2]), runtime: runtimeSchema, warning: z.string().nullable(),
+  notices: z.array(noticeSchema).max(64), runtime: runtimeSchema, warning: z.string().nullable(),
 })
 export type Snapshot = z.infer<typeof snapshotSchema>
 
@@ -184,11 +186,13 @@ function applyChange(state: Snapshot, change: Change): Snapshot {
       const selected = !state.target || registered(state.target)
       return { ...state, projects: change.projects, summaries: state.summaries.filter(registered),
         unread: state.unread.filter(registered),
-        partials: state.partials.filter(registered), notices: state.notices.filter(n => registered(n.key)),
+        partials: state.partials.filter(registered), notices: state.notices.filter(n => !n.target || registered(n.target)),
         target: selected ? state.target : null, turns: selected ? state.turns : { items: [], next: null } }
     }
     case "unsupported":
-      return { ...state, notices: [...state.notices.slice(-63), change] }
+      return { ...state, notices: appendNotice(state.notices, change.notice, change.summaryId) }
+    case "noticeDismissed":
+      return { ...state, notices: state.notices.map(n => n.id === change.id ? { ...n, dismissed: true } : n) }
     case "pending":
     case "resolved": {
       const key = change.type === "pending" ? change.pending : change.key

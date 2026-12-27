@@ -8,6 +8,7 @@ import { createApprovalIds } from "../../src/server/codex/approval-ids.js"
 import { Runtime, type Rpc, type Frame } from "../../src/server/codex/transport.js"
 import { readConfig } from "../../src/server/config.js"
 import { openStore } from "../../src/server/store.js"
+import type { RequestEvent } from "../../src/shared/events.js"
 
 import { networkScope, pwdScope } from "../fixtures/approval.js"
 const origin = "https://example.test"
@@ -28,6 +29,11 @@ const mcp = "mcpServer/elicitation/request"
 const form = { threadId, serverName: "CrossReview", message: "Proceed?", mode: "form",
   requestedSchema: { type: "object", properties: { consent: { type: "boolean", default: false } }, required: ["consent"] } }
 const ask = (method = mcp, params: object = form, id: number | string = 1) => emit({ kind: "request", method, params, id })
+function warnings() {
+  const notices: Extract<RequestEvent, { type: "unsupported" }>[] = []
+  app.requests.subscribe(event => { if (event.type === "unsupported") notices.push(event) })
+  return notices
+}
 function key(requestId: string | number = 1) {
   const request = app.requests.pending().find(p => p.requestId === requestId)!
   const { generation, threadId, projectId, token } = request
@@ -205,24 +211,37 @@ it("rejects invalid scope and expires only the matching turn", async () => {
 })
 
 it("explains unsupported requests and explicitly cancels unsupported forms", () => {
-  const notify = vi.fn()
-  app.requests.subscribe(notify)
+  const events = warnings()
   ask(mcp, { threadId, serverName: "CrossReview", message: "Proceed?", mode: "url",
     url: "https://example.test/confirm", elicitationId: "confirm" })
   expect(rpc.reply).toHaveBeenCalledWith(1, { action: "cancel" })
-  expect(notify).toHaveBeenCalledWith(expect.objectContaining({ type: "unsupported", message: expect.any(String) }))
+  expect(events).toMatchObject([{ notice: { reason: "unsupportedRequest", target: { projectId, threadId } } }])
   ask("future", common, 2)
-  expect(rpc.replyError).toHaveBeenCalled()
+  expect(rpc.replyError.mock.calls).toEqual([[2, -32601, expect.any(String)]])
+  expect(events[1].notice.reason).toBe("unsupportedRequest")
   expect(app.requests.pending()).toEqual([])
 })
 
 it("never retries a failed write", async () => {
+  const events = warnings()
   ask()
   const original = key()
   rpc.reply.mockImplementation(() => { throw new Error("private") })
   expect(await post({ action: "cancel" })).toBe(503)
   expect(await post({ action: "cancel" }, original)).toBe(409)
   expect(rpc.reply).toHaveBeenCalledTimes(1)
+  expect(events).toMatchObject([{ notice: { reason: "uncertain", target: { projectId, threadId }, turnId: "turn" } }])
+})
+
+it("keeps an unverified early MCP turn out of a delivery warning", async () => {
+  vi.mocked(app.turns.active).mockReturnValue(undefined)
+  vi.mocked(app.turns.approvalStart).mockReturnValue({ startId: "start" })
+  const events = warnings()
+  ask(mcp, { ...form, turnId: "private-sentinel" })
+  rpc.reply.mockImplementation(() => { throw new Error("private-sentinel") })
+  expect(await post({ action: "cancel" })).toBe(503)
+  expect(events).toMatchObject([{ notice: { reason: "uncertain", target: { projectId, threadId }, turnId: null } }])
+  expect(JSON.stringify(events)).not.toContain("private-sentinel")
 })
 
 function realTurns() {
@@ -291,6 +310,7 @@ it.each(["notification", "response"])("holds approvals only during the matching 
 it.each(["resolved", "completed", "terminal response", "mismatch", "rejected", "exit", "timeout"])(
   "never resurrects a held approval (%s)", async end => {
     const { receipt, response } = await deferredStart()
+    const events = warnings()
     vi.useFakeTimers()
     ask(command, { ...common, ...pwdScope })
     expect(app.requests.pending()).toEqual([])
@@ -310,6 +330,7 @@ it.each(["resolved", "completed", "terminal response", "mismatch", "rejected", "
     expect(rpc.reply).not.toHaveBeenCalled()
     if (["mismatch", "timeout", "rejected"].includes(end)) {
       expect(rpc.replyError.mock.calls).toEqual([[1, -32602, expect.any(String)]])
+      expect(events).toMatchObject([{ notice: { reason: "invalidContext", turnId: null } }])
     } else expect(rpc.replyError).not.toHaveBeenCalled()
   })
 
@@ -376,12 +397,11 @@ it("does not promote from a notification conflicting with a statusless response"
 })
 
 it("warns about a mismatched approval after confirmation", () => {
-  const events = vi.fn()
-  app.requests.subscribe(events)
+  const events = warnings()
   ask(command, { ...common, ...pwdScope, turnId: "other" })
   expect(app.requests.pending()).toEqual([])
   expect(rpc.replyError.mock.calls).toEqual([[1, -32602, expect.any(String)]])
-  expect(events).toHaveBeenCalledWith(expect.objectContaining({ type: "unsupported" }))
+  expect(events).toMatchObject([{ notice: { reason: "invalidContext", target: { projectId, threadId }, turnId: null } }])
 })
 
 it.each(["request", "session", "start", "turn"])("expires while membership is being checked (%s)", async expired => {
@@ -448,6 +468,55 @@ it("accepts only validated fields on simple OpenAI MCP forms", async () => {
   expect(await post({ action: "accept", values: { answer: "A", code: "123" } })).toBe(200)
 })
 
+it.each([
+  [{}, "missingChoices"],
+  [{ availableDecisions: null }, "missingChoices"],
+  [{ availableDecisions: [] }, "missingChoices"],
+  [{ availableDecisions: "accept" }, "invalidChoices"],
+  [{ availableDecisions: ["accept", "private-sentinel"] }, "invalidChoices"],
+  [{ additionalPermissions: { unknown: true } }, "unsupportedScope"],
+  [{ kind: "writeStdin" }, "terminalInput"],
+  [{ kind: "humanCommand" }, "humanCheckpoint"],
+] as const)("rejects an incompatible command once with fixed warning %j → %s", (fields, reason) => {
+  const events = warnings()
+  const log = vi.spyOn(console, "error")
+  ask(command, { ...common, command: "private-sentinel", reason: "private-sentinel", cwd: "/private-sentinel",
+    approvalId: "private-sentinel", ...fields }, "private-sentinel")
+  expect(rpc.replyError.mock.calls).toEqual([["private-sentinel", -32601, expect.any(String)]])
+  expect(rpc.reply).not.toHaveBeenCalled()
+  expect(app.requests.pending()).toEqual([])
+  expect(events).toMatchObject([{ notice: { reason, target: { projectId, threadId }, turnId: "turn", dismissed: false, count: 1 } }])
+  expect(JSON.stringify([events, log.mock.calls, rpc.replyError.mock.calls[0][2]])).not.toContain("private-sentinel")
+})
+
+it.each([
+  ["execCommandApproval", { conversationId: threadId }],
+  ["applyPatchApproval", { conversationId: threadId, threadId }],
+  [command, { ...common, threadId: "private-sentinel" }],
+  ["item/fileChange/requestApproval", { turnId: "turn" }],
+  ["item/permissions/requestApproval", {}],
+] as const)("warns at service level for unassignable %s", (method, params) => {
+  const events = warnings()
+  ask(method, { ...params, reason: "private-sentinel" })
+  expect(app.requests.pending()).toEqual([])
+  expect(rpc.reply).not.toHaveBeenCalled()
+  expect(rpc.replyError.mock.calls).toEqual([[1, -32602, expect.any(String)]])
+  expect(events).toMatchObject([{ notice: { target: null, turnId: null, reason: "unassigned" } }])
+  expect(JSON.stringify(events)).not.toContain("private-sentinel")
+})
+
+it("releases a failed rejection write and reports uncertainty without retry or diagnostics", () => {
+  const log = vi.spyOn(console, "error")
+  const events = warnings()
+  rpc.replyError.mockImplementation(() => { throw new Error("private-sentinel") })
+  ask(command, { ...common, command: "pwd" })
+  expect(rpc.replyError).toHaveBeenCalledOnce()
+  expect(rpc.forget.mock.calls).toEqual([[1]])
+  expect(app.requests.pending()).toEqual([])
+  expect(events).toMatchObject([{ notice: { target: { projectId, threadId }, turnId: "turn", reason: "uncertain" } }])
+  expect(JSON.stringify([events, log.mock.calls])).not.toContain("private-sentinel")
+})
+
 const approve = { action: "command", index: 0 }
 const pwd = { ...common, ...pwdScope }
 const resolveRequest = (thread = threadId, requestId: string | number = 1, source = rpc) =>
@@ -486,12 +555,14 @@ it("retains a retired turn's identity without native resolution", () => {
 })
 
 it("retains a failed write's identity", async () => {
+  const events = warnings()
   ask(command, pwd)
   rpc.reply.mockImplementationOnce(() => { throw new Error("private") })
   expect(await post(approve)).toBe(503)
   ask(command, pwd)
   expect(app.requests.pending()).toEqual([])
   expect(rpc.replyError).toHaveBeenCalledWith(1, -32602, expect.any(String))
+  expect(events.map(e => e.notice.reason)).toEqual(["uncertain", "ambiguousId"])
 })
 
 it.each([
@@ -569,10 +640,10 @@ it("never evicts unresolved identities to admit another", () => {
 it("keeps existing controls and unrelated requests usable after tracking overflow", async () => {
   ask(command, pwd)
   for (let id = 2; id <= 1024; id++) ask(command, { ...pwd, turnId: "other" }, id)
-  const events = vi.fn()
-  app.requests.subscribe(events)
+  const events = warnings()
   ask(command, pwd, 1025)
-  expect(events).toHaveBeenCalledWith(expect.objectContaining({ type: "unsupported" }))
+  expect(events).toMatchObject([{ notice: { reason: "trackingFull", target: { projectId, threadId }, turnId: "turn" } }])
+  expect(rpc.replyError).toHaveBeenLastCalledWith(1025, -32602, expect.any(String))
   expect(await post(approve)).toBe(200)
   resolveRequest()
   ask(command, pwd, 1025)

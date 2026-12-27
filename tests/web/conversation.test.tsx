@@ -160,10 +160,14 @@ it.each(["deny", "allow"])("reviews the exact network %s rule and reconciles sta
   const host = "packages.example.test"
   const ws = workspace({ pending: [{ ...command, scope: { ...command.scope, networkApprovalContext: { host, protocol: "https" } },
     options: [{ kind: "network", host, action: "deny" }, { kind: "network", host, action: "allow" }],
-  }], notices: [{ type: "unsupported", key, message: "Unsupported request" }] })
+  }], notices: [
+    { id: crypto.randomUUID(), target, turnId: "result", reason: "missingChoices", count: 1, dismissed: true },
+    { id: crypto.randomUUID(), target: null, turnId: null, reason: "unassigned", count: 1, dismissed: false },
+    { id: crypto.randomUUID(), target: { ...target, projectId: "other" }, turnId: "result", reason: "missingChoices", count: 1, dismissed: false },
+  ] })
   render(<Conversation target={target} workspace={ws} />)
   expect(screen.getByText("Directory · /tmp/example")).toBeVisible()
-  expect(screen.getByText("Unsupported request")).toBeVisible()
+  expect(screen.getByText(/Codex didn’t specify which decisions are available/)).toBeVisible()
   expect(screen.getByText(/https · packages.example.test/)).toBeVisible()
   click(`Review ${action} rule for ${host}`)
   expect(fetch).not.toHaveBeenCalled()

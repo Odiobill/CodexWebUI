@@ -144,6 +144,32 @@ it("offers a model refresh when a draft has a local choice and discovery fails",
   expect(posts).toEqual([])
 })
 
+it.each(["failed", "changed"])("checks the latest local selection after a %s reconnect catalog request", async result => {
+  const { push } = await open(true)
+  const model = await screen.findByLabelText("Model")
+  type("pending text")
+  push({ type: "runtime", runtime: { generation: null, message: "Offline" } })
+  expect(model).toBeDisabled()
+  const pending = Promise.withResolvers<Response>()
+  const fetch = vi.spyOn(globalThis, "fetch").mockReturnValueOnce(pending.promise)
+  push({ type: "runtime", runtime: { generation: "next", message: "Ready" } })
+  expect(fetch).toHaveBeenCalledWith("/api/models?projectId=p", expect.anything())
+  fetch.mockRestore()
+  expect(model).toBeEnabled()
+  fireEvent.change(model, { target: { value: "custom" } })
+  if (result === "failed") {
+    pending.resolve(Response.json({}, { status: 503 }))
+    fireEvent.click(await screen.findByRole("button", { name: "Refresh models" }))
+    expect(await screen.findByLabelText("Model")).toHaveValue("custom")
+  } else {
+    pending.resolve(Response.json({ models: [rows[0]], effective: defaults, fallback: false }))
+    expect(await screen.findByText(/unavailable/i)).toBeVisible()
+    expect(screen.getByLabelText("Model")).toHaveValue("standard")
+  }
+  expect(input()).toHaveValue("pending text")
+  expect(posts).toEqual([])
+})
+
 it("keeps IME input when a prediction arrives during composition", async () => {
   async function composeThenPredict(text: string) {
     const { predict } = await open()

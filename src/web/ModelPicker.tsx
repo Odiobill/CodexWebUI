@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useEffectEvent, useRef, useState } from "react"
 import { ChevronDown, Gauge } from "lucide-react"
 import { modelOptionsSchema, type Choice, type ModelOptions } from "../shared/api"
 import type { Snapshot } from "../shared/events"
@@ -19,10 +19,20 @@ const label = (effort: string) => effort === "xhigh" ? "Extra high" : effort[0].
 
 export function ModelPicker({ projectId, threadId, ready, busy, update, local, select, saving }: PickerProps) {
   const [options, setOptions] = useState<ModelOptions>()
+  const [discoveryFailed, setDiscoveryFailed] = useState(false)
   const [error, setError] = useState("")
   const [retry, setRetry] = useState(0)
   const [unavailable, setUnavailable] = useState(false)
   const version = useRef(0)
+
+  // The previous controls remain usable while reconnecting. Validate the
+  // selection at response time, including edits made during the request.
+  const checkSelection = useEffectEvent((next: ModelOptions) => {
+    if (local && !next.models.some(m => m.model === local.model && m.efforts.includes(local.effort))) {
+      select()
+      setUnavailable(true)
+    }
+  })
 
   useEffect(() => {
     if (!ready) return
@@ -34,15 +44,13 @@ export function ModelPicker({ projectId, threadId, ready, busy, update, local, s
       if (abort.signal.aborted || id !== version.current) return
       const next = modelOptionsSchema.parse(data)
       setOptions(next)
+      setDiscoveryFailed(false)
       setError("")
-      if (local && !next.models.some(m => m.model === local.model && m.efforts.includes(local.effort))) {
-        select()
-        setUnavailable(true)
-      }
+      checkSelection(next)
     }).catch(() => {
       if (abort.signal.aborted || id !== version.current) return
       setOptions(undefined)
-      if (local) setError("Could not check the selected model.")
+      setDiscoveryFailed(true)
     })
     return () => abort.abort()
   }, [projectId, threadId, update, ready, retry])
@@ -63,7 +71,8 @@ export function ModelPicker({ projectId, threadId, ready, busy, update, local, s
     } finally { saving(false) }
   }
 
-  const alert = error && <div className="delivery picker-note" role="alert">{error}{" "}
+  const problem = discoveryFailed && local ? "Could not check the selected model." : error
+  const alert = problem && <div className="delivery picker-note" role="alert">{problem}{" "}
     <button disabled={!ready || busy} onClick={() => setRetry(retry + 1)}>Refresh models</button>
   </div>
   if (!options) return alert || null

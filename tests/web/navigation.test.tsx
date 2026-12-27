@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import type { Envelope, Snapshot } from "../../src/shared/events"
 import { App } from "../../src/web/App"
+import { setNonce } from "../../src/web/client"
 
 const target = { projectId: "p", threadId: "t" }
 const project = { id: "p", name: "Gateway", path: "/srv/gateway", available: true }
@@ -46,7 +47,7 @@ beforeEach(() => {
   handle = () => undefined
   data = {
     generation: "g", seq: 7, target: null, projects: [project], summaries: [row],
-    next: { p: null }, turns: { items: [], next: null }, partials: [], pending: [], notices: [],
+    next: { p: null }, turns: { items: [], next: null }, partials: [], pending: [], notices: [], unread: [],
     runtime: { generation: "g", message: "Connected" }, warning: null,
   }
   HTMLDialogElement.prototype.showModal = function () { this.open = true }
@@ -80,6 +81,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  setNonce()
   vi.unstubAllGlobals()
   requests.length = sockets.length = 0
   localStorage.clear()
@@ -199,6 +201,7 @@ it("keeps attention visible on the closed phone drawer and collapsed folders and
   render(<App />)
   const toggle = await button("Projects and chats")
   await within(toggle).findByLabelText("Waiting for input")
+  expect(toggle).toHaveAccessibleDescription("Waiting for input")
   await user.click(toggle)
   expect(screen.getByRole("button", { name: "Close sidebar" })).toHaveFocus()
   const folder = within(screen.getByRole("complementary")).getByRole("button", { name: "Gateway" })
@@ -362,4 +365,70 @@ it("ignores an empty device ID before making a snapshot request", async () => {
   render(<App />)
   await screen.findByRole("heading", { name: "Choose a project" })
   expect(snapshots().map(r => r.url)).toEqual(["/api/snapshot"])
+})
+
+it("shows off-page unread results on the phone, folder and older page until another device reads them", async () => {
+  mobile = true
+  data.summaries = []
+  data.next.p = "older"
+  data.unread = [{ ...target, turnId: "done" }]
+  const older = { ...target, title: "Backups", state: "idle", updatedAt: 123 }
+  handle = url => url.endsWith("/threads/search") ? Response.json({ items: [older], next: null }) : undefined
+  render(<App />)
+  await screen.findByRole("heading", { name: "Choose a project" })
+  const toggle = await button("Projects and chats")
+  expect(toggle).toHaveAccessibleDescription("Unread result")
+  fireEvent.click(toggle)
+  const folder = within(screen.getByRole("complementary")).getByRole("button", { name: "Gateway" })
+  fireEvent.click(folder)
+  expect(within(folder).getByLabelText("Unread result")).toBeVisible()
+  fireEvent.click(folder)
+  await waitFor(() => expect(snapshots()).toHaveLength(2))
+  await click("Load older chats in Gateway")
+  expect(await button(/Backups.*Unread result/)).toBeVisible()
+  act(() => sockets[0].emit({ generation: "g", seq: 8, change: { type: "read", target, turnId: "done" } }))
+  expect(screen.queryByLabelText("Unread result")).toBeNull()
+  await click("Close sidebar")
+  expect(await button("Projects and chats")).not.toHaveAccessibleDescription("Unread result")
+})
+
+it("applies the newest unread marker when a paginated response races a read", async () => {
+  const { useWorkspace } = await import("../../src/web/workspace")
+  setNonce(session.csrfToken)
+  const delay = Promise.withResolvers<Response>()
+  data.summaries = []
+  data.next.p = "older"
+  data.unread = [{ ...target, turnId: "done" }]
+  handle = url => url.endsWith("/threads/search") ? delay.promise : undefined
+  const view = renderHook(() => useWorkspace(target))
+  await waitFor(() => expect(view.result.current.connection).toBe("connected"))
+  const paging = view.result.current.loadThreads("p")
+  act(() => sockets[0].emit({ generation: "g", seq: 8, change: { type: "read", target, turnId: "done" } }))
+  await act(async () => {
+    delay.resolve(Response.json({ items: [{ ...target, title: "Backups", state: "idle", updatedAt: 123 }], next: null }))
+    await paging
+  })
+  expect(view.result.current.snapshot?.unread).toEqual([])
+  expect(view.result.current.snapshot?.summaries[0]).toMatchObject({ unread: false })
+  act(() => sockets[0].emit({ generation: "g", seq: 9, change: { type: "turn", target,
+    turn: { id: "new", items: [], state: "completed" }, updatedAt: 124 } }))
+  expect(view.result.current.snapshot?.unread).toEqual([{ ...target, turnId: "new" }])
+  expect(view.result.current.snapshot?.summaries[0]).toMatchObject({ unread: true, unreadTurnId: "new" })
+})
+
+it("keeps the stale banner and disables changes until the reconnect snapshot finishes", async () => {
+  mobile = true
+  render(<App />)
+  await screen.findByRole("heading", { name: "Choose a project" })
+  const delay = Promise.withResolvers<Response>()
+  handle = url => url.startsWith("/api/snapshot") ? delay.promise : undefined
+  act(() => sockets[0].close())
+  await screen.findByText(/stale/i)
+  fireEvent(window, new Event("online"))
+  await waitFor(() => expect(snapshots()).toHaveLength(2))
+  expect(screen.getByText(/stale/i)).toBeVisible()
+  expect(await button("Add project")).toBeDisabled()
+  await act(async () => delay.resolve(Response.json(data)))
+  expect(screen.queryByText(/stale/i)).toBeNull()
+  expect(await button("Add project")).toBeEnabled()
 })

@@ -473,3 +473,32 @@ it("keeps the first completion when native history is empty in the same second",
     expect(result.turns.items[0]).toMatchObject({ id: turnId, state: "completed", items: [{ text: "done" }] })
   }
 })
+
+it("keeps off-page completion IDs through refresh, a live handoff and a read on another device", async () => {
+  vi.spyOn(app.history, "list").mockImplementation(async id => id === a.projectId ? {
+    items: [{ ...b, title: "Another chat", state: "idle", updatedAt: 1000 }], next: "older",
+  } : { items: [], next: null })
+  await submit()
+  complete()
+  const initial = await snapshot()
+  expect(initial.summaries.map(row => row.threadId)).toEqual(["b"])
+  expect(initial.unread).toEqual([{ ...a, turnId: "one" }])
+  expect((await app.live.snapshot()).unread).toEqual(initial.unread)
+  const phone = await connect()
+  const { applyEnvelope } = await import("../../src/shared/events.js")
+  turnId = "two"
+  await submit()
+  complete()
+  const newer = await snapshot()
+  await vi.waitFor(() => expect(phone.frames.at(-1)?.seq).toBe(newer.seq))
+  for (const result of [newer, phone.frames.reduce(applyEnvelope, initial)]) {
+    expect(result.unread).toEqual([{ ...a, turnId: "two" }])
+  }
+  expect((await app.inject({ url: "/api/read", method: "POST", headers: session(),
+    payload: { ...a, turnId: "two" } })).statusCode).toBe(204)
+  const read = await snapshot()
+  await vi.waitFor(() => expect(phone.frames.at(-1)?.seq).toBe(read.seq))
+  for (const result of [read, phone.frames.reduce(applyEnvelope, initial)]) {
+    expect(result.unread).toEqual([])
+  }
+})

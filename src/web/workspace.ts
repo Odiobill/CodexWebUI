@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react"
 import type { Page, Summary, Target, Turn } from "../shared/api"
 import {
-  applyEnvelope, envelopeSchema, sameTarget, siblingWarning, snapshotSchema, type Envelope, type Snapshot,
+  applyEnvelope, envelopeSchema, sameTarget, siblingWarning, snapshotSchema, unreadTurnId, type Envelope, type Snapshot,
 } from "../shared/events"
 import { ApiError, message, request } from "./client"
 
@@ -24,6 +24,7 @@ export function search(projectId: string, q: string, cursor?: string, signal?: A
 type State = {
   snapshot?: Snapshot
   connection: "connecting" | "connected" | "offline"
+  stale?: boolean
   invalid?: Target
   error?: string
 }
@@ -57,7 +58,7 @@ function subscribe(render: (state: State) => void) {
     socket = undefined
     old?.close()
     if (stopped) return
-    update({ snapshot: state.snapshot, connection: "offline", error })
+    update({ snapshot: state.snapshot, connection: "offline", stale: !!state.snapshot, error })
     window.clearTimeout(timer)
     const delay = Math.min(30000, 500 * 2 ** Math.min(attempts++, 6)) * (0.75 + Math.random() / 4)
     timer = window.setTimeout(connect, delay)
@@ -71,7 +72,7 @@ function subscribe(render: (state: State) => void) {
     const { signal } = active = new AbortController()
     const selected = target
     buffer = []
-    update({ connection: "connecting", snapshot: state.snapshot })
+    update({ connection: "connecting", snapshot: state.snapshot, stale: state.stale })
     try {
       let invalid: Target | undefined
       let fresh: Snapshot
@@ -146,7 +147,10 @@ function subscribe(render: (state: State) => void) {
     const current = state.snapshot
     if (signal?.aborted || !current || current.next[projectId] !== cursor) return
     const older = page.items.filter(row => !current.summaries.some(s => sameTarget(s, row)))
-    const summaries = [...current.summaries, ...older.map(row => ({ ...row, unread: false }))]
+    const summaries = [...current.summaries, ...older.map(row => {
+      const marker = unreadTurnId(current, row)
+      return { ...row, unread: !!marker, unreadTurnId: marker }
+    })]
     update({ ...state, snapshot: { ...current, summaries, warning: siblingWarning(summaries, current.target),
       next: { ...current.next, [projectId]: page.next } } })
   }

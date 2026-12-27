@@ -121,6 +121,7 @@ export const envelopeSchema = z.strictObject({ ...cursor, change: changeSchema }
 export type Envelope = z.infer<typeof envelopeSchema>
 export const snapshotSchema = z.strictObject({
   ...cursor, target: target.nullable(), projects: z.array(projectSchema), summaries: z.array(liveSummarySchema),
+  unread: z.array(readSchema),
   next: z.record(id, z.string().nullable()), turns: pageSchema(liveTurnSchema),
   partials: z.array(target.extend({ turn: liveTurnSchema })), pending: z.array(pendingSchema),
   notices: z.array(requestEventSchema.options[2]), runtime: runtimeSchema, warning: z.string().nullable(),
@@ -129,6 +130,11 @@ export type Snapshot = z.infer<typeof snapshotSchema>
 
 export function sameTarget(a: Target | null, b: Target) {
   return a?.threadId === b.threadId && a.projectId === b.projectId
+}
+
+// Read markers cover all registered threads, independently of native page boundaries.
+export function unreadTurnId(snapshot: Snapshot, target: Target) {
+  return snapshot.unread.find(marker => sameTarget(marker, target))?.turnId
 }
 
 export function siblingWarning(summaries: LiveSummary[], selected: Target | null) {
@@ -184,6 +190,7 @@ function applyChange(state: Snapshot, change: Change): Snapshot {
       const registered = (t: Target) => change.projects.some(p => p.id === t.projectId)
       const selected = !state.target || registered(state.target)
       return { ...state, projects: change.projects, summaries: state.summaries.filter(registered),
+        unread: state.unread.filter(registered),
         partials: state.partials.filter(registered), notices: state.notices.filter(n => registered(n.key)),
         target: selected ? state.target : null, turns: selected ? state.turns : { items: [], next: null } }
     }
@@ -199,8 +206,10 @@ function applyChange(state: Snapshot, change: Change): Snapshot {
         (s.state === "active" || s.state === "waiting") ? { ...s, state: waiting ? "waiting" : "active" } : s) }
     }
     case "read":
-      return { ...state, summaries: state.summaries.map(s => sameTarget(s, change.target) && s.unreadTurnId === change.turnId
-        ? { ...s, unreadTurnId: undefined, unread: false } : s) }
+      return { ...state,
+        unread: state.unread.filter(m => !sameTarget(m, change.target) || m.turnId !== change.turnId),
+        summaries: state.summaries.map(s => sameTarget(s, change.target) && s.unreadTurnId === change.turnId
+          ? { ...s, unreadTurnId: undefined, unread: false } : s) }
   }
   const { target } = change
   const id = change.type === "turn" ? change.turn.id : change.turnId
@@ -210,12 +219,15 @@ function applyChange(state: Snapshot, change: Change): Snapshot {
   const previous = state.summaries.find(s => sameTarget(s, target))
   const waiting = state.pending.some(p => sameTarget(p, target))
   const completed = turn.state === "completed" && (previous?.turnId !== turn.id || previous.state !== "completed")
-  const unreadTurnId = completed ? turn.id : previous?.unreadTurnId
+  const unread = completed
+    ? [...state.unread.filter(m => !sameTarget(m, target)), { ...target, turnId: turn.id }]
+    : state.unread
+  const marker = completed ? turn.id : previous ? previous.unreadTurnId : unreadTurnId(state, target)
   const summary: LiveSummary = {
     ...target, title: previous?.title || turn.items.find(i => i.type === "userMessage")?.text.slice(0, 100) || "",
     updatedAt: change.type === "turn" ? change.updatedAt : previous?.updatedAt ?? 0,
     turnId: turn.id, state: turn.state === "inProgress" ? (waiting ? "waiting" : "active") : turn.state,
-    unreadTurnId, unread: !!unreadTurnId,
+    unreadTurnId: marker, unread: !!marker,
   }
   const partials = state.partials.filter(p => !sameTarget(p, target))
   partials.push({ ...target, turn })
@@ -225,7 +237,7 @@ function applyChange(state: Snapshot, change: Change): Snapshot {
   }
   const turns = sameTarget(state.target, target)
     ? { ...state.turns, items: overlayTurn(state.turns.items, turn) } : state.turns
-  return { ...state, summaries: [summary, ...state.summaries.filter(s => !sameTarget(s, target))], partials, turns }
+  return { ...state, unread, summaries: [summary, ...state.summaries.filter(s => !sameTarget(s, target))], partials, turns }
 }
 
 // The caller checks generation and sequence continuity before applying a frame.

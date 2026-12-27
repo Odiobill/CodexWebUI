@@ -18,16 +18,21 @@ export function Logo() {
   </span>
 }
 
-function Attention({ rows }: { rows: LiveSummary[] }) {
-  if (rows.some(s => s.state === "waiting")) return <span role="img" aria-label="Waiting for input">
-    <MessageCircleQuestionMark size={16} className="waiting" /></span>
+function attention(rows: LiveSummary[], unread = false) {
+  if (rows.some(s => s.state === "waiting")) return "Waiting for input"
   const issue = rows.find(s => ["failed", "interrupted", "systemError", "unknown"].includes(s.state))
-  if (issue) return <span role="img" aria-label={issue.state === "interrupted" ? "Interrupted" : issue.state === "unknown"
-    ? "Outcome unknown" : "Failed"}><CircleAlert size={15} className="failed" /></span>
-  if (rows.some(s => s.unread)) return <span role="img" aria-label="Unread result" className="dot unread" />
-  if (rows.some(s => s.state === "active")) return <span role="img" aria-label="Working">
-    <LoaderCircle size={15} className="working" /></span>
-  return null
+  if (issue) return issue.state === "interrupted" ? "Interrupted" : issue.state === "unknown" ? "Outcome unknown" : "Failed"
+  if (unread || rows.some(s => s.unread)) return "Unread result"
+  if (rows.some(s => s.state === "active")) return "Working"
+}
+
+function Attention({ status }: { status: ReturnType<typeof attention> }) {
+  if (!status) return null
+  if (status === "Unread result") return <span role="img" aria-label={status} className="dot unread" />
+  return <span role="img" aria-label={status}>
+    {status === "Waiting for input" ? <MessageCircleQuestionMark size={16} className="waiting" />
+      : status === "Working" ? <LoaderCircle size={15} className="working" /> : <CircleAlert size={15} className="failed" />}
+  </span>
 }
 
 function age(time: number) {
@@ -157,7 +162,7 @@ export function Navigation({ workspace, selected, target, mobile, close, open, o
               <button className="fill" aria-expanded={!hidden} onClick={() => toggle(p.id)} title={p.path}>
                 {hidden ? <Folder size={18} /> : <FolderOpen size={18} />}
                 <span className="cut">{p.name}</span>
-                {hidden && <Attention rows={rows} />}
+                {hidden && <Attention status={attention(rows, snapshot.unread.some(m => m.projectId === p.id))} />}
               </button>
               <button className="ico" aria-label={"Project options for " + p.name} onClick={() => options(p)}><Ellipsis size={16} /></button>
               <button className="ico" disabled={!ready || !p.available} aria-label={"New chat in " + p.name}
@@ -171,7 +176,7 @@ export function Navigation({ workspace, selected, target, mobile, close, open, o
                 onClick={() => open(p.id, row.threadId, row.title)}>
                 <span className="fill cut">{row.title || "Conversation"}</span>
                 {!row.unread && ["completed", "idle"].includes(row.state)
-                  ? <time>{age(row.updatedAt)}</time> : <Attention rows={[row]} />}
+                  ? <time>{age(row.updatedAt)}</time> : <Attention status={attention([row])} />}
               </button>
             })}
             {!hidden && snapshot.next[p.id] && <button className="older" disabled={!ready || !p.available}
@@ -201,9 +206,14 @@ export function Navigation({ workspace, selected, target, mobile, close, open, o
   </>
 }
 
-export function SidebarToggle({ mobile, rows, show }: { mobile: boolean; rows: LiveSummary[]; show(): void }) {
-  return <button className="ico toggle" aria-label={mobile ? "Projects and chats" : "Open sidebar"} onClick={show}>
+export function SidebarToggle({ mobile, rows, unread, show }: {
+  mobile: boolean; rows: LiveSummary[]; unread: boolean; show(): void
+}) {
+  const status = attention(rows, unread)
+  return <button className="ico toggle" aria-label={mobile ? "Projects and chats" : "Open sidebar"}
+    aria-describedby={status && "project-attention"} onClick={show}>
     {mobile ? <Menu size={21} /> : <PanelLeft size={18} />}
-    <Attention rows={rows} />
+    <Attention status={status} />
+    {status && <span hidden id="project-attention">{status}</span>}
   </button>
 }

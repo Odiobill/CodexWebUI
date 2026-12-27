@@ -5,7 +5,7 @@ import { WebSocket, WebSocketServer } from "ws"
 import { z } from "zod"
 import { turnSchema, type Send, type Target } from "../shared/api.js"
 import {
-  applyEnvelope, overlayTurn, sameTarget, siblingWarning, snapshotSchema,
+  applyEnvelope, overlayTurn, sameTarget, siblingWarning, snapshotSchema, unreadTurnId,
   type Change, type Envelope, type LiveSummary, type LiveTurn, type Snapshot,
 } from "../shared/events.js"
 import { HistoryError, normalizedItem } from "./codex/history.js"
@@ -68,10 +68,10 @@ export function createLive(app: FastifyInstance, db: DatabaseSync, origin: strin
   const completion = db.prepare(`INSERT INTO completions VALUES (?, ?, ?, 1)
     ON CONFLICT(projectId, threadId) DO UPDATE SET turnId = excluded.turnId, unread = 1
     WHERE turnId <> excluded.turnId`)
-  const marker = db.prepare("SELECT turnId FROM completions WHERE projectId = ? AND threadId = ? AND unread = 1")
+  const markers = db.prepare("SELECT projectId, threadId, turnId FROM completions WHERE unread = 1")
   const acknowledge = db.prepare("UPDATE completions SET unread = 0 WHERE projectId = ? AND threadId = ? AND turnId = ?")
   let state: Snapshot = {
-    generation: randomUUID(), seq: 0, target: null, projects: [], summaries: [], next: {},
+    generation: randomUUID(), seq: 0, target: null, projects: [], summaries: [], unread: [], next: {},
     turns: { items: [], next: null }, partials: [], pending: [], notices: [], runtime: app.runtime.status, warning: null,
   }
   const buffer: { event: Envelope; bytes: number }[] = []
@@ -293,9 +293,10 @@ export function createLive(app: FastifyInstance, db: DatabaseSync, origin: strin
         for (const { event } of buffer) {
           if (event.seq > start.seq) result = applyEnvelope(result, event)
         }
+        result.unread = snapshotSchema.shape.unread.parse(markers.all())
         result.summaries = result.summaries.map(summary => {
-          const unread = marker.get(summary.projectId, summary.threadId)
-          return { ...summary, unread: !!unread, unreadTurnId: unread ? String(unread.turnId) : undefined }
+          const marker = unreadTurnId(result, summary)
+          return { ...summary, unread: !!marker, unreadTurnId: marker }
         })
         return snapshotSchema.parse(result)
       } catch (error) {

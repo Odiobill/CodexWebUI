@@ -127,7 +127,8 @@ function WorkspaceView({ theme, appearance, logout, error }: Props) {
       theme={theme} appearance={appearance} logout={logout} />}
     <main inert={mobile && visible}>
       <header className="row">
-        {!visible && <SidebarToggle mobile={mobile} rows={snapshot?.summaries ?? []} show={() => setVisible(true)} />}
+        {!visible && <SidebarToggle mobile={mobile} rows={snapshot?.summaries ?? []}
+          unread={!!snapshot?.unread.length} show={() => setVisible(true)} />}
         {!mobile && project && <div className="row crumb">
           <Folder size={17} /><span className="cut">{project.name}</span><span className="slash">/</span>
         </div>}
@@ -142,6 +143,9 @@ function WorkspaceView({ theme, appearance, logout, error }: Props) {
       {connection === "offline" && <div className="warning row" role="status">
         <span className="fill">Disconnected. {snapshot ? "Your view is stale." : "A connection is required."} {workspace.error}</span>
         <button onClick={workspace.refresh}>Reconnect</button>
+      </div>}
+      {connection === "connecting" && workspace.stale && <div className="warning" role="status">
+        Reconnecting. Your view is stale.
       </div>}
       {snapshot && !snapshot.runtime.generation && <div className="warning row" role="status">
         <span className="fill">{runtimeError || snapshot.runtime.message}</span>

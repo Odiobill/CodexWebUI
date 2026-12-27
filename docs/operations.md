@@ -2,6 +2,12 @@
 
 This service runs as the ordinary Linux user who runs Codex over SSH. Anyone signed in can direct Codex with that user's access to projects, tools and credentials. Use one trusted owner, a dedicated HTTPS origin and a private upstream. Keep the Codex App Server on its inherited stdio pipes.
 
+## Release identity and compatibility
+
+The original release is **0.1.0**. Its package, root lockfile entries and App Server client incorrectly reported `1.0.0`. The **0.1.1** patch corrects those identifiers. Check the installed CLI with `codex --version`. This patch targets **Codex CLI 0.172.0** with standard App Server initialization. Verify approval compatibility on staging before changing CLI versions.
+
+Every command approval must include an explicit, nonempty `availableDecisions` list. The web UI rejects the whole request if the list is missing or any choice or scope is unsupported. Terminal input (`writeStdin`) is unsupported because the callback cannot reliably identify the exact input and destination. Check CLI compatibility when a warning appears. Keep the existing trust, sandbox, reviewer and permission settings.
+
 ## Prepare a clean build
 
 The examples use a fresh checkout of a reviewed revision at `~/CodexWebUI`. For an existing installation, [back up first](#upgrade-and-rollback). Use Node.js 24 LTS with npm, OpenSSL and a working Codex CLI. Verify the CLI account, project trust, skills and plugins over SSH. The service uses the same home and Codex settings.
@@ -85,6 +91,8 @@ Sessions expire 30 days after login. Revocation or expiry closes the affected li
 
 ## Recovery and limits
 
+- **Approval unavailable** warnings survive browser closure, turn completion and child replacement. **Dismiss warning** clears the corresponding attention across devices and leaves the inline explanation in memory. The service keeps up to 64 notices, evicting dismissed explanations first and combining older outstanding warnings into a count as needed. Removing a project clears its notices. Restarting the service clears all notices.
+- If approval delivery is uncertain, reconnect and inspect the fresh conversation snapshot and actual project changes. Never replay the answer. Only if the same request is still pending in the fresh snapshot may you make a new decision. Review any persistent rule again before confirming. If the request has disappeared, treat the outcome as unknown until you can verify it.
 - Finish active work before stopping or restarting the service. Restarts and reboots can interrupt turns. Check the last saved output and actual project changes before resubmitting anything marked uncertain. **Stop** requests interruption and leaves changes in place.
 - Register the exact server directory. If its identity changes, inspect the resolved directory over SSH and explicitly reconnect it. Removing a registration preserves files and Codex history.
 - Use one writer per conversation. Finish the turn, use **Copy thread ID**, then run `codex resume THREAD_ID` in the same project. Codex may take about 60 seconds after `thread/unsubscribe` to release the writer. Wait and retry. Close the CLI session before reopening the thread on the web.
@@ -107,6 +115,8 @@ printf '%s\n' "$backup"
 ```
 
 Require a successful backup and `ok` from the integrity check. Keep the backup private and record its location. Retain the old checkout for rollback. Put the new build at the unit's working directory, reload systemd if the unit changed, start with `systemctl --user start codex-web-ui.service` and repeat the health and sign-in checks. Opening the database applies migrations.
+
+After upgrading, refresh each open browser tab and installed app before answering approvals. An old page may still show obsolete controls. Reopen the conversation and check the current pending request before deciding.
 
 To roll back, stop the service again. Preserve the failed state separately, restore the previous checkout, unit and environment, then restore the matching SQLite backup. This reverts application metadata, including password and session records. Reset the password **before** restarting to invalidate any restored sessions. Do not copy or edit private Codex storage.
 
@@ -140,6 +150,10 @@ After automated tests pass, use an authorized staging host, disposable directori
    ```
 
    Ask Codex to call the probe's `decide` tool once. Codex may first ask permission to run the tool. Review that separately. The subsequent **Consent** checkbox must start unchecked. Disconnect during the question and reopen it on a second device. Race **Accept** from both devices without checking the box. Expect one result with `action` equal to `accept` and `consent` equal to `false`. Repeat with an explicit check, decline and cancellation. In a separate disposable run, restart the staging service during a fresh pending request. Verify the UI explains the interruption or unknown outcome, the old controls expire and nothing replays. Remove the fixture with `codex mcp remove probe` and restart the idle staging service.
+
+   **Command review.** Use a separate disposable staging instance with the [synthetic child](../tests/fixtures/fake-codex.mjs) for successful approvals and policy writes. Use the [continuity test](../tests/e2e/continuity.spec.ts) to inject the [three-choice request](../tests/fixtures/approval.ts) for `pwd` through the fixture harness. Never run a real elevated command for this check.
+
+   Start on desktop, close every browser with the request pending and reopen the same thread on a phone. Verify exactly three choices in order, **Allow once**, **Allow and save a rule for commands starting with “pwd”** and **Cancel and stop this turn**. Open the rule review, check the exact prefix `["pwd"]` and use **Back**. Verify the child received no answer. In separate fresh runs, select each choice once. Only the rule requires a second click on **Allow and save**. Verify one corresponding reply per run with `accept`, the exact prefix amendment or `cancel`, and check that the controls disappear on both devices.
 4. **Devices.** Install and launch on a phone and desktop. Check long output, touch navigation, keyboard focus, Enter, Shift+Enter, composition input, camera, paste, image upload and narrow-screen layout. Confirm reconnect preserves an open draft and offline reload exposes no conversation.
 5. **Access and recovery.** Verify proxy-only reachability, a failed cross-origin write and WebSocket upgrade, harmless rendering of hostile Markdown, and a 429 after five failed login attempts in a minute. Check sign-out, expiry, SSH revocation and password reset with two open devices. Confirm work continues after SSH logout. Reboot the idle staging host, confirm startup before SSH login and rehearse rollback.
 6. **Optional integrations.** Predictions remain disabled in production. Check that absent suggestions never block typing. Inspect the installed CLI's experimental prediction schema and test a real request with an eligible account. Enable predictions only if the schema is supported and you observe an editable suggestion that can be inserted without sending. Otherwise retain the plain composer and record the omission. Check real third-party plugin handoffs separately. Keep plugin upgrades and external assignments outside this procedure.

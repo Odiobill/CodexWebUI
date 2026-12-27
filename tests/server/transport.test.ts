@@ -1,9 +1,10 @@
-import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { hash } from "argon2"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { buildApp } from "../../src/server/app.js"
+import { clientInfo } from "../../src/server/codex/protocol.js"
 import { connect, type Frame, type Rpc } from "../../src/server/codex/transport.js"
 import { readConfig } from "../../src/server/config.js"
 import { openStore } from "../../src/server/store.js"
@@ -36,6 +37,13 @@ async function open() {
   connections.push(rpc)
   return rpc
 }
+
+it("identifies package, root lock entry and App Server client as 0.1.1", () => {
+  const pkg = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"))
+  const lock = JSON.parse(readFileSync(new URL("../../package-lock.json", import.meta.url), "utf8"))
+  expect([pkg.version, lock.version, lock.packages[""].version, clientInfo.version])
+    .toEqual(["0.1.1", "0.1.1", "0.1.1", "0.1.1"])
+})
 
 it("matches split, reversed replies and invalidates on exit", async () => {
   const original = await open()

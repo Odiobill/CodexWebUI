@@ -82,3 +82,24 @@ export type RegisterProject = z.infer<typeof registerProjectSchema>
 
 export const reconnectProjectSchema = z.strictObject({ preview: previewSchema })
 export type ReconnectProject = z.infer<typeof reconnectProjectSchema>
+
+export const operationIdSchema = z.uuid().toLowerCase()
+export const sendSchema = z.strictObject({
+  opId: operationIdSchema,
+  projectId: z.string().min(1),
+  threadId: z.string().min(1).optional(),
+  expectedTurnId: z.string().min(1).optional(),
+  text: z.string().refine(text => !!text.trim()),
+  choice: choiceSchema.optional(),
+}).refine(value => !value.expectedTurnId || !!value.threadId)
+export type Send = z.infer<typeof sendSchema>
+
+export const receiptSchema = z.strictObject({
+  opId: operationIdSchema,
+  state: z.enum(["pending", "accepted", "rejected", "uncertain"]),
+  threadId: z.string().min(1).optional(),
+  turnId: z.string().min(1).optional(),
+})
+export type Receipt = z.infer<typeof receiptSchema>
+
+export const stopSchema = targetSchema.extend({ turnId: z.string().min(1) })

@@ -20,10 +20,10 @@ export function buildApp(config: Config, db: DatabaseSync, options: {
 } = {}): FastifyInstance {
   const app = Fastify()
   installAuth(app, db, config)
-  installProjects(app, db, options.busy)
+  installProjects(app, db, id => app.turns.busy(id) || !!options.busy?.(id))
   const runtime = new Runtime(config)
   app.decorate("runtime", runtime)
-  installHistory(app)
+  installHistory(app, db)
   app.addHook("onClose", () => runtime.close())
   if (options.runtime) {
     app.addHook("onReady", async () => { void runtime.retry() })

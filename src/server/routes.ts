@@ -1,16 +1,22 @@
+import type { DatabaseSync } from "node:sqlite"
+import { createOperations } from "./operations.js"
+import { createTurns } from "./codex/turns.js"
 import type { FastifyInstance } from "fastify"
-import { historyQuerySchema, threadSearchSchema } from "../shared/api.js"
+import { historyQuerySchema, operationIdSchema, stopSchema, threadSearchSchema, type Send } from "../shared/api.js"
 import { createHistory, HistoryError } from "./codex/history.js"
 
 declare module "fastify" {
   interface FastifyInstance {
+    turns: ReturnType<typeof createTurns>
     history: ReturnType<typeof createHistory>
   }
 }
 
-export function installHistory(app: FastifyInstance) {
+export function installHistory(app: FastifyInstance, db: DatabaseSync) {
   const history = createHistory(() => app.runtime.current, app.projects.requireRegistration)
   app.decorate("history", history)
+  const turns = createTurns(app, createOperations(db))
+  app.decorate("turns", turns)
   app.register(async routes => {
     routes.setErrorHandler((error, _request, reply) => {
       if (error instanceof HistoryError) {
@@ -20,6 +26,18 @@ export function installHistory(app: FastifyInstance) {
         return reply.code(error.statusCode).send({ code: "project", message: error.message, retryable: false })
       }
       throw error
+    })
+    routes.post<{ Body: Send }>("/api/turns", { bodyLimit: 256 * 1024 }, async request => turns.submit(request.body))
+    routes.get<{ Params: { id: string } }>("/api/operations/:id", async request => {
+      const id = operationIdSchema.safeParse(request.params.id)
+      if (!id.success) throw new HistoryError(400, "Invalid operation ID")
+      return turns.lookup(id.data)
+    })
+    routes.post("/api/stop", async (request, reply) => {
+      const input = stopSchema.safeParse(request.body)
+      if (!input.success) throw new HistoryError(400, "Invalid stop request")
+      await turns.stop(input.data, input.data.turnId)
+      return reply.code(204).send()
     })
     routes.post<{ Params: { id: string } }>("/api/projects/:id/threads/search", async request => {
       const input = threadSearchSchema.safeParse(request.body)

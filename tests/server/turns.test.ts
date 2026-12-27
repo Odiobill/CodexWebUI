@@ -1,0 +1,205 @@
+import { createHash, randomBytes, randomUUID } from "node:crypto"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import { buildApp } from "../../src/server/app.js"
+import { HistoryError } from "../../src/server/codex/history.js"
+import { Runtime, type Rpc, type Frame } from "../../src/server/codex/transport.js"
+import { readConfig } from "../../src/server/config.js"
+import { openStore } from "../../src/server/store.js"
+
+const origin = "https://example.test"
+let root: string
+let db: ReturnType<typeof openStore>
+let app: ReturnType<typeof buildApp>
+let headers: Record<string, string>
+let projectId: string
+let calls: [string, Record<string, string>][]
+let failure: "lost" | "reject" | "early" | null
+let emit: (frame: Frame) => void
+const count = (name: string) => calls.filter(([m]) => m === name).length
+const post = (payload: object, url = "/api/turns") => app.inject({ method: "POST", url, headers, payload })
+const send = (threadId?: string) => ({ projectId, threadId, opId: randomUUID(), text: "private message" })
+const lookup = (opId: string) => app.inject({ url: "/api/operations/" + opId, headers })
+
+beforeEach(async () => {
+  root = mkdtempSync(join(tmpdir(), "codex-turns-"))
+  const config = readConfig({ ORIGIN: origin, STATE_DIR: join(root, "state") })
+  db = openStore(config.stateDir)
+  calls = []
+  failure = null
+  const rpc: Rpc = {
+    generation: "test",
+    async call(method, params) {
+      const p = params as Record<string, string>
+      calls.push([method, p])
+      const id = p.threadId ?? "created"
+      const thread = { id, source: "appServer", cwd: root, updatedAt: 1, ephemeral: false, status: { type: "idle" }, preview: "" }
+      if (method === "thread/list") return { data: p.includedThreadIds ? [{ ...thread, id: p.includedThreadIds[0] }] : [] }
+      if (method === "thread/turns/list") return { data: [] }
+      if (method === "thread/unsubscribe") return { status: "unsubscribed" }
+      if (method.startsWith("thread/")) return { thread }
+      if (method === "turn/start") {
+        if (failure === "lost") throw Object.assign(new Error(), { uncertain: true })
+        if (failure === "reject") throw Object.assign(new Error(), { code: -32602 })
+        const turn = { id: "turn-" + id, status: "inProgress" }
+        if (failure === "early") emit({ kind: "notification", method: "turn/completed", params: { threadId: id, turn } })
+        return { turn }
+      }
+      if (method === "turn/steer") return { turnId: p.expectedTurnId }
+      return {}
+    },
+    reply() {}, replyError() {}, onFrame() { return () => {} }, async close() {},
+  }
+  const observers = new Set<(frame: Frame, rpc: Rpc) => void>()
+  vi.spyOn(Runtime.prototype, "onFrame").mockImplementation(fn => {
+    observers.add(fn)
+    return () => observers.delete(fn)
+  })
+  emit = frame => observers.forEach(fn => fn(frame, rpc))
+  app = buildApp(config, db)
+  vi.spyOn(app.runtime, "current", "get").mockReturnValue(rpc)
+  const token = randomBytes(32).toString("base64url")
+  const digest = (value: string) => createHash("sha256").update(value).digest("base64url")
+  db.prepare("INSERT INTO sessions VALUES (?, ?, ?)").run("owner", digest(token), Date.now() + 60000)
+  headers = { origin, cookie: "__Host-session=" + token, "x-csrf-token": digest("csrf:" + token) }
+  const session = app.projects.forSession("owner")
+  projectId = (await session.register("Work", await session.preview(root, false))).id
+})
+
+afterEach(async () => {
+  await app.close()
+  vi.restoreAllMocks()
+  db.close()
+  rmSync(root, { recursive: true, force: true })
+})
+
+it("rejects whitespace and oversized sends before RPC", async () => {
+  expect((await post({ ...send(), text: " \n " })).statusCode).toBe(400)
+  expect((await post({ ...send(), text: "é".repeat(132000) })).statusCode).toBe(413)
+  expect(calls).toEqual([])
+})
+
+it("does not repeat an accepted first send after lost acknowledgement", async () => {
+  failure = "lost"
+  const input = send()
+  const retryAfterLoss = async () => {
+    await post(input)
+    return (await post(input)).json()
+  }
+  expect(await retryAfterLoss()).toMatchObject({state:"uncertain"})
+  expect(count("thread/start")).toBe(1)
+  expect(count("turn/start")).toBe(1)
+  expect(count("turn/steer")).toBe(0)
+  expect((await post(send("created"))).statusCode).toBe(409)
+  expect((await lookup(input.opId)).json()).toMatchObject({ state: "uncertain", threadId: "created" })
+  expect(count("thread/turns/list")).toBe(1)
+})
+
+it("reuses a known rejected first thread on explicit retry", async () => {
+  failure = "reject"
+  const input = send()
+  expect((await post(input)).json()).toMatchObject({ state: "rejected", threadId: "created" })
+  failure = null
+  expect((await post(send("created"))).json()).toMatchObject({ state: "accepted" })
+  expect(count("thread/start")).toBe(1)
+  expect(calls[0]).toEqual(["thread/start", { cwd: root }])
+  expect(calls[1][1]).toMatchObject({ clientUserMessageId: input.opId })
+})
+
+it("admits one competing start while other threads progress", async () => {
+  const results = await Promise.all(["a", "a", "b"].map(id => post(send(id))))
+  expect(results.map(r => r.statusCode).sort()).toEqual([200, 200, 409])
+  expect(count("thread/resume")).toBe(2)
+  expect(count("turn/start")).toBe(2)
+  expect((await app.inject({ method: "DELETE", url: "/api/projects/" + projectId, headers })).statusCode).toBe(409)
+})
+
+it("deduplicates first sends and rejects changes to the target or body", async () => {
+  const input = send()
+  await Promise.all([post(input), post(input)])
+  expect(count("thread/start")).toBe(1)
+  expect((await post({ ...input, threadId: "a" })).statusCode).toBe(409)
+  expect((await post({ ...input, text: "changed" })).statusCode).toBe(409)
+  expect((await lookup(input.opId)).json()).toMatchObject({ state: "accepted", turnId: "turn-created" })
+  expect(JSON.stringify(db.prepare("SELECT * FROM operations").all())).not.toContain(input.text)
+})
+
+it("rejects stale Stop and Steer, forwards matching controls only", async () => {
+  await post(send("a"))
+  const target = { projectId, threadId: "a" }
+  expect((await post({ ...target, turnId: "old" }, "/api/stop")).statusCode).toBe(409)
+  expect((await post({ ...send("a"), expectedTurnId: "old" })).statusCode).toBe(409)
+  expect((await post({ ...send("a"), expectedTurnId: "turn-a" })).statusCode).toBe(200)
+  expect((await post({ ...target, turnId: "turn-a" }, "/api/stop")).statusCode).toBe(204)
+  expect(count("turn/interrupt")).toBe(1)
+  expect(count("turn/steer")).toBe(1)
+})
+
+it("releases idle work even if completion precedes the reply", async () => {
+  failure = "early"
+  expect((await post(send("a"))).json()).toMatchObject({ state: "accepted" })
+  expect(count("thread/unsubscribe")).toBe(1)
+  expect((await post(send("a"))).statusCode).toBe(200)
+})
+
+it("reconciles an interrupted start by user message ID without replay", async () => {
+  const request = send()
+  await post(request)
+  db.prepare("UPDATE operations SET state='pending', turnId=NULL, settledAt=NULL").run()
+  await app.close()
+  app = buildApp(readConfig({ ORIGIN: origin, STATE_DIR: join(root, "state") }), db)
+  vi.spyOn(app.runtime, "current", "get").mockReturnValue({
+    generation: "restarted", async call() { throw new Error("unexpected RPC") },
+    reply() {}, replyError() {}, onFrame() { return () => {} }, async close() {},
+  })
+  vi.spyOn(app.history, "read").mockResolvedValue({
+    items: [{ id: "original", state: "completed", items: [{ id: request.opId, type: "userMessage", text: request.text }] }],
+    next: null,
+  })
+  expect((await post(request)).json()).toMatchObject({ state: "uncertain", threadId: "created" })
+  expect((await lookup(request.opId)).json()).toMatchObject({ state: "accepted", turnId: "original" })
+  expect((await post(request)).json()).toMatchObject({ state: "accepted", turnId: "original" })
+})
+
+it("prunes old settled entries but refuses new sends at outstanding capacity", async () => {
+  const input = send()
+  await post(input)
+  db.exec("UPDATE operations SET settledAt=0")
+  await post(send("b"))
+  expect((await lookup(input.opId)).statusCode).toBe(404)
+  const reserve = db.prepare(`INSERT INTO operations (opId,projectId,fingerprint,generation,phase,state)
+    VALUES (?,?,'hash','old','create','uncertain')`)
+  for (let i = 0; i < 256; i++) reserve.run(randomUUID(), projectId)
+  expect((await post(send("c"))).statusCode).toBe(503)
+  expect(count("turn/start")).toBe(2)
+})
+
+it("reserves the project before the first asynchronous validation", async () => {
+  const request = send()
+  const pending = app.turns.submit(request)
+  expect(app.turns.busy(projectId)).toBe(true)
+  expect(await app.turns.submit(request)).toMatchObject({ state: "pending" })
+  await pending
+})
+
+it("ignores a stale completion and clears active work on exit", async () => {
+  await post(send("a"))
+  emit({ kind: "notification", method: "turn/completed", params: { threadId: "a", turn: { id: "old" } } })
+  expect(app.turns.active("a")).toBe("turn-a")
+  emit({ kind: "exit" })
+  expect(app.turns.active("a")).toBeUndefined()
+  expect(app.turns.busy(projectId)).toBe(false)
+})
+
+it("reviews project history if an interrupted first send left no visible thread", async () => {
+  failure = "lost"
+  const input = send()
+  await post(input)
+  vi.spyOn(app.history, "read").mockRejectedValue(new HistoryError(404, "Unknown thread"))
+  expect((await lookup(input.opId)).json()).toMatchObject({ state: "uncertain", threadId: "created" })
+  expect(calls.at(-1)?.[0]).toBe("thread/list")
+  expect((await post(input)).json()).toMatchObject({ state: "uncertain" })
+  expect(count("turn/start")).toBe(1)
+})

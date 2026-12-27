@@ -27,6 +27,15 @@ const migrations = [
       UNIQUE (device, inode)
     );
   `,
+  `
+    CREATE TABLE operations (
+      opId TEXT PRIMARY KEY, projectId TEXT NOT NULL, originalThread TEXT,
+      threadId TEXT, turnId TEXT, fingerprint TEXT NOT NULL, generation TEXT NOT NULL,
+      phase TEXT NOT NULL, state TEXT NOT NULL, settledAt INTEGER
+    );
+    CREATE INDEX outstanding ON operations(settledAt, projectId, threadId);
+    CREATE INDEX byThread ON operations(projectId, threadId);
+  `,
 ]
 
 function migrate(db: DatabaseSync) {

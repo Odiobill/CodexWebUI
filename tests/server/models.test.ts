@@ -207,3 +207,20 @@ it("inherits a native thread without overrides when discovery fails", async () =
   expect((await send(undefined, "chat")).json().state).toBe("accepted")
   expect(params("turn/start")[0]).not.toHaveProperty("model")
 })
+
+it.each([
+  { field: "model", config: { model: "gone", model_reasoning_effort: "low" }, expected: previous },
+  { field: "effort", config: { model: "standard", model_reasoning_effort: "gone" },
+    expected: { model: "standard", effort: "medium" } },
+])("replaces a vanished configured $field for first and resumed turns with no thread settings", async ({ config, expected }) => {
+  const call = rpc.call
+  vi.spyOn(rpc, "call").mockImplementation(async (method, p) => method === "config/read" ? { config } : call(method, p))
+  for (const threadId of [undefined, "chat"]) {
+    const query = threadId ? target : { projectId: target.projectId }
+    expect((await models(query)).json()).toMatchObject({ fallback: true, effective: expected })
+    expect((await send(undefined, threadId)).json().state).toBe("accepted")
+    expect(params("turn/start").at(-1)).toMatchObject(expected)
+    expect(app.live.publish).toHaveBeenCalledWith({ type: "choice", target, choice: expected, fallback: true })
+    complete()
+  }
+})

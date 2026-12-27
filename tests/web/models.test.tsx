@@ -20,11 +20,20 @@ const key = (key: string) => fireEvent.keyDown(input(), { key })
 const tip = () => screen.queryByLabelText("Accept suggested prompt")
 let effective = defaults
 let fallback = false
+let uncertain = false
+let discoveryFailed = false
 
 beforeEach(() => {
   vi.stubGlobal("matchMedia", () => ({ matches: false }))
   vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    if (url.startsWith("/api/models") && discoveryFailed) return Response.json({}, { status: 503 })
     if (url.startsWith("/api/models")) return Response.json({ models: rows, effective, fallback })
+    if (url.startsWith("/api/operations/")) return Response.json({
+      opId: url.split("/").at(-1), state: "uncertain", firstSend: true, ...target,
+    })
+    if (url === "/api/projects/p/threads/chat") return Response.json({ next: null, items: [
+      { id: "turn", state: "completed", items: [{ id: "m", type: "userMessage", text: "unconfirmed" }] },
+    ] })
     const body = JSON.parse(String(init.body))
     if (url === "/api/choice" && init.method === "PUT") {
       choices.push(body)
@@ -33,6 +42,7 @@ beforeEach(() => {
     }
     if (url === "/api/turns") {
       posts.push(body)
+      if (uncertain) return Response.json({ opId: body.opId, state: "uncertain", ...target })
       return Response.json({ opId: body.opId, state: "accepted", threadId: "chat" })
     }
     throw new Error(url)
@@ -46,6 +56,7 @@ afterEach(() => {
   posts.length = choices.length = 0
   effective = defaults
   fallback = false
+  uncertain = discoveryFailed = false
 })
 
 async function open(newChat = false) {
@@ -65,7 +76,11 @@ async function open(newChat = false) {
   }
   const predict = (sourceTurnId = "turn", threadId = "chat") =>
     push({ type: "prediction", target: { ...target, threadId }, sourceTurnId, text: "Show me" })
-  return { push, predict, created }
+  function navigate(existing: boolean) {
+    snapshot = { ...snapshot, target: existing ? target : null }
+    view.rerender(draw())
+  }
+  return { push, predict, created, navigate }
 }
 
 it("keeps local choices off the server until first send", async () => {
@@ -93,6 +108,40 @@ it("applies changes from a second device and saves only an explicit selection", 
   fireEvent.change(screen.getByLabelText("Model"), { target: { value: "standard" } })
   await waitFor(() => expect(screen.getByLabelText("Reasoning effort")).toHaveValue("medium"))
   expect(choices).toEqual([{ ...target, choice: defaults }])
+})
+
+it("uses the recovered conversation's saved selection after an uncertain first send", async () => {
+  uncertain = true
+  const { created, navigate, push } = await open(true)
+  fireEvent.change(await screen.findByLabelText("Model"), { target: { value: "custom" } })
+  type("unconfirmed")
+  key("Enter")
+  await waitFor(() => expect(created).toHaveBeenCalledWith(target))
+  effective = previous
+  navigate(true)
+  expect(input()).toHaveValue("unconfirmed")
+  fireEvent.change(await screen.findByLabelText("Model"), { target: { value: "standard" } })
+  await waitFor(() => expect(screen.getByLabelText("Model")).toHaveValue("standard"))
+  expect(choices).toEqual([{ ...target, choice: defaults }])
+  effective = { model: "standard", effort: "low" }
+  push({ type: "choice", target, choice: effective })
+  await waitFor(() => expect(screen.getByLabelText("Reasoning effort")).toHaveValue("low"))
+  expect(posts).toHaveLength(1)
+})
+
+it("offers a model refresh when a draft has a local choice and discovery fails", async () => {
+  const { navigate } = await open(true)
+  fireEvent.change(await screen.findByLabelText("Model"), { target: { value: "custom" } })
+  type("keep me")
+  navigate(true)
+  discoveryFailed = true
+  navigate(false)
+  const refresh = await screen.findByRole("button", { name: "Refresh models" })
+  discoveryFailed = false
+  fireEvent.click(refresh)
+  expect(await screen.findByLabelText("Model")).toHaveValue("custom")
+  expect(input()).toHaveValue("keep me")
+  expect(posts).toEqual([])
 })
 
 it("keeps IME input when a prediction arrives during composition", async () => {

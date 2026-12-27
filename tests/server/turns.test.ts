@@ -117,7 +117,7 @@ it("reuses a known rejected first thread on explicit retry", async () => {
   expect((await post(send("created"))).json()).toMatchObject({ state: "accepted" })
   expect(count("thread/start")).toBe(1)
   expect(calls[0]).toEqual(["thread/start", { cwd: root }])
-  expect(calls[1][1]).toMatchObject({ clientUserMessageId: input.opId })
+  expect(calls.find(([method]) => method === "turn/start")?.[1]).toMatchObject({ clientUserMessageId: input.opId })
 })
 
 it("admits one competing start while other threads progress", async () => {

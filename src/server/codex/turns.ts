@@ -214,18 +214,15 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
       work.set(threadId, current)
       let override = choice
       let fallback = false
-      if (native) {
+      if (!choice) {
         const saved = stored.get(projectId, threadId) as Choice | undefined
-        if (choice) validate(await catalog(rpc, project.path), choice)
-        else if (saved || native.model || native.reasoningEffort) {
-          // Keep the native session's settings unless an explicit selection
-          // needs validating or a complete listing proves an option vanished.
-          const listing = catalog(rpc, project.path, native, saved)
-          const options = saved ? await listing : await listing.catch(() => undefined)
-          fallback = !!options?.fallback
-          if (saved || fallback) override = options?.effective
-        }
-      }
+        // Check configured defaults even on a new chat. Keep native behavior
+        // unless a complete listing proves a setting vanished or a choice was saved.
+        const listing = catalog(rpc, project.path, native, saved)
+        const options = saved ? await listing : await listing.catch(() => undefined)
+        fallback = !!options?.fallback
+        if (saved || fallback) override = options?.effective
+      } else if (input.threadId) validate(await catalog(rpc, project.path), choice)
       await app.projects.requireProject(projectId)
       verify(rpc)
       phase = "start"

@@ -42,6 +42,7 @@ export function ModelPicker({ projectId, threadId, ready, busy, update, local, s
     }).catch(() => {
       if (abort.signal.aborted || id !== version.current) return
       setOptions(undefined)
+      if (local) setError("Could not check the selected model.")
     })
     return () => abort.abort()
   }, [projectId, threadId, update, ready, retry])
@@ -62,7 +63,10 @@ export function ModelPicker({ projectId, threadId, ready, busy, update, local, s
     } finally { saving(false) }
   }
 
-  if (!options) return null
+  const alert = error && <div className="delivery picker-note" role="alert">{error}{" "}
+    <button disabled={!ready || busy} onClick={() => setRetry(retry + 1)}>Refresh models</button>
+  </div>
+  if (!options) return alert || null
   const { model, effort } = local ?? options.effective
   const current = options.models.find(row => row.model === model)
   if (!current) return null
@@ -86,9 +90,8 @@ export function ModelPicker({ projectId, threadId, ready, busy, update, local, s
         </select>
       </label>
     </div>
-    {error ? <div className="delivery picker-note" role="alert">{error} <button onClick={() => setRetry(retry + 1)}>Refresh models</button></div>
-      : !local && (unavailable || options.fallback || update?.fallback) && <div className="delivery picker-note" role="status">
+    {alert || (!local && (unavailable || options.fallback || update?.fallback) && <div className="delivery picker-note" role="status">
         Previous selection unavailable. Using {current.name} with {label(effort)} effort.
-      </div>}
+      </div>)}
   </>
 }

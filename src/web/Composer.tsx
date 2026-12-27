@@ -71,7 +71,7 @@ export function Composer(props: ComposerProps) {
         }} />
       <div className="row composer-actions">
         <ModelPicker key={JSON.stringify([projectId, threadId])} projectId={projectId} threadId={threadId}
-          update={snapshot?.choiceChange} local={draft.choice} select={select} saving={saving}
+          update={snapshot?.choiceChange} local={threadId ? undefined : draft.choice} select={select} saving={saving}
           ready={!!ready} busy={!!busy || !!draft.saving} />
         <span className="fill" />
         {activeTurnId && <button className="stop" disabled={!ready || busy} onClick={stop}>

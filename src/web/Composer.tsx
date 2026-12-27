@@ -14,7 +14,7 @@ export function Composer(props: ComposerProps) {
   useLayoutEffect(() => drafts.sync(props))
   useLayoutEffect(() => drafts.close, [drafts])
   const { draft, busy, pending, recoveryNotice, submit, stop, edit, recheck, dismiss, review, reviews, abandonRetry,
-    touch, select, saving, attach, needsReview } = drafts.read(props)
+    touch, select, saving, attach, needsReview, remoteMissing } = drafts.read(props)
   const composing = useRef(false)
   const editor = useRef<HTMLTextAreaElement>(null)
   const project = snapshot?.projects.find(p => p.id === projectId)
@@ -64,7 +64,7 @@ export function Composer(props: ComposerProps) {
     {status && <div className="row delivery" role="status">
       <span className="fill">{status}</span>
       {pending?.failed && <button disabled={connection !== "connected"} onClick={recheck}>Check delivery</button>}
-      {!pending && recoveryNotice && <button onClick={dismiss}>Dismiss</button>}
+      {!pending && recoveryNotice && <button onClick={dismiss}>{remoteMissing ? "Use new chat" : "Dismiss"}</button>}
       {!pending && !recoveryNotice && draft.reviewThread &&
         <button onClick={abandonRetry} title="Keep this text for a new chat">Abandon retry</button>}
     </div>}

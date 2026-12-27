@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process"
 import { mkdirSync } from "node:fs"
 import { join } from "node:path"
 import { expect, type Browser, type Page, type Route } from "@playwright/test"
+import { openStore } from "../../src/server/store"
 import { receiptSchema } from "../../src/shared/api"
 import { snapshotSchema } from "../../src/shared/events"
 import { signIn, test, type Fixture } from "./fixture"
@@ -168,5 +169,31 @@ test("allows a manual answer after a dropped POST and confirmation of the same p
   expect(await child.call("fixture/status", {})).toMatchObject({
     receivedDecisions: [{ action: "accept", content: { consent: false } }],
   })
+  await phone.context().close()
+})
+
+test("keeps a local draft and image in New chat when another device's first send is confirmed", async ({ browser, fixture }) => {
+  const desktop = await device(browser, fixture, 1190)
+  await start(desktop, "Gateway", "Remote request")
+  await desktop.context().close()
+  // Keep the native history and its client ID while simulating a lost receipt.
+  const store = openStore(join(fixture.root, "state"))
+  try { store.exec("UPDATE operations SET state='uncertain', turnId=NULL, settledAt=NULL") }
+  finally { store.close() }
+  const phone = await device(browser, fixture, 389)
+  const draft = phone.getByLabel("Message Codex")
+  await select(phone, /^New chat in Gateway/)
+  await draft.fill("Unrelated request")
+  await phone.getByLabel("Choose images").setInputFiles("public/icon-192.png")
+  const preview = phone.getByRole("img", { name: "icon-192.png" })
+  await expect(preview).toBeVisible()
+  await phone.getByRole("button", { name: "Review delivery" }).click()
+  await expect(phone.getByRole("article").getByText("Remote request")).toBeVisible()
+  await expect(draft).toHaveValue("")
+  await expect(preview).toHaveCount(0)
+  await select(phone, /^New chat in Gateway/)
+  await expect(draft).toHaveValue("Unrelated request")
+  await expect(preview).toBeVisible()
+  expect(await fixture.app.runtime.current!.call("fixture/status", {})).toMatchObject({ starts: 1 })
   await phone.context().close()
 })

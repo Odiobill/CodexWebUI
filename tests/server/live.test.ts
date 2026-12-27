@@ -516,6 +516,7 @@ it("keeps the latest file approval paths on reconnect and discards native diffs"
     changes: [file("one", "add"), file("old", "update", "new"), file("two", "update"), file("removed", "delete")] })
   const fresh = await snapshot()
   expect(fresh.pending).toMatchObject([{ kind: "file", scope: { itemId: "file" } }])
+  expect(fresh.turns.items[0].items.find(i => i.id === "file")?.status).toBe("inProgress")
   expect(fresh.turns.items[0].items.find(i => i.id === "file")?.text).toBe("Add one\nMove old → new\nUpdate two\nDelete removed")
   expect(JSON.stringify(fresh)).not.toContain("private diff")
   notify("item/fileChange/patchUpdated", { ...context, itemId: "file", changes: [file("one", "add")] })

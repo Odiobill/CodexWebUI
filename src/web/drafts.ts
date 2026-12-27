@@ -30,6 +30,7 @@ type Draft = {
 }
 type Operation = {
   opId: string
+  remote?: boolean
   key?: string
   origin?: string
   input?: Send
@@ -41,6 +42,10 @@ type Operation = {
 }
 
 const keyOf = (projectId: string, threadId?: string) => JSON.stringify([projectId, threadId])
+const deliveryWarnings = {
+  missing: "The original chat could not be found. Check history first. A new chat could duplicate your message.",
+  uncertain: "Delivery uncertain. Check history before retrying. A retry could duplicate your message.",
+}
 const storageKey = "operations"
 function outstanding(): Operation[] {
   try {
@@ -51,7 +56,8 @@ function outstanding(): Operation[] {
 
 export function saveOutstanding(operations: Operation[]) {
   try {
-    if (operations.length) sessionStorage.setItem(storageKey, JSON.stringify(operations.map(op => op.opId)))
+    const local = operations.filter(op => !op.remote).map(op => op.opId)
+    if (local.length) sessionStorage.setItem(storageKey, JSON.stringify(local))
     else sessionStorage.removeItem(storageKey)
   } catch { /* Private browsing can restrict storage. Keep tracking in memory. */ }
 }
@@ -80,6 +86,7 @@ export async function sendDraft(input: Send, files: File[] = []): Promise<Receip
 // the workspace changes selection. Only operation IDs can survive a reload.
 export function createDrafts(render: () => void) {
   const drafts = new Map<string, Draft>()
+  const reviewsByTarget = new Map<string, keyof typeof deliveryWarnings>()
   const operations = outstanding()
   let view: ComposerProps | undefined
   let recoveryNotice = ""
@@ -100,6 +107,18 @@ export function createDrafts(render: () => void) {
     if (!projectId || !registered) {
       recoveryNotice = "Could not reopen the submission. Check project availability and history."
       view.workspace.refresh()
+      render()
+      return
+    }
+    // A snapshot receipt belongs to a different submission. It can open
+    // history, but never owns either of this device's drafts.
+    if (op.remote) {
+      const missing = !threadId || history === "missing"
+      const target = keyOf(projectId, missing ? undefined : threadId)
+      if (state !== "accepted") reviewsByTarget.set(target, missing ? "missing" : "uncertain")
+      if (selected() !== op.origin) view.workspace.refresh()
+      else if (missing) view.onDraft?.(projectId)
+      else view.onCreated({ projectId, threadId })
       render()
       return
     }
@@ -127,9 +146,8 @@ export function createDrafts(render: () => void) {
         missingThread,
         retryThread: first && !reviewThread && !missingThread ? threadId ?? draft.retryThread : undefined,
         reviewThread: move ? undefined : reviewThread, retry: true,
-        notice: missingThread ? "The original chat could not be found. Check history first. A new chat could duplicate your message."
-          : failure ?? (state === "rejected" ? "Message rejected. Review and retry."
-          : "Delivery uncertain. Check history before retrying. A retry could duplicate your message.") })
+        notice: missingThread ? deliveryWarnings.missing
+          : failure ?? (state === "rejected" ? "Message rejected. Review and retry." : deliveryWarnings.uncertain) })
       if (move && threadId) view.onCreated({ projectId, threadId })
       else if (current && !op.input && first) view.onDraft?.(projectId)
       else if (current && !op.input && threadId) view.onCreated({ projectId, threadId })
@@ -260,7 +278,8 @@ export function createDrafts(render: () => void) {
     read({ projectId, threadId, workspace: { snapshot } }: ComposerProps) {
       const key = keyOf(projectId, threadId)
       const pending = operations.find(op => !op.key || op.key === key || (!op.input && op.origin === key))
-      const needsReview = snapshot?.unresolved?.some(row => row.projectId === projectId &&
+      const reviewed = reviewsByTarget.get(key)
+      const needsReview = !!reviewed || snapshot?.unresolved?.some(row => row.projectId === projectId &&
         (row.threadId === threadId || (!threadId && row.firstSend)))
       const reviews = (snapshot?.unresolved ?? []).flatMap(row => {
         const project = snapshot?.projects.find(p => p.id === row.projectId && p.available)
@@ -270,14 +289,16 @@ export function createDrafts(render: () => void) {
         const name = project.name + " · " + (title || row.threadId || "New chat")
         return [{ opId: row.opId, name, checkDelivery() {
           if (!ready() || busy(destination)) return
-          const op: Operation = { opId: row.opId, key: destination, origin: selected() }
+          const op: Operation = { opId: row.opId, key: destination, origin: selected(), remote: true }
           operations.push(op)
           void check(op)
           render()
         } }]
       })
       return {
-        draft: get(key), busy: busy(key), pending, recoveryNotice, submit, stop, reviews, needsReview,
+        draft: get(key), busy: busy(key), pending, submit, stop, reviews, needsReview,
+        recoveryNotice: reviewed ? deliveryWarnings[reviewed] : recoveryNotice,
+        remoteMissing: reviewed === "missing",
         abandonRetry() {
           const draft = get(key)
           if ((!draft.reviewThread && !draft.missingThread) || busy(key)) return
@@ -295,7 +316,10 @@ export function createDrafts(render: () => void) {
           }
           view.onCreated({ projectId, threadId })
         },
-        dismiss() { recoveryNotice = ""; render() },
+        dismiss() {
+          if (!reviewsByTarget.delete(key)) recoveryNotice = ""
+          render()
+        },
         select(choice?: Choice) { drafts.set(key, { ...get(key), choice }); render() },
         saving(saving: boolean) { drafts.set(key, { ...get(key), saving }); render() },
         touch(turnId?: string) {

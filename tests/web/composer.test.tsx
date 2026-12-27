@@ -48,6 +48,10 @@ beforeEach(() => {
   vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
     if (url === "/api/session" || url === "/api/login") return Response.json(session)
     if (url === "/api/logout") return new Response(null, { status: 204 })
+    if (url.startsWith("/api/models?")) return Response.json({
+      models: ["standard", "custom"].map(model => ({ model, name: model, efforts: ["medium"], defaultEffort: "medium" })),
+      effective: { model: "standard", effort: "medium" }, fallback: false,
+    })
     if (url.startsWith("/api/snapshot")) {
       snapshots.push(url)
       const params = new URL(url, location.href).searchParams
@@ -570,4 +574,65 @@ it("can recheck an off-page crash from another conversation without blocking its
   expect(posts).toHaveLength(0)
   await open(/Existing/)
   expect(input()).toHaveValue("another task")
+})
+
+it.each(["accepted", "uncertain"] as const)("keeps local drafts separate from a remote %s first send", async state => {
+  vi.stubGlobal("URL", class extends URL {
+    static override createObjectURL(file: File) { return "blob:" + file.name }
+    static override revokeObjectURL() {}
+  })
+  const attach = (name: string) => fireEvent.change(screen.getByLabelText("Choose images"), {
+    target: { files: [new File(["local"], name, { type: "image/png" })] },
+  })
+  const receipt = { opId: crypto.randomUUID(), ...target, firstSend: true, state: "uncertain" as const }
+  data.unresolved = [receipt]
+  lookup = () => {
+    data.unresolved = []
+    turns = [{ id: "remote", state: "completed", items: [{ type: "userMessage", id: "m", text: "original" }] }]
+    return Response.json({ ...receipt, state })
+  }
+  render(<App />)
+  if (state === "uncertain") {
+    await open(/Existing/)
+    type("existing draft")
+    attach("existing.png")
+  }
+  await open()
+  type("local draft")
+  attach("private.png")
+  fireEvent.change(await screen.findByLabelText("Model"), { target: { value: "custom" } })
+  await click("Review delivery")
+  await screen.findByLabelText("Copy thread ID")
+  expect(location.hash).toBe("#/p/p/t/old")
+  expect(input()).toHaveValue(state === "accepted" ? "" : "existing draft")
+  expect(screen.queryByAltText("private.png")).toBeNull()
+  if (state === "uncertain") {
+    expect(screen.getByAltText("existing.png")).toBeVisible()
+    expect(screen.getByText(/delivery uncertain/i)).toBeVisible()
+  }
+  await open()
+  expect(input()).toHaveValue("local draft")
+  expect(screen.getByAltText("private.png")).toBeVisible()
+  expect(await screen.findByLabelText("Model")).toHaveValue("custom")
+  expect(button("Send message")).toBeEnabled()
+  expect(posts).toHaveLength(0)
+})
+
+it("does not retarget a new draft to an empty remote first thread", async () => {
+  const receipt = { opId: crypto.randomUUID(), ...target, firstSend: true, state: "uncertain" as const }
+  data.unresolved = [receipt]
+  lookup = () => {
+    data.unresolved = []
+    return Response.json(receipt)
+  }
+  render(<App />)
+  await open()
+  type("unrelated")
+  await click("Review delivery")
+  await screen.findByText(/delivery uncertain/i)
+  await open()
+  expect(input()).toHaveValue("unrelated")
+  await click("Send message")
+  await screen.findByLabelText("Copy thread ID")
+  expect(posts).toEqual([{ projectId: "p", opId: expect.any(String), text: "unrelated" }])
 })

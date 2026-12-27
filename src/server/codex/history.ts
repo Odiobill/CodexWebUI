@@ -112,7 +112,7 @@ function normalize(item: z.infer<typeof nativeItem>): Item {
       if (kind.type === "update" && kind.move_path) return "Move " + path + " → " + kind.move_path
       return { add: "Add ", delete: "Delete ", update: "Update " }[kind.type] + path
     }).join("\n") ?? ""
-    return { id, type, text, status }
+    return { id, type, text, ...(status !== undefined && { status }) }
   }
   const text = item.text ?? item.command ?? item.query ?? item.tool ?? item.summary?.join("\n") ?? ""
   return { id, type, text, status, exitCode, output: item.aggregatedOutput ?? undefined }

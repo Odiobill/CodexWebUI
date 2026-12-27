@@ -8,6 +8,7 @@ import { clientInfo } from "../../src/server/codex/protocol.js"
 import { connect, type Frame, type Rpc } from "../../src/server/codex/transport.js"
 import { readConfig } from "../../src/server/config.js"
 import { openStore } from "../../src/server/store.js"
+import { pwdScope } from "../fixtures/approval.js"
 
 const origin = "https://example.test"
 let root: string
@@ -202,6 +203,62 @@ it("handles a broken pipe and rejects subsequent writes", async () => {
   const rpc = await open()
   await rpc.call("pipe", {})
   await expect(rpc.call("echo", {})).rejects.toMatchObject({ code: "runtime_lost" })
+})
+
+it.each(["reply", "replyError"])("settles %s on write and reports a broken pipe", async method => {
+  const rpc = await open()
+  const respond = () => method === "reply" ? rpc.reply("question", true) : rpc.replyError("question", -32601, "Unsupported")
+  async function ask() {
+    const request = Promise.withResolvers<void>()
+    const off = rpc.onFrame(frame => { if (frame.kind === "request") request.resolve() })
+    const result = rpc.call("ask", {}).catch(error => error)
+    await request.promise
+    off()
+    return { result }
+  }
+  const first = await ask()
+  await expect(respond()).resolves.toBeUndefined()
+  expect(await first.result).toEqual(method === "reply" ? true : { code: -32601, message: "Unsupported" })
+  await ask()
+  await rpc.call("pipe", {})
+  await expect(respond()).rejects.toMatchObject({ code: "runtime_lost", uncertain: true })
+})
+
+it("rejects a reply dropped behind a blocked write on shutdown", async () => {
+  writeFileSync(config.codexPath + ".startup", "")
+  const rpc = await open()
+  rpc.onFrame(() => {})
+  const blocked = rpc.call("hold", "x".repeat(2_000_000)).catch(error => error)
+  const result = Promise.allSettled([rpc.reply("startup", true)])
+  await rpc.close()
+  expect(await blocked).toMatchObject({ code: "runtime_lost" })
+  expect(await result).toMatchObject([{ status: "rejected", reason: { code: "runtime_lost", uncertain: true } }])
+})
+
+it("returns 503 and one uncertainty warning when the child closes stdin before an approval", async () => {
+  writeFileSync(config.codexPath + ".e2e", root)
+  await app.runtime.retry()
+  const rpc = app.runtime.current!
+  const session = app.projects.forSession("owner")
+  const projectId = (await session.register("Test", await session.preview(root, false))).id
+  const { threadId } = await app.turns.submit({ opId: crypto.randomUUID(), projectId, text: "start" })
+  expect(await rpc.call("fixture/approval", { threadId, scope: pwdScope })).toBe(true)
+  const { generation, requestId, token } = app.requests.pending()[0]
+  const password = "test password with spaces"
+  db.prepare("INSERT INTO owner VALUES (1, ?)").run(await hash(password))
+  const login = await app.inject({ method: "POST", url: "/api/login", headers: { origin }, payload: { password } })
+  const cookie = String(login.headers["set-cookie"]).split(";")[0]
+  const answer = () => app.inject({ method: "POST", url: "/api/answers",
+    headers: { origin, cookie, "x-csrf-token": login.json().csrfToken },
+    payload: { key: { generation, requestId, token, projectId, threadId }, decision: { action: "command", index: 0 } } })
+  await rpc.call("pipe", {})
+  const response = await answer()
+  expect(response.statusCode).toBe(503)
+  expect(response.json()).toMatchObject({ message: "Delivery uncertain. Check the conversation." })
+  expect(app.requests.pending()).toEqual([])
+  expect((await answer()).statusCode).toBe(409)
+  await app.runtime.close()
+  expect((await app.live.snapshot()).notices).toMatchObject([{ reason: "uncertain", target: { projectId, threadId } }])
 })
 
 it("redacts remote errors and handles writes larger than the pipe buffer", async () => {

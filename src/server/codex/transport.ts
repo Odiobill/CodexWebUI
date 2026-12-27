@@ -13,8 +13,8 @@ export interface Rpc {
   readonly generation: string
   call(method: string, params: unknown): Promise<unknown>
   forget?(id: Id): void
-  reply(id: Id, value: unknown): void
-  replyError(id: Id, code: number, message: string): void
+  reply(id: Id, value: unknown): void | Promise<void>
+  replyError(id: Id, code: number, message: string): void | Promise<void>
   onFrame(fn: (frame: Frame) => void): () => void
   close(): Promise<void>
 }
@@ -53,7 +53,8 @@ class Connection implements Rpc {
   private ready = false
   private chunks: Buffer[] = []
   private bytes = 0
-  private queue: string[] = []
+  private queue: { line: string; reply?: PromiseWithResolvers<void> }[] = []
+  private readonly replies = new Set<PromiseWithResolvers<void>>()
   private queuedBytes = 0
   private blocked = false
 
@@ -150,23 +151,27 @@ class Connection implements Rpc {
     }
   }
 
-  private send(frame: object) {
+  private send(frame: object, reply?: PromiseWithResolvers<void>) {
     if (this.ended || this.draining) throw lost(false)
     const line = JSON.stringify(frame) + "\n"
     const size = Buffer.byteLength(line)
     if (this.queue.length >= maxPending || this.queuedBytes + this.child.stdin.writableLength + size > maxBytes) {
       throw new Error("Codex write limit exceeded")
     }
-    this.queue.push(line)
+    this.queue.push({ line, reply })
     this.queuedBytes += size
     this.flush()
   }
 
   private flush() {
     while (!this.ended && !this.draining && !this.blocked && this.queue.length) {
-      const line = this.queue.shift()!
+      const { line, reply } = this.queue.shift()!
       this.queuedBytes -= Buffer.byteLength(line)
-      this.blocked = !this.child.stdin.write(line)
+      this.blocked = !this.child.stdin.write(line, reply && (error => {
+        this.replies.delete(reply)
+        if (error) reply.reject(lost(true))
+        else reply.resolve()
+      }))
     }
   }
 
@@ -182,8 +187,11 @@ class Connection implements Rpc {
   private respond(id: Id, response: object) {
     if (this.ended) throw lost(false)
     if (!this.requests.has(id)) throw new Error("Unknown Codex request")
-    this.send({ id, ...response })
+    const reply = Promise.withResolvers<void>()
+    this.send({ id, ...response }, reply)
     this.requests.delete(id)
+    this.replies.add(reply)
+    return reply.promise
   }
 
   forget(id: Id) {
@@ -191,11 +199,11 @@ class Connection implements Rpc {
   }
 
   reply(id: Id, value: unknown) {
-    this.respond(id, { result: value ?? null })
+    return this.respond(id, { result: value ?? null })
   }
 
   replyError(id: Id, code: number, message: string) {
-    this.respond(id, { error: { code, message } })
+    return this.respond(id, { error: { code, message } })
   }
 
   onFrame(fn: (frame: Frame) => void) {
@@ -229,8 +237,16 @@ class Connection implements Rpc {
 
   private drain() {
     if (this.ended || this.draining) return
+    this.dropWrites()
     // Exit or a broken input pipe can precede the final stdout data.
     this.draining = setTimeout(() => this.stop(), 2000)
+  }
+
+  private dropWrites() {
+    this.queue = []
+    this.queuedBytes = 0
+    for (const reply of this.replies) reply.reject(lost(true))
+    this.replies.clear()
   }
 
   private stop(graceful = false) {
@@ -249,7 +265,7 @@ class Connection implements Rpc {
     this.child.stdin.destroy()
     this.child.stdout.destroy()
     this.child.stderr.destroy()
-    this.queue = []
+    this.dropWrites()
     this.chunks = []
     for (const pending of this.pending.values()) pending.reject(lost(true))
     this.pending.clear()

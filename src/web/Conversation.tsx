@@ -135,10 +135,16 @@ class WarningAnchor extends Component<AnchorProps, {}, Anchor | null> {
   getSnapshotBeforeUpdate(previous: AnchorProps) {
     const article = this.props.article.current
     if (!article || previous.notices === this.props.notices) return null
-    const top = article.getBoundingClientRect().top
-    for (const element of article.querySelectorAll<HTMLElement>("section, .warning-detail")) {
+    const { top, bottom } = article.getBoundingClientRect()
+    for (const element of article.querySelectorAll<HTMLElement>("section, .warning-detail, .inline-request")) {
       const rect = element.getBoundingClientRect()
-      if (rect.bottom > top) return { element, top: rect.top - top }
+      if (rect.bottom <= top) continue
+      // An insertion inside a turn can move the prompt without moving its section.
+      for (const child of element.querySelectorAll<HTMLElement>(".warning-detail, .inline-request")) {
+        const bounds = child.getBoundingClientRect()
+        if (bounds.bottom > top && bounds.top < bottom) return { element: child, top: bounds.top - top }
+      }
+      return { element, top: rect.top - top }
     }
     return null
   }

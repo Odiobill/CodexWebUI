@@ -315,6 +315,28 @@ it("holds the visible turn in place when an explanation appears above it", () =>
   expect(article.scrollTop).toBe(620)
 })
 
+it("keeps a visible approval steady when a warning appears earlier in the same turn", () => {
+  const ws = workspace({ pending: [command] })
+  const view = render(<Conversation target={target} workspace={ws} />)
+  const article = screen.getByRole("article")
+  Object.defineProperties(article, { scrollHeight: { value: 1300 }, clientHeight: { value: 300 } })
+  const section = article.querySelector("section")!
+  const prompt = screen.getByText("Allow once").closest(".inline-request")!
+  vi.spyOn(article, "getBoundingClientRect").mockReturnValue({ top: 0, bottom: 300 } as DOMRect)
+  vi.spyOn(section, "getBoundingClientRect").mockReturnValue({ top: -500, bottom: 800 } as DOMRect)
+  vi.spyOn(prompt, "getBoundingClientRect").mockImplementation(() => {
+    const top = (section.querySelector(".warning-detail") ? 520 : 400) - article.scrollTop
+    return { top, bottom: top + 900 } as DOMRect
+  })
+  article.scrollTop = 500
+  fireEvent.scroll(article)
+  const snapshot: Snapshot = { ...ws.snapshot!, notices: [
+    { id: crypto.randomUUID(), target, turnId: result.id, reason: "missingChoices", count: 1, dismissed: false },
+  ] }
+  view.rerender(<Conversation target={target} workspace={{ ...ws, snapshot }} />)
+  expect(prompt.getBoundingClientRect().top).toBe(-100)
+})
+
 it("acknowledges only a visible off-page completion in a foreground tab", async () => {
   const fetch = vi.fn().mockResolvedValue(new Response(null, { status: 204 }))
   vi.stubGlobal("fetch", fetch)

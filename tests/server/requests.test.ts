@@ -519,8 +519,83 @@ it("releases a failed rejection write and reports uncertainty without retry or d
 
 const approve = { action: "command", index: 0 }
 const pwd = { ...common, ...pwdScope }
+const input = "item/tool/requestUserInput"
+const question = { threadId, turnId: "turn", itemId: "item", isBlocking: true,
+  questions: [{ id: "q", header: "Plan", question: "Which?" }] }
 const resolveRequest = (thread = threadId, requestId: string | number = 1, source = rpc) =>
   emit({ kind: "notification", method: "serverRequest/resolved", params: { threadId: thread, requestId } }, source)
+
+it.each([
+  [command, mcp, pwd, approve, form],
+  [mcp, command, form, { action: "cancel" }, pwd],
+  [command, input, pwd, approve, question],
+  [input, command, question, { action: "submit", values: { q: "yes" } }, pwd],
+] as const)("quarantines unresolved %s reused by %s", async (first, second, params, answer, next) => {
+  const events = warnings()
+  ask(first, params)
+  expect(await post(answer)).toBe(200)
+  ask(second, next)
+  expect(app.requests.pending()).toEqual([])
+  resolveRequest()
+  ask(first, params)
+  expect(app.requests.pending()).toEqual([])
+  expect(rpc.forget).not.toHaveBeenCalled()
+  expect(rpc.replyError.mock.calls.map(([, code]) => code)).toEqual([-32602, -32602])
+  expect(events.map(e => e.notice.reason)).toEqual(["ambiguousId", "ambiguousId"])
+})
+
+it("removes controls immediately and reports a late write failure without forgetting a replacement", async () => {
+  const events = warnings()
+  ask(command, pwd)
+  const old = key()
+  const removed = Promise.withResolvers<void>()
+  app.requests.subscribe(event => { if (event.type === "resolved") removed.resolve() })
+  const write = Promise.withResolvers<void>()
+  rpc.reply.mockReturnValueOnce(write.promise)
+  const result = post(approve, old)
+  await removed.promise
+  expect(app.requests.pending()).toEqual([])
+  expect(await post(approve, old)).toBe(409)
+  resolveRequest()
+  ask(command, pwd)
+  write.reject(new Error("private-sentinel"))
+  expect(await result).toBe(503)
+  expect(events).toMatchObject([{ notice: { reason: "uncertain", target: { projectId, threadId } } }])
+  expect(JSON.stringify(events)).not.toContain("private-sentinel")
+  expect(rpc.forget).not.toHaveBeenCalled()
+  expect(await post(approve)).toBe(200)
+  expect(rpc.reply).toHaveBeenCalledTimes(2)
+})
+
+it.each(["rejection", "MCP cancellation"])("warns only after writing a %s", async kind => {
+  const events = warnings()
+  const write = Promise.withResolvers<void>()
+  if (kind === "rejection") {
+    rpc.replyError.mockReturnValueOnce(write.promise)
+    ask(command, common)
+  } else {
+    rpc.reply.mockReturnValueOnce(write.promise)
+    ask(mcp, { ...form, mode: "url" })
+  }
+  expect(events).toEqual([])
+  resolveRequest()
+  ask(command, pwd)
+  write.reject(new Error("private-sentinel"))
+  await vi.waitFor(() => expect(events).toMatchObject([{ notice: { reason: "uncertain" } }]))
+  expect(JSON.stringify(events)).not.toContain("private-sentinel")
+  expect(rpc.forget).not.toHaveBeenCalled()
+  expect(await post(approve)).toBe(200)
+})
+
+it("publishes the rejection reason on successful asynchronous delivery", async () => {
+  const events = warnings()
+  const write = Promise.withResolvers<void>()
+  rpc.replyError.mockReturnValueOnce(write.promise)
+  ask(command, { ...common, command: "pwd" })
+  expect(events).toEqual([])
+  write.resolve()
+  await vi.waitFor(() => expect(events).toMatchObject([{ notice: { reason: "missingChoices" } }]))
+})
 
 it("quarantines premature reuse without expiring a string sibling", async () => {
   ask(command, { ...pwd, approvalId: "first" })
@@ -650,6 +725,12 @@ it("keeps existing controls and unrelated requests usable after tracking overflo
   expect(app.requests.pending()).toEqual([])
   ask(mcp, form, 1026)
   expect(await post({ action: "cancel" }, key(1026))).toBe(200)
+  ask(input, question, 1027)
+  expect(await post({ action: "cancel" }, key(1027))).toBe(200)
+  ask(input, question, 2)
+  ask(mcp, form, 3)
+  expect(app.requests.pending()).toEqual([])
+  expect(events.slice(-2).map(e => e.notice.reason)).toEqual(["ambiguousId", "ambiguousId"])
 })
 
 it("rejects a delayed approval when a command ID is reused within one generation", async () => {

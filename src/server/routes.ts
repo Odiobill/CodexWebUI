@@ -125,7 +125,7 @@ export function installHistory(app: FastifyInstance, db: DatabaseSync, origin: s
       app.requests.assertPending(key)
       await app.projects.requireProject(key.projectId)
       if (!app.auth.valid(request.session!.id)) throw new HistoryError(401, "Sign in required")
-      app.requests.answer(key, decision)
+      await app.requests.answer(key, decision)
       return { ok: true }
     })
     routes.register(async uploads => {

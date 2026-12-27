@@ -116,16 +116,16 @@ function response(entry: Entry, decision: Decision): unknown {
 }
 
 export function createRequests(app: FastifyInstance) {
-  const approvals = new WeakMap<Rpc, ReturnType<typeof createApprovalIds>>()
+  const reservations = new WeakMap<Rpc, ReturnType<typeof createApprovalIds>>()
   const waiting = new Map<RequestKey["requestId"], Entry>()
   const held = new Map<RequestKey["requestId"], Held>()
   const listeners = new Set<(event: RequestEvent) => void>()
 
-  function claimApproval(rpc: Rpc, threadId: string, requestId: RequestKey["requestId"]) {
-    let ids = approvals.get(rpc)
+  function claimRequest(rpc: Rpc, threadId: string, requestId: RequestKey["requestId"]) {
+    let ids = reservations.get(rpc)
     if (!ids) {
       ids = createApprovalIds()
-      approvals.set(rpc, ids)
+      reservations.set(rpc, ids)
     }
     return ids.claim(threadId, requestId)
   }
@@ -150,30 +150,38 @@ export function createRequests(app: FastifyInstance) {
     publish({ type: "pending", pending: entry.pending })
   }
 
-  function warn(reason: NoticeReason, owner: Target | null, suppliedTurn: string | null) {
+  function warningFor(owner: Target | null, suppliedTurn: string | null) {
     // Never pass through a request key, even though it also satisfies Target.
     const target = owner && { projectId: owner.projectId, threadId: owner.threadId }
     const active = target && app.turns.active(target.threadId)
     const verified = target && (app.turns.approvalStart(target.threadId)?.confirmedTurnId ?? active)
     const turnId = verified && suppliedTurn === verified && (!active || active === verified) ? verified : null
-    publish({ type: "unsupported", summaryId: randomUUID(),
-      notice: { id: randomUUID(), target, turnId, reason, count: 1, dismissed: false } })
+    // Capture attribution before a completion or child exit can remove the active turn.
+    return (reason: NoticeReason) => {
+      if (target && !app.projects.list().some(project => project.id === target.projectId)) return
+      publish({ type: "unsupported", summaryId: randomUUID(),
+        notice: { id: randomUUID(), target, turnId, reason, count: 1, dismissed: false } })
+    }
   }
 
-  function reject(rpc: Rpc, id: RequestKey["requestId"], reason: NoticeReason | null,
+  async function reject(rpc: Rpc, id: RequestKey["requestId"], reason: NoticeReason | null,
     target: Target | null = null, turnId: string | null = null, cancelMcp = false) {
     if (app.runtime.current !== rpc) return
+    const warn = warningFor(target, turnId)
+    let write: void | Promise<void> = undefined
     try {
-      if (cancelMcp) rpc.reply(id, { action: "cancel" })
+      if (cancelMcp) write = rpc.reply(id, { action: "cancel" })
       else if (!reason || reason === "unassigned" || reason === "invalidContext" ||
         reason === "ambiguousId" || reason === "trackingFull") {
-        rpc.replyError(id, -32602, "Invalid request context")
-      } else rpc.replyError(id, -32601, "This request is unsupported in the web UI.")
+        write = rpc.replyError(id, -32602, "Invalid request context")
+      } else write = rpc.replyError(id, -32601, "This request is unsupported in the web UI.")
+      if (write) await write
     } catch {
-      rpc.forget?.(id)
+      // Only synchronous failures leave the original ID in the transport.
+      if (!write) rpc.forget?.(id)
       reason = "uncertain"
     }
-    if (reason) warn(reason, target, turnId)
+    if (reason) warn(reason)
   }
 
   function unhold(entry: Held) {
@@ -224,7 +232,7 @@ export function createRequests(app: FastifyInstance) {
 
   app.runtime.onFrame((frame, rpc) => {
     if (frame.kind === "exit") {
-      approvals.delete(rpc)
+      reservations.delete(rpc)
       for (const entry of entries()) if (entry.rpc === rpc) expire(entry)
       return
     }
@@ -232,7 +240,7 @@ export function createRequests(app: FastifyInstance) {
     if (frame.kind === "notification") {
       if (frame.method === "serverRequest/resolved") {
         const data = resolved.safeParse(frame.params).data
-        if (data) approvals.get(rpc)?.resolve(data.threadId, data.requestId)
+        if (data) reservations.get(rpc)?.resolve(data.threadId, data.requestId)
         const entry = data && (held.get(data.requestId) ?? waiting.get(data.requestId))
         if (entry && entry.rpc === rpc && entry.key.threadId === data.threadId) expire(entry)
       } else if (frame.method === "turn/completed") {
@@ -248,15 +256,17 @@ export function createRequests(app: FastifyInstance) {
     const approval = frame.method === "item/commandExecution/requestApproval" ||
       frame.method === "item/fileChange/requestApproval" || frame.method === "item/permissions/requestApproval"
     const params = context.safeParse(frame.params).data
-    // A malformed turn ID can still identify the thread that owns the approval.
-    const threadId = params?.threadId ?? (approval ? attribution.safeParse(frame.params).data?.threadId : undefined)
-    const claim = approval && threadId ? claimApproval(rpc, threadId, frame.id) : "ok"
+    // Resolution identifies a thread and typed ID, never a request family.
+    const threadId = params?.threadId ?? attribution.safeParse(frame.params).data?.threadId
+    const claim = threadId ? claimRequest(rpc, threadId, frame.id) : "ok"
     const target = threadId && availableTarget(threadId)
     if (!target) return reject(rpc, frame.id, approval ? "unassigned" : null)
-    if (!params) return reject(rpc, frame.id, claim === "ok" ? "invalidContext" : claim, target)
+    if (claim === "ambiguousId" || (approval && claim === "trackingFull")) {
+      return reject(rpc, frame.id, claim, target, params?.turnId)
+    }
+    if (!params) return reject(rpc, frame.id, "invalidContext", target)
     const active = app.turns.active(params.threadId)
     const start = approval ? app.turns.approvalStart(params.threadId) : undefined
-    if (claim !== "ok") return reject(rpc, frame.id, claim, target, params.turnId)
     if (approval) {
       if (!start || !params.turnId || (start.confirmedTurnId && start.confirmedTurnId !== params.turnId) ||
         (active && active !== params.turnId)) return reject(rpc, frame.id, "invalidContext", target)
@@ -289,19 +299,21 @@ export function createRequests(app: FastifyInstance) {
     }
   }
 
-  function answer(key: RequestKey, decision: Decision): void {
+  async function answer(key: RequestKey, decision: Decision) {
     assertPending(key)
     const entry = waiting.get(key.requestId)!
     const result = response(entry, decision)
+    const warn = warningFor(entry.key, entry.pending.turnId)
     waiting.delete(key.requestId)
+    publish({ type: "resolved", key })
+    let write: void | Promise<void> = undefined
     try {
-      entry.rpc.reply(key.requestId, result)
+      write = entry.rpc.reply(key.requestId, result)
+      if (write) await write
     } catch {
-      entry.rpc.forget?.(key.requestId)
-      warn("uncertain", entry.key, entry.pending.turnId)
+      if (!write) entry.rpc.forget?.(key.requestId)
+      warn("uncertain")
       throw new HistoryError(503, "Delivery uncertain. Check the conversation.")
-    } finally {
-      publish({ type: "resolved", key })
     }
   }
 

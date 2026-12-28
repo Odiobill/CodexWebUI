@@ -141,6 +141,11 @@ export function createDrafts(render: () => void) {
         const move = current && first && empty(destination)
         drafts.set(move ? destination : key, { text: draft.text, files: op.input ? [] : draft.files })
       }
+      // Submission cleanup owns message content, never a concurrent preference save.
+      if (!first && (draft.routingBusy || draft.saving || draft.savedRouting || draft.routingError)) {
+        const { routingBusy, saving, savedRouting, routingError } = draft
+        drafts.set(key, { ...get(key), routingBusy, saving, savedRouting, routingError })
+      }
       if (current && (first || !op.input)) {
         view.onCreated({ projectId, threadId })
       } else view.workspace.refresh()

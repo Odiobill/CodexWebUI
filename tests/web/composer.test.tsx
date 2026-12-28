@@ -727,3 +727,74 @@ it("supports deliberate recovery for a restricted empty first turn", async () =>
   expect(posts[1]).toMatchObject({ threadId: "empty", reviewerRevision: 2 })
   expect(posts[1]).not.toHaveProperty("draftReviewer")
 })
+
+it("keeps the send fence after accepted Steer while a reviewer save is pending", async () => {
+  const calls = vi.spyOn(globalThis, "fetch")
+  turns = [active]
+  const pending = Promise.withResolvers<Response>()
+  savePreference = () => pending.promise
+  send = input => { turns = []; return accepted(input) }
+  render(<App />)
+  await open(/Existing/)
+  fireEvent.click(reviewer())
+  type("steer")
+  await click("Steer")
+  await screen.findByRole("button", { name: "Send message" })
+  type("next")
+  enter()
+  expect(posts).toHaveLength(1)
+  expect(button("Send message")).toBeDisabled()
+  pending.resolve(Response.json({ revision: 1, choice: "auto_review", availability: "unknown", observed: null }))
+  await waitFor(() => expect(button("Send message")).toBeEnabled())
+  expect(input()).toHaveValue("next")
+  enter()
+  expect(posts[1]).toMatchObject({ reviewerRevision: 1, text: "next" })
+  expect(calls.mock.calls.filter(([url]) => url === "/api/answers")).toHaveLength(0)
+})
+
+it("preserves text and images after a stale save and reads the new revision after restart", async () => {
+  vi.stubGlobal("URL", class extends URL {
+    static override createObjectURL() { return "blob:test" }
+    static override revokeObjectURL() {}
+  })
+  data.reviewer = { choice: "user", revision: 1, availability: "unknown", observed: null }
+  savePreference = async () => {
+    data.reviewer = { choice: "auto_review", revision: 2, availability: "unknown", observed: null }
+    return fail(409)
+  }
+  render(<App />)
+  await open(/Existing/)
+  type("stay")
+  fireEvent.change(screen.getByLabelText("Choose images"), {
+    target: { files: [new File(["local"], "image.png", { type: "image/png" })] },
+  })
+  fireEvent.click(reviewer())
+  await waitFor(() => expect(reviewer()).toBeChecked())
+  data.runtime.generation = "restarted"
+  data.reviewer = { ...data.reviewer, choice: "user", revision: 3 }
+  fireEvent(window, new Event("focus"))
+  await waitFor(() => expect(reviewer()).not.toBeChecked())
+  expect(input()).toHaveValue("stay")
+  expect(button("Remove image.png")).toBeEnabled()
+  expect(posts).toHaveLength(0)
+})
+
+it("omits a manual inherited default and never replays an uncertain explicit submission", async () => {
+  defaultReviewer = "user"
+  send = () => Promise.reject(new Error("lost"))
+  lookup = opId => Response.json({ opId, state: "uncertain" })
+  render(<App />)
+  await open()
+  await waitFor(() => expect(reviewer()).not.toBePartiallyChecked())
+  expect(reviewer()).not.toBeChecked()
+  fireEvent.click(reviewer())
+  type("one")
+  enter()
+  await screen.findByRole("button", { name: "Retry" })
+  expect(posts).toHaveLength(1)
+  expect(posts[0].draftReviewer).toBe("auto_review")
+  await open("New chat in Other")
+  type("two")
+  enter()
+  expect(posts[1]).not.toHaveProperty("draftReviewer")
+})

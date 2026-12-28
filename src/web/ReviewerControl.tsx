@@ -27,7 +27,7 @@ export function ReviewerControl({ state, ready, active, saving, onChange }: Revi
     </label>
     <small id={hint}>{detail}
       {active && state.choice && state.observed !== state.choice &&
-        (state.observed ? " · Current turn: " + (state.observed === "user" ? "manual" : "automatic") : " · Current turn unchanged")}
+        (state.observed ? " · Last reported by Codex: " + (state.observed === "user" ? "manual" : "automatic") : " · Current turn unchanged")}
       <span className="reviewer-help"> Codex can review eligible actions automatically and may still ask you.</span>
     </small>
     {state.choice && <button type="button" disabled={!ready || saving}

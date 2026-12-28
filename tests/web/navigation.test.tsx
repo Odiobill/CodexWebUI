@@ -657,3 +657,14 @@ it("keeps rename hidden for an unsent or rejected first message", async () => {
   await button("Retry")
   expect(screen.queryByLabelText("Rename conversation")).toBeNull()
 })
+
+it("applies newer reviewer intent from another device while composing", async () => {
+  history.replaceState(null, "", link)
+  render(<App />)
+  const editor = await screen.findByLabelText("Message Codex")
+  fireEvent.change(editor, { target: { value: "kept" } })
+  act(() => sockets[0].emit({ generation: "g", seq: 8, change: { type: "reviewer", target,
+    value: { choice: "auto_review", revision: 2, observed: "user", availability: "supported" } } }))
+  expect(screen.getByRole("checkbox", { name: "Approve for me" })).toBeChecked()
+  expect(editor).toHaveValue("kept")
+})

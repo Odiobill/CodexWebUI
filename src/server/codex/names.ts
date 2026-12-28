@@ -46,18 +46,21 @@ export function createNames(app: FastifyInstance) {
     if (frame.kind !== "notification" || frame.method !== "thread/name/updated" || rpc !== app.runtime.current) return
     const parsed = z.object({ threadId: z.string().min(1) }).safeParse(frame.params)
     if (!parsed.success) return
-    app.titles.invalidateThread(rpc, parsed.data.threadId)
+    app.titles.invalidateThread(rpc, parsed.data.threadId, true)
     const queue = queues.get(rpc.generation + ":" + parsed.data.threadId)
     if (queue) queue.revision++
     void refresh(rpc, parsed.data.threadId)
   })
 
-  async function save(input: RenameInput, valid: () => boolean): Promise<RenameResult> {
+  async function save(input: RenameInput, valid: () => boolean, automatic?: () => Promise<boolean>): Promise<RenameResult> {
     const rpc = app.runtime.current
     if (!rpc) throw new HistoryError(503, "Codex is offline.")
     const { projectId, threadId, name, expectedName } = input
     const target = { projectId, threadId }
-    app.titles.invalidate(target)
+    if (!automatic) {
+      app.titles.manual(target)
+      app.titles.invalidate(target)
+    }
     const key = rpc.generation + ":" + threadId
     const queue = queues.get(key) ?? { tail: Promise.resolve(), count: 0, revision: 0 }
     if (queue.count >= 8 || queues.size >= 32) throw new HistoryError(409, "Rename busy. Check the title.")
@@ -77,6 +80,12 @@ export function createNames(app: FastifyInstance) {
       if (!valid() || expired) throw new HistoryError(409, "Rename expired.")
       if (before.nativeName === name) return { status: "saved", current: before }
       if (before.nativeName !== expectedName) return { status: "conflict", current: before }
+      if (automatic) {
+        if (!await automatic() || revision !== queue.revision || !valid() || expired) {
+          throw new HistoryError(409, "Automatic rename expired.")
+        }
+        current(rpc)
+      }
       let uncertain = false
       try { await rpc.call("thread/name/set", { threadId, name }) }
       catch { uncertain = true }

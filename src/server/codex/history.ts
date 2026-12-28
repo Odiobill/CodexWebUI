@@ -247,7 +247,7 @@ export function createHistory(current: () => Rpc | null, requireRegistration: (i
   const cursors = new Map<string, { scope: string; value: string }>()
   const pending = new Map<string, Promise<void>>()
   type Reservations = Map<string, "held" | "releasing">
-  type SamplingLease = { owns: boolean; registration: string }
+  type SamplingLease = { owns: boolean; registration: string; valid: () => boolean }
   const sampling = new WeakMap<Rpc, Map<string, SamplingLease>>()
   const held = new WeakMap<Rpc, Reservations>()
 
@@ -364,15 +364,19 @@ export function createHistory(current: () => Rpc | null, requireRegistration: (i
     // Claim the handoff before ordinary post-turn release. Only subscription
     // changes serialize with sends. A stalled metadata read must not delay them.
     async sampleSource(target: Target, rpc: Rpc, expectedName: string | null, valid: () => boolean,
-      stopped?: Promise<unknown>) {
+      stopped?: Promise<unknown>, automatic = false) {
       const { threadId } = target
       const leases = sampling.get(rpc) ?? new Map<string, SamplingLease>()
       sampling.set(rpc, leases)
       const claim = await serialized(target, async (runtime, reserved) => {
-        if (runtime !== rpc || !valid() || leases.has(threadId) || reserved.get(threadId) === "releasing") return
+        if (runtime !== rpc || !valid() || reserved.get(threadId) === "releasing") return
         const registration = await requireRegistration(target.projectId)
         if (!valid()) return
-        const lease = { owns: false, registration: identity(registration) }
+        // A superseding manual request can inherit the cancelled job's lease.
+        // Its old cleanup can no longer release this subscription.
+        const previous = leases.get(threadId)
+        if (previous && (previous.valid() || previous.registration !== identity(registration))) return
+        const lease = { owns: previous?.owns ?? false, registration: identity(registration), valid }
         leases.set(threadId, lease)
         return { lease, project: registration }
       })
@@ -395,7 +399,10 @@ export function createHistory(current: () => Rpc | null, requireRegistration: (i
         const reading = check(target, rpc, project)
         const candidate = await (stopped ? Promise.race([reading, stopped.then(() => undefined)]) : reading)
         if (!candidate || candidate.name !== expectedName || !ownsLease() || !valid()) return
+        if (automatic && candidate.source !== "appServer") return
+        if (automatic && candidate.status.type === "active") return null
         if (candidate.status.type === "notLoaded") {
+          if (automatic) return
           const loaded = await serialized(target, async (_, reserved) => {
             await recheck(project)
             if (!ownsLease() || !valid() || reserved.has(threadId)) return
@@ -409,15 +416,22 @@ export function createHistory(current: () => Rpc | null, requireRegistration: (i
         acquired = true
         return {
           release,
-          async latest() {
+          async latest(subject?: (items: Item[]) => boolean) {
             if (!valid() || !ownsLease()) return
             const latest = await page(rpc, "thread/turns/list",
-              { threadId, sortDirection: "desc", itemsView: "notLoaded", limit: 1 }, nativeTurn)
+              { threadId, sortDirection: "desc", itemsView: subject ? "full" : "notLoaded", limit: 1 }, nativeTurn)
             const source = await check(target, rpc, project)
-            if (source.status.type !== "idle" || source.name !== expectedName || !valid() ||
+            if ((automatic && source.source !== "appServer") || source.status.type !== "idle" || source.name !== expectedName || !valid() ||
               !ownsLease() || latest.data.length !== 1) return
             const turn = latest.data[0]
-            if (turn.status === "completed") return turn.id
+            if (turn.status !== "completed") return
+            if (subject) {
+              if (turn.itemsView && turn.itemsView !== "full") return null
+              const messages = turn.items.filter(item => item.type === "userMessage" ||
+                (item.type === "agentMessage" && item.text !== undefined))
+              if (!subject(messages.map(normalize))) return null
+            }
+            return turn.id
           },
         }
       } finally {

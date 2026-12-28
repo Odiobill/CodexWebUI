@@ -12,6 +12,10 @@ import type { Rpc } from "./transport.js"
 
 const id = z.string().min(1)
 const started = z.object({ approvalsReviewer: z.unknown().optional(), thread: z.object({ id, cwd: z.string() }) })
+const newConversation = z.object({
+  source: z.literal("appServer"), parentThreadId: z.null().optional(), ephemeral: z.literal(false),
+  name: z.null(), archived: z.literal(false).optional(),
+})
 const turn = z.object({ id, status: z.string().optional() })
 const turnEvent = z.object({ threadId: id, turn })
 type Start = { startId: string; confirmedTurnId?: string }
@@ -91,7 +95,7 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
   const work = new Map<string, Work>()
   const preferences = createReviewers(db)
   // Negative capability survives unsubscribe, but never a changed runtime or directory.
-  const identity = db.prepare("SELECT device,inode,path FROM projects WHERE id=?")
+  const identity = db.prepare("SELECT device,inode,path,source FROM projects WHERE id=?")
   const blocked = new Map<string, { rpc: Rpc; reason: "unsupported" | "restricted" }>()
   const scope = (t: Target) => JSON.stringify([t.projectId, t.threadId, identity.get(t.projectId)])
   function observe(current: Work, raw: unknown) {
@@ -183,6 +187,7 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
     if (app.runtime.current === current.rpc) {
       if (status === "completed" && current.turnId) {
         const { threadId, projectId } = current
+        app.titles.completed({ threadId, projectId }, current.rpc, current.turnId)
         void predictions.predict({ threadId, projectId }, current.turnId)
       }
       // The mutation already completed. A cleanup error must never turn it into a retry.
@@ -266,6 +271,7 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
     if (!rpc) throw new HistoryError(503, "Codex is offline", true)
     projects.set(opId, projectId)
     let threadId = input.threadId
+    const naming = !threadId && text.trim() && rpc.sample ? app.preferences.get().naming : undefined
     let revision = input.reviewerRevision ?? 0
     const routingFor = (local: Preference) =>
       checkReviewerIntent(local, app.preferences.get().reviewer, input.defaultReviewerRevision)
@@ -292,13 +298,17 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
         phase = "create"
         operations.save(opId, phase, "pending")
         sent = true
-        const created = started.parse(await rpc.call("thread/start", { cwd: project.path }))
+        const result = await rpc.call("thread/start", { cwd: project.path })
+        const created = started.parse(result)
         const { thread } = created
         initialReviewer = created.approvalsReviewer
         threadId = thread.id
         sent = false
         operations.save(opId, phase, "pending", threadId)
         if (thread.cwd !== project.path || locks.has(threadId)) throw stale()
+        if (naming?.enabled && z.object({ thread: newConversation }).safeParse(result).success) {
+          app.titles.enroll({ projectId, threadId }, rpc, naming.revision)
+        }
         locks.add(threadId)
         locked = true
       }
@@ -384,6 +394,10 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
         app.live.accepted(target, result, input)
       }
       if (completed || (response.status && response.status !== "inProgress")) {
+        // Acceptance is recorded. Drop this submit's lock before the synchronous
+        // handoff, and never clear a later sender's lock in finally.
+        locks.delete(threadId)
+        locked = false
         await release(current, completed ? completed.status : response.status)
       }
       return receipt
@@ -456,7 +470,7 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
   }
 
   return {
-    submit, stop, lookup, choices, choose, reviewer, setReviewer,
+    submit, stop, lookup, choices, choose, reviewer, setReviewer, scope,
     mutating: (threadId: string) => locks.has(threadId) || work.has(threadId) ||
       operations.unresolved().some(entry => entry.threadId === threadId),
     active: (threadId: string) => work.get(threadId)?.turnId,

@@ -149,6 +149,7 @@ export function installHistory(app: FastifyInstance, db: DatabaseSync, origin: s
       if (!input.success) throw new HistoryError(400, "Invalid preference edit")
       if (!app.auth.valid(request.session!.id)) throw new HistoryError(401, "Session expired")
       const value = app.preferences.set(input.data)
+      if (input.data.key === "naming") app.titles.revokeAll()
       app.live.publish({ type: "preferences", value })
       return value
     })

@@ -16,7 +16,7 @@ let app: ReturnType<typeof buildApp>
 let rpc: Rpc
 let headers: Record<string, string>
 let target: { projectId: string; threadId: string }
-let thread: { name: string | null; status: { type: string }; cwd: string }
+let thread: { source: string; name: string | null; status: { type: string }; cwd: string }
 let turn: { id: string; status: string; items: object[] }
 let calls: [string, unknown][]
 let emit: (frame: Frame) => void
@@ -41,7 +41,7 @@ beforeEach(async () => {
   db = openStore(config.stateDir)
   calls = []
   sample = Promise.withResolvers()
-  thread = { name: null, status: { type: "notLoaded" }, cwd: root }
+  thread = { source: "cli", name: null, status: { type: "notLoaded" }, cwd: root }
   turn = { id: "last", status: "completed", items: [] }
   rpc = {
     generation: "test",
@@ -52,7 +52,7 @@ beforeEach(async () => {
     async call(method, params) {
       calls.push([method, params])
       if (method === "thread/resume") thread.status.type = "idle"
-      const native = { ...thread, id: "old", source: "cli", updatedAt: 1, ephemeral: false, preview: "First message" }
+      const native = { ...thread, id: "old", updatedAt: 1, ephemeral: false, preview: "First message" }
       if (method === "thread/list") return { data: [native] }
       if (method === "thread/turns/list") return { data: [turn] }
       if (method === "thread/unsubscribe") return { status: "unsubscribed" }
@@ -195,7 +195,7 @@ it("times out without waiting for cancellation and ignores later cancellation", 
 it.each([
   null, "not json", '{"title":42}', '{"title":"Topic","instructions":"extra"}',
   '{"title":"first","title":"second"}', '{}', '{"title":""}',
-  ...["   ", "Multi\nline", "Hidden\u202econtrol", "a\u2028b", "<b>Backup</b>", "**Backup**",
+  ...["   ", "Multi\nline", "Hidden\u202econtrol", "a\u2028b", "<b>Backup</b>", "**Backup**", "_Backup review_",
     "[link](https://example.test)", "# Heading", "token=abcdef", "sk-proj-abcdef123456789",
     "Private owner@example.test", "🚀".repeat(121)].map(title => JSON.stringify({ title })),
 ])("rejects unsafe output %#", async text => {
@@ -328,4 +328,242 @@ it("does not suppress the real project's idle cleanup while checking a mismatche
     await pending
   }
   expect(methods()).not.toContain("thread/sample")
+})
+
+function enable() {
+  thread.source = "appServer"
+  thread.status.type = "idle"
+  return app.preferences.set({ key: "naming", revision: 0, enabled: true }).naming.revision
+}
+
+function exchange(id: string, text = "检查备份保留策略", reply = "保留每日备份三十天") {
+  turn = { id, status: "completed", items: [
+    { type: "userMessage", id: "u", content: [{ type: "text", text }] },
+    reply ? { type: "agentMessage", id: "a", text: reply } : { type: "commandExecution", id: "c", command: "pwd" },
+  ] }
+}
+
+const tick = () => new Promise<void>(resolve => setImmediate(resolve))
+const sampled = () => calls.flatMap(([method, params]) =>
+  method === "thread/sample" ? [(params as { expectedTurnId: string }).expectedTurnId] : [])
+const writes = () => calls.flatMap(([method, params]) =>
+  method === "thread/name/set" ? [params as { name: string }] : [])
+
+async function complete(id: string, text?: string, reply?: string) {
+  exchange(id, text, reply)
+  app.titles.completed(target, rpc, id)
+  await tick()
+}
+
+it("counts three distinct successful exchanges and never attempts a fourth", async () => {
+  app.titles.enroll(target, rpc, enable())
+  await complete("t1", "Hello!", "How can I help?")
+  await complete("t1")
+  sample.resolve({ ...response('{"title":null}'), sourceTurnId: "t2" })
+  await complete("t2")
+  await complete("t2")
+  sample = Promise.withResolvers()
+  sample.resolve({ ...response(), sourceTurnId: "t3" })
+  await complete("t3")
+  await complete("t4")
+  expect(sampled()).toEqual(["t2", "t3"])
+  expect(writes()).toHaveLength(1)
+  expect(writes()[0].name).toBe("Backup retention review")
+})
+
+it("stops after three abstentions", async () => {
+  app.titles.enroll(target, rpc, enable())
+  for (const id of ["a", "b", "c", "d"]) {
+    sample = Promise.withResolvers()
+    sample.resolve({ ...response('{"title":null}'), sourceTurnId: id })
+    await complete(id)
+  }
+  expect(sampled()).toEqual(["a", "b", "c"])
+  expect(writes()).toHaveLength(0)
+})
+
+it("counts tool-only replies, acknowledgements and busy workers without backfill", async () => {
+  app.titles.enroll(target, rpc, enable())
+  await complete("a", undefined, "")
+  await complete("b", undefined, "Thanks!")
+  const busy = vi.spyOn(app.agents, "busy").mockReturnValue(true)
+  await complete("c")
+  busy.mockRestore()
+  await complete("d")
+  expect(sampled()).toEqual([])
+})
+
+it.each(["early", "disconnected", "enabled late", "off then on", "existing", "child", "cli", "named"])(
+  "enrolls only continuously opted-in new web conversations (%s)", async mode => {
+    if (mode !== "enabled late") enable()
+    const call = rpc.call
+    const finish = () => emit({ kind: "notification", method: "turn/completed", params: { threadId: target.threadId, turn } })
+    exchange("new")
+    rpc.call = async (method, params) => {
+      if (method === "thread/start") {
+        if (mode === "enabled late") enable()
+        if (mode === "off then on") {
+          app.preferences.set({ key: "naming", revision: 1, enabled: false })
+          app.preferences.set({ key: "naming", revision: 2, enabled: true })
+        }
+        return { thread: { ...thread, id: target.threadId, ephemeral: false, name: mode === "named" ? "Existing" : null,
+          source: mode === "cli" ? "cli" : "appServer", parentThreadId: mode === "child" ? "parent" : null } }
+      }
+      if (method === "turn/start" && mode === "early") finish()
+      if (method === "thread/name/set") {
+        calls.push([method, params])
+        thread.name = (params as { name: string }).name
+        return {}
+      }
+      return call(method, params)
+    }
+    const result = await post({ projectId: target.projectId, opId: randomUUID(), text: "Check backup retention",
+      ...(mode === "existing" && { threadId: target.threadId }) }, "/api/turns")
+    expect(result.json().state).toBe("accepted")
+    db.prepare("DELETE FROM sessions").run()
+    finish()
+    finish()
+    await tick()
+    if (mode === "early" || mode === "disconnected") {
+      expect(sampled()).toEqual(["new"])
+      expect(methods()).not.toContain("thread/unsubscribe")
+      sample.resolve({ ...response(), sourceTurnId: "new" })
+      await tick()
+      expect(thread.name).toBe("Backup retention review")
+      expect(methods().filter(m => m === "thread/unsubscribe")).toHaveLength(1)
+    } else expect(sampled()).toEqual([])
+  })
+
+it.each(["expiry", "eviction", "registration", "external name", "manual rename", "runtime exit"])(
+  "ends eligibility on %s before sampling", async reason => {
+    const revision = enable()
+    app.titles.enroll(target, rpc, revision)
+    if (reason === "expiry") vi.spyOn(Date, "now").mockReturnValue(Date.now() + 86400000)
+    if (reason === "eviction") {
+      for (let i = 0; i < 256; i++) app.titles.enroll({ ...target, threadId: String(i) }, rpc, revision)
+    }
+    if (reason === "registration") db.prepare("UPDATE projects SET source=path||'/'").run()
+    if (reason === "external name") emit({ kind: "notification", method: "thread/name/updated", params: target })
+    if (reason === "manual rename") {
+      await post({ ...target, name: "Mine", expectedName: "Mismatch" }, "/api/threads/rename")
+    }
+    if (reason === "runtime exit") emit({ kind: "exit" })
+    await complete("last")
+    expect(sampled()).toEqual([])
+  })
+
+it("cancels the automatic sample and gives a manual suggestion priority", async () => {
+  app.titles.enroll(target, rpc, enable())
+  await complete("last")
+  const automatic = sample
+  sample = Promise.withResolvers()
+  sample.resolve(response('{"title":"Manually generated"}'))
+  expect((await post(input())).json()).toEqual({ status: "suggested", title: "Manually generated" })
+  expect(methods()).toContain("thread/sample/cancel")
+  automatic.resolve(response())
+  await complete("next")
+  expect(sampled()).toEqual(["last", "last"])
+  expect(writes()).toHaveLength(0)
+})
+
+it("cancels on withdrawal and never re-enrolls when switched back on", async () => {
+  app.titles.enroll(target, rpc, enable())
+  await complete("last")
+  for (const enabled of [false, true]) {
+    expect((await post({ key: "naming", revision: enabled ? 2 : 1, enabled }, "/api/preferences")).statusCode).toBe(200)
+  }
+  expect(methods()).toContain("thread/sample/cancel")
+  sample.resolve(response())
+  await complete("next")
+  expect(sampled()).toEqual(["last"])
+  expect(writes()).toHaveLength(0)
+})
+
+it.each(["turn", "worker", "name", "manual", "revision"])("rechecks %s inside the native rename queue", async reason => {
+  app.titles.enroll(target, rpc, enable())
+  const read = app.history.readName
+  vi.spyOn(app.history, "readName").mockImplementationOnce(async (...args) => {
+    const before = await read(...args)
+    if (reason === "turn") turn.id = "newer"
+    if (reason === "worker") vi.spyOn(app.agents, "busy").mockReturnValue(true)
+    if (reason === "name") thread.name = "External"
+    if (reason === "manual") void app.names.save({ ...target, name: "Mine", expectedName: "Changed" }, () => true)
+    if (reason === "revision") app.preferences.set({ key: "naming", revision: 1, enabled: false })
+    return before
+  })
+  sample.resolve(response())
+  await complete("last")
+  expect(app.history.readName).toHaveBeenCalled()
+  expect(writes()).toHaveLength(0)
+})
+
+it("reconciles an uncertain native write without retry", async () => {
+  app.titles.enroll(target, rpc, enable())
+  sample.resolve(response())
+  await complete("last")
+  expect(methods().slice(methods().indexOf("thread/name/set") + 1)).toContain("thread/read")
+  await complete("next")
+  expect(sampled()).toEqual(["last"])
+  expect(writes()).toHaveLength(1)
+})
+
+it("skips a busy native parent without losing the next opportunity", async () => {
+  app.titles.enroll(target, rpc, enable())
+  thread.status.type = "active"
+  await complete("a")
+  thread.status.type = "idle"
+  await complete("b")
+  expect(sampled()).toEqual(["b"])
+  sample.resolve({ ...response('{"title":null}'), sourceTurnId: "b" })
+  await tick()
+})
+
+it.each(["cli", "notLoaded"])("does not adopt an unexpected %s thread for automation", async reason => {
+  app.titles.enroll(target, rpc, enable())
+  if (reason === "cli") thread.source = "cli"
+  else thread.status.type = "notLoaded"
+  await complete("last")
+  expect(methods()).not.toContain("thread/resume")
+  expect(sampled()).toEqual([])
+})
+
+it("keeps a pending automatic result away from a new real turn", async () => {
+  app.titles.enroll(target, rpc, enable())
+  await complete("last")
+  expect((await post({ ...target, opId: randomUUID(), text: "Continue" }, "/api/turns")).json().state).toBe("accepted")
+  sample.resolve(response())
+  await tick()
+  expect(methods()).toContain("thread/sample/cancel")
+  expect(writes()).toHaveLength(0)
+  expect(methods()).not.toContain("thread/unsubscribe")
+})
+
+it("excludes failed, interrupted and steering events from the three successful exchanges", async () => {
+  app.titles.enroll(target, rpc, enable())
+  const call = rpc.call
+  rpc.call = async (method, params) => {
+    if (method === "turn/start") return { turn: { id: turn.id, status: "inProgress" } }
+    if (method === "turn/steer") return { turnId: turn.id }
+    return call(method, params)
+  }
+  for (const id of ["failed", "interrupted", "a", "b", "c", "d"]) {
+    exchange(id)
+    sample = Promise.withResolvers()
+    sample.resolve({ ...response('{"title":null}'), sourceTurnId: id })
+    const send = (expectedTurnId?: string) => post({ ...target, opId: randomUUID(), text: "Check backup retention", expectedTurnId }, "/api/turns")
+    expect((await send()).json().state).toBe("accepted")
+    if (id === "a") expect((await send(id)).json().state).toBe("accepted")
+    if (id === "failed" || id === "interrupted") turn.status = id
+    emit({ kind: "notification", method: "turn/completed", params: { threadId: target.threadId, turn } })
+    await tick()
+  }
+  expect(sampled()).toEqual(["a", "b", "c"])
+})
+
+it("ignores conversational pleasantries even when they contain multiple words", async () => {
+  app.titles.enroll(target, rpc, enable())
+  await complete("a", "Hello, how are you?", "I am well, thanks!")
+  await complete("b", "Thank you very much!", "You are welcome")
+  await complete("c", "Review database backups", "Sure, I'll do that.")
+  expect(sampled()).toEqual([])
 })

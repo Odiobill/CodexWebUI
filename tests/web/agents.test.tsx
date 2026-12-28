@@ -165,3 +165,22 @@ it("warns before a follow-up when agents remain after interruption", async () =>
   expect(screen.getByText(/Agents.*still working.*directory/)).toBeVisible()
   expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled()
 })
+
+it.each([false, true])("keeps CLI handoff guidance for image-only follow-ups after interruption (sibling %s)", async sibling => {
+  const { Composer } = await import("../../src/web/Composer")
+  vi.stubGlobal("URL", class extends URL {
+    static override createObjectURL() { return "blob:test" }
+    static override revokeObjectURL() {}
+  })
+  const workspace = chat([one]).props.workspace
+  workspace.snapshot.projects = [{ id: "p", name: "Example", path: "/tmp/example", available: true }]
+  if (sibling) workspace.snapshot.summaries = [{ ...target, threadId: "other", state: "active", title: "Other", updatedAt: 1, unread: false }]
+  render(<Composer {...target} workspace={workspace} onDraft={vi.fn()} onCreated={vi.fn()} />)
+  fireEvent.change(screen.getByLabelText("Choose images"), {
+    target: { files: [new File(["local"], "image.png", { type: "image/png" })] },
+  })
+  expect(screen.getByLabelText("Message Codex")).toHaveValue("")
+  expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled()
+  if (sibling) expect(screen.getByText(/Another chat is working/)).toBeVisible()
+  expect(screen.getByText(/Wait before switching to the CLI/)).toBeVisible()
+})

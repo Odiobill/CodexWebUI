@@ -24,11 +24,11 @@ export function Composer(props: ComposerProps) {
   useLayoutEffect(() => {
     if (ready && draft.retryThread) void readRetry()
   }, [ready, projectId, threadId, draft.retryThread, draft.retryEpoch])
-  const canSend = ready && !busy && !needsReview && (!(draft.saving || draft.routingBusy || (draft.retryThread && !draft.savedRouting)) || activeTurnId) && !draft.reviewThread && !draft.missingThread &&
-    (!!draft.text.trim() || !!(threadId && draft.files.length))
+  const hasInput = !!draft.text.trim() || !!(threadId && draft.files.length)
+  const canSend = ready && !busy && !needsReview && (!(draft.saving || draft.routingBusy || (draft.retryThread && !draft.savedRouting)) || activeTurnId) && !draft.reviewThread && !draft.missingThread && hasInput
   const warning = snapshot && siblingWarning(snapshot.summaries, { projectId, threadId: threadId ?? "" })
   const workers = snapshot?.activity?.some(a => a.target.projectId === projectId && a.agents.length &&
-    (a.target.threadId !== threadId || (!activeTurnId && draft.text.trim())))
+    (a.target.threadId !== threadId || (!activeTurnId && hasInput)))
   const latest = snapshot?.turns.items[0]
   const prediction = snapshot?.prediction
   const suggestion = ready && !activeTurnId && !busy && !draft.text && !draft.files.length && prediction && threadId &&
@@ -67,7 +67,7 @@ export function Composer(props: ComposerProps) {
         onClick={row.checkDelivery}>Review delivery</button>
     </div>)}
     {visible && (warning || workers) && <div className="row warning" role="status"><Info size={16} />
-      {warning || "Agents are still working in this directory. Wait before switching to the CLI."}
+      <span>{warning}{warning && workers && " "}{workers && "Agents are still working in this directory. Wait before switching to the CLI."}</span>
     </div>}
     {status && <div className="row delivery" role="status">
       <span className="fill">{status}</span>

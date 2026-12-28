@@ -1,3 +1,4 @@
+import { createAgents } from "./codex/agents.js"
 import { previewRequest } from "../shared/preview.js"
 import { openPreview } from "./previews.js"
 import { PreviewError } from "./preview-file.js"
@@ -26,6 +27,7 @@ import { createHistory, HistoryError } from "./codex/history.js"
 
 declare module "fastify" {
   interface FastifyInstance {
+    agents: ReturnType<typeof createAgents>
     live: ReturnType<typeof createLive>
     requests: ReturnType<typeof createRequests>
     turns: ReturnType<typeof createTurns>
@@ -78,6 +80,8 @@ export function installHistory(app: FastifyInstance, db: DatabaseSync, origin: s
   app.decorate("history", history)
   // Observe terminal frames while the submission still owns its target.
   app.decorate("live", createLive(app, db, origin))
+  app.decorate("agents", createAgents(app))
+  app.runtime.onFrame((frame, rpc) => app.agents.observe(rpc, frame))
   const names = createNames(app)
   const operations = createOperations(db)
   const turns = createTurns(app, operations, db, verifiedPredictions)

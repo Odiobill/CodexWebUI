@@ -210,6 +210,7 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
     }
     if (approval.confirmedTurnId) return
     approval.confirmedTurnId = evidence.id
+    app.agents.root(rpc, { projectId: current.projectId, threadId }, evidence.id)
     app.requests.confirmStart(rpc, threadId, approval.startId, evidence.id)
   }
 

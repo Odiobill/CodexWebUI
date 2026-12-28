@@ -10,17 +10,18 @@ let first
 const send = frame => process.stdout.write(JSON.stringify(frame) + "\n")
 const fixture = process.argv[1] + ".e2e"
 const thread = existsSync(fixture) && {
-  id: "backup", cwd: readFileSync(fixture, "utf8"), source: "cli", updatedAt: Math.floor(Date.now() / 1000),
+  id: "backup", sessionId: "backup", parentThreadId: null, cwd: readFileSync(fixture, "utf8"), source: "cli", updatedAt: Math.floor(Date.now() / 1000),
   name: "Backup dry run " + "long-title-".repeat(10), ephemeral: false, status: { type: "idle" },
   preview: "Add a dry-run flag so I can preview which backups would be deleted.",
 }
+const workers = new Map()
 const threads = new Map()
 const turns = new Map()
 const receivedDecisions = []
 const approvals = new Map()
 let extra = []
 const allThreads = () => [...extra, thread, ...threads.values()]
-const findThread = id => allThreads().find(t => t.id === id)
+const findThread = id => workers.get(id) ?? allThreads().find(t => t.id === id)
 let pluginFailure = false
 let usageReads = 0
 const completedCommands = []
@@ -88,7 +89,7 @@ for await (const line of input) {
     respond(true)
   } else if (thread && method === "thread/start") {
     const id = "chat-" + (threads.size + 1)
-    const created = { ...thread, id, cwd: params.cwd, source: "appServer", name: null, preview: "" }
+    const created = { ...thread, id, sessionId: id, cwd: params.cwd, source: "appServer", name: null, preview: "" }
     threads.set(id, created)
     respond({ thread: created })
   } else if (thread && method === "turn/start") {
@@ -100,6 +101,21 @@ for await (const line of input) {
     }] }
     turns.set(chat.id, turn)
     respond({ turn })
+  } else if (thread && method === "fixture/spawn") {
+    const { threadId, childId, activity, nickname } = params
+    const parent = findThread(threadId)
+    const depth = 1 + (parent.source.subAgent?.thread_spawn.depth ?? 0)
+    const turn = { id: childId + "-turn", status: "inProgress", items: [] }
+    turns.set(childId, turn)
+    workers.set(childId, { ...parent, id: childId, agentNickname: nickname ?? null, parentThreadId: threadId,
+      source: { subAgent: { thread_spawn: { parent_thread_id: threadId, depth } } } })
+    send({ method: "turn/started", params: { threadId: childId, turn } })
+    const item = activity
+      ? { type: "subAgentActivity", kind: "started", agentThreadId: childId, agentPath: "/synthetic" }
+      : { type: "collabAgentToolCall", senderThreadId: threadId, receiverThreadIds: [childId],
+          tool: "spawnAgent", status: "completed" }
+    send({ method: "item/completed", params: { threadId, turnId: turns.get(threadId).id, item: { ...item, id: "spawn-" + childId } } })
+    respond(true)
   } else if (thread && method === "fixture/approval") {
     const { threadId, scope } = params
     const turn = turns.get(threadId)

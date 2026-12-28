@@ -74,6 +74,7 @@ export function createLive(app: FastifyInstance, db: DatabaseSync, origin: strin
   const markers = db.prepare("SELECT projectId, threadId, turnId FROM completions WHERE unread = 1")
   const acknowledge = db.prepare("UPDATE completions SET unread = 0 WHERE projectId = ? AND threadId = ? AND turnId = ?")
   let state: Snapshot = {
+    preferences: app.preferences.get(),
     generation: randomUUID(), seq: 0, target: null, projects: [], summaries: [], unread: [], next: {},
     turns: { items: [], next: null }, partials: [], pending: [], activity: [], notices: [], runtime: app.runtime.status, warning: null,
   }

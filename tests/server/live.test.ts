@@ -946,3 +946,34 @@ it.each([1, 2])("rechecks each of %i staggered callbacks independently across an
   await new Promise(resolve => setImmediate(resolve))
   expect(app.requests.pending().map(p => p.requestId).sort()).toEqual(count === 1 ? [1] : [1, 2])
 })
+
+it("broadcasts only committed preference edits and recovers a lost reply from a snapshot", async () => {
+  const laptop = await connect()
+  const phone = await connect(session())
+  const initial = await snapshot()
+  const post = (payload: object, h = headers) => app.inject({ url: "/api/preferences", method: "POST", headers: h, payload })
+  const edit = { key: "reviewer", choice: "user", revision: 0 }
+  expect((await post(edit, { ...headers, "x-csrf-token": "" })).statusCode).toBe(403)
+  expect((await post(edit, { ...headers, origin: "https://other.test" })).statusCode).toBe(403)
+  const expired = session()
+  const digest = createHash("sha256").update(expired.cookie.split("=")[1]).digest("base64url")
+  db.prepare("UPDATE sessions SET expires_at=0 WHERE token_digest=?").run(digest)
+  expect((await post(edit, expired)).statusCode).toBe(401)
+  for (const payload of [{ ...edit, revision: -1 }, { ...edit, choice: "unknown" }, { ...edit, extra: true }]) {
+    expect((await post(payload)).statusCode).toBe(400)
+  }
+  expect((await post({ key: "naming", enabled: true, revision: 0 })).statusCode).toBe(409)
+  const race = await Promise.all([post(edit), post(edit), post({ key: "naming", enabled: false, revision: 0 })])
+  expect(race.map(r => r.statusCode).sort()).toEqual([200, 200, 409])
+  const committed = { reviewer: { choice: "user", revision: 1 }, naming: { enabled: false, revision: 1 } }
+  expect((await snapshot()).preferences).toEqual(committed)
+  const { applyEnvelope } = await import("../../src/shared/events.js")
+  for (const device of [laptop, phone]) {
+    await vi.waitFor(() => expect(device.frames.filter(f => f.change.type === "preferences")).toHaveLength(2))
+    expect(device.frames.reduce(applyEnvelope, initial).preferences).toEqual(committed)
+  }
+  const state = await snapshot()
+  const merged = applyEnvelope(state, { generation: state.generation, seq: state.seq + 1,
+    change: { type: "preferences", value: { reviewer: { choice: null, revision: 0 }, naming: { enabled: true, revision: 2 } } } })
+  expect(merged.preferences).toEqual({ reviewer: committed.reviewer, naming: { enabled: true, revision: 2 } })
+})

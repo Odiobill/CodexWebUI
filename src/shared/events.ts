@@ -1,3 +1,4 @@
+import { ownerSettingsSchema } from "./preferences.js"
 import { activitySchema } from "./agents.js"
 import { usageView } from "./usage.js"
 import { reviewerState } from "./reviewer.js"
@@ -101,6 +102,7 @@ export const changeSchema = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("name"), value: nameState }),
   z.strictObject({ type: z.literal("resyncNames") }),
   z.strictObject({ type: z.literal("reviewer"), target, value: reviewerState }),
+  z.strictObject({ type: z.literal("preferences"), value: ownerSettingsSchema }),
   choiceChange,
   prediction.extend({ type: z.literal("prediction") }),
   z.strictObject({ type: z.literal("runtime"), runtime: runtimeSchema }),
@@ -115,6 +117,7 @@ export type Change = z.infer<typeof changeSchema>
 export const envelopeSchema = z.strictObject({ ...cursor, change: changeSchema })
 export type Envelope = z.infer<typeof envelopeSchema>
 export const snapshotSchema = z.strictObject({
+  preferences: ownerSettingsSchema.optional(),
   activity: z.array(activitySchema).default([]),
   usage: usageView.optional(),
   reviewer: reviewerState.optional(),
@@ -192,6 +195,14 @@ function applyChange(state: Snapshot, change: Change): Snapshot {
       const activity = (state.activity ?? []).filter(entry => !sameTarget(entry.target, change.value.target))
       if (change.value.agents.length) activity.push(change.value)
       return { ...state, activity }
+    }
+    case "preferences": {
+      const current = state.preferences
+      const next = change.value
+      return { ...state, preferences: {
+        reviewer: current && current.reviewer.revision >= next.reviewer.revision ? current.reviewer : next.reviewer,
+        naming: current && current.naming.revision >= next.naming.revision ? current.naming : next.naming,
+      } }
     }
     case "usage": {
       const current = state.usage

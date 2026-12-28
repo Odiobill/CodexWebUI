@@ -1,3 +1,5 @@
+import { createPreferences } from "./preferences.js"
+import { preferenceEditSchema } from "../shared/preferences.js"
 import { agentStopSchema } from "../shared/agents.js"
 import { createAgents } from "./codex/agents.js"
 import { previewRequest } from "../shared/preview.js"
@@ -28,6 +30,7 @@ import { createHistory, HistoryError } from "./codex/history.js"
 
 declare module "fastify" {
   interface FastifyInstance {
+    preferences: ReturnType<typeof createPreferences>
     agents: ReturnType<typeof createAgents>
     live: ReturnType<typeof createLive>
     requests: ReturnType<typeof createRequests>
@@ -79,6 +82,7 @@ async function submission(request: FastifyRequest): Promise<Send> {
 export function installHistory(app: FastifyInstance, db: DatabaseSync, origin: string, verifiedPredictions = false) {
   const history = createHistory(() => app.runtime.current, app.projects.requireRegistration)
   app.decorate("history", history)
+  app.decorate("preferences", createPreferences(db))
   // Observe terminal frames while the submission still owns its target.
   app.decorate("live", createLive(app, db, origin))
   app.decorate("agents", createAgents(app))
@@ -132,6 +136,14 @@ export function installHistory(app: FastifyInstance, db: DatabaseSync, origin: s
       if (!input.success) throw new HistoryError(400, "Invalid usage request")
       const value = await app.live.usage.read(input.data.reason)
       if (!app.auth.valid(request.session!.id)) throw new HistoryError(401, "Session expired")
+      return value
+    })
+    routes.post("/api/preferences", async request => {
+      const input = preferenceEditSchema.safeParse(request.body)
+      if (!input.success) throw new HistoryError(400, "Invalid preference edit")
+      if (!app.auth.valid(request.session!.id)) throw new HistoryError(401, "Session expired")
+      const value = app.preferences.set(input.data)
+      app.live.publish({ type: "preferences", value })
       return value
     })
     routes.post("/api/reviewer/read", async request => {

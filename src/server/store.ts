@@ -63,6 +63,16 @@ const migrations = [
       UPDATE reviewer_choices SET choice=NULL,revision=revision+1 WHERE projectId=NEW.id;
     END;
   `,
+  `
+    CREATE TABLE owner_settings (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      reviewer TEXT CHECK (reviewer IN ('user','auto_review')),
+      reviewer_revision INTEGER NOT NULL CHECK (reviewer_revision >= 0),
+      naming_enabled INTEGER NOT NULL CHECK (naming_enabled IN (0,1)),
+      naming_revision INTEGER NOT NULL CHECK (naming_revision >= 0)
+    ) STRICT;
+    INSERT INTO owner_settings VALUES (1,NULL,0,0,0);
+  `,
 ]
 
 function migrate(db: DatabaseSync) {

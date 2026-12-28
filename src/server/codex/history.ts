@@ -357,9 +357,10 @@ export function createHistory(current: () => Rpc | null, requireRegistration: (i
         const candidate = await check(target, rpc, project)
         try {
           const result = await readTurns(rpc, threadId, cursorValue)
-          const title = candidate.name?.trim() || candidate.preview.trim() ||
-            result.items.flatMap(t => t.items).find(i => i.type === "userMessage")?.text.trim()
-          if (candidate.name !== undefined && title) onName?.({ ...target, title, nativeName: candidate.name })
+          if (onName && candidate.name !== undefined) {
+            const text = await preview(rpc, candidate).catch(() => "")
+            if (text) onName({ ...target, title: candidate.name?.trim() || text, nativeName: candidate.name })
+          }
           return pageSchema(turnSchema).parse({ items: result.items, next: save(scope, result.next) })
         } finally {
           if (candidate.status.type === "idle" && reserved.get(threadId) !== "held") {

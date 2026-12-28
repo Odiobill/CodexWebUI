@@ -84,7 +84,7 @@ beforeEach(async () => {
   const other = join(root, "other")
   mkdirSync(other)
   const thread = (id: string) => ({ id, source: "cli", cwd: id === "c" ? other : root, updatedAt: 1,
-    ephemeral: false, status: { type: "idle" }, preview: id })
+    ephemeral: false, status: { type: "idle" }, name: null, preview: id })
   child = {
     generation: "test", killCount: 0,
     async call(method, params) {
@@ -657,4 +657,42 @@ it("applies a buffered rename to both selection and row while history is loading
   const result = await pending
   expect(result.selectedName).toEqual(value)
   expect(result.summaries.find(s => s.threadId === "a")?.title).toBe("New")
+})
+
+it("never publishes an obsolete save verification after a newer notification", async () => {
+  const hold = Promise.withResolvers<void>()
+  const publish = vi.spyOn(app.live, "publish")
+  const read = vi.spyOn(app.history, "readName").mockResolvedValueOnce({ ...a, title: "a", nativeName: null })
+    .mockImplementationOnce(async () => { await hold.promise; return { ...a, title: "A", nativeName: "A" } })
+    .mockResolvedValue({ ...a, title: "B", nativeName: "B" })
+  const pending = app.inject({ method: "POST", url: "/api/threads/rename", headers,
+    payload: { ...a, expectedName: null, name: "A" } }).then(r => r)
+  await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2))
+  notify("thread/name/updated", { threadId: "a" })
+  await vi.waitFor(() => expect(publish).toHaveBeenCalled())
+  hold.resolve()
+  await pending
+  expect(publish.mock.calls.at(-1)?.[0]).toMatchObject({ type: "name", value: { title: "B" } })
+})
+
+it("drops a name notification in flight when the child is replaced", async () => {
+  const hold = Promise.withResolvers<void>()
+  const publish = vi.spyOn(app.live, "publish")
+  const read = vi.spyOn(app.history, "readName").mockImplementation(async () => {
+    await hold.promise
+    return { ...a, nativeName: "stale", title: "stale" }
+  })
+  notify("thread/name/updated", { threadId: "a" })
+  await vi.waitFor(() => expect(read).toHaveBeenCalled())
+  rpc = { ...child, generation: "next" }
+  hold.resolve()
+  await new Promise(resolve => setImmediate(resolve))
+  expect(publish).not.toHaveBeenCalled()
+})
+
+it("reconciles an invalidation burst beyond the parallel refresh cap", async () => {
+  const publish = vi.spyOn(app.live, "publish")
+  for (let i = 0; i < 33; i++) notify("thread/name/updated", { threadId: "row" + i })
+  await vi.waitFor(() => expect(publish.mock.calls.some(([event]) =>
+    event.type === "name" && event.value.threadId === "row32")).toBe(true))
 })

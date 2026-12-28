@@ -447,3 +447,13 @@ it("reports uncertainty after a lost response even when the new title is visible
   })
   expect(writes).toBe(1)
 })
+
+it("uses the first input including image-only titles in selected metadata", async () => {
+  const entry = thread("images", work, "cli", "")
+  const first = message("first", "")
+  first.items[0].content = [{ type: "localImage", path: "unread" }]
+  entry.history.push(first, message("second", "Later"))
+  threads.push(entry)
+  const snap = await app.live.snapshot({ projectId, threadId: entry.id })
+  expect(snap.selectedName?.title).toBe("Image")
+})

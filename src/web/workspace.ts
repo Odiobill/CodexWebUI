@@ -129,6 +129,7 @@ function subscribe(render: (state: State) => void) {
       if (socket !== ws) return
       try {
         const frame = envelopeSchema.parse(JSON.parse(event.data))
+        if (frame.change.type === "resyncNames") { void refresh(); return }
         if (buffer) {
           if (buffer.length >= 512) void refresh()
           else buffer.push(frame)

@@ -91,6 +91,7 @@ export const changeSchema = z.discriminatedUnion("type", [
   ...requestEventSchema.options,
   z.strictObject({ type: z.literal("noticeDismissed"), id: z.uuid() }),
   z.strictObject({ type: z.literal("name"), value: nameState }),
+  z.strictObject({ type: z.literal("resyncNames") }),
   choiceChange,
   prediction.extend({ type: z.literal("prediction") }),
   z.strictObject({ type: z.literal("runtime"), runtime: runtimeSchema }),
@@ -174,6 +175,7 @@ function updateTurn(previous: LiveTurn | undefined, change: Progress): LiveTurn 
 
 function applyChange(state: Snapshot, change: Change): Snapshot {
   switch (change.type) {
+    case "resyncNames": return state
     case "name":
       return { ...state, selectedName: sameTarget(state.target, change.value) ? change.value : state.selectedName,
         summaries: state.summaries.map(row => sameTarget(row, change.value) ? { ...row, title: change.value.title } : row) }

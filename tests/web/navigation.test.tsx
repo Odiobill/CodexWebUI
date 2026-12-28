@@ -540,3 +540,52 @@ it("keeps the chooser connected during a thread-only failure and retries history
   expect(screen.queryByText(/History unavailable/)).toBeNull()
   expect(sockets).toHaveLength(1)
 })
+
+it("retains a competing edit and requires explicit overwrite of the latest title", async () => {
+  history.replaceState(null, "", link)
+  data.selectedName = { ...target, title: "Backups", nativeName: null }
+  const current = { ...target, title: "Remote", nativeName: "Remote" }
+  handle = (url, _, body) => url.endsWith("/threads/rename")
+    ? Response.json(body.expectedName === null ? { status: "conflict", current }
+      : { status: "saved", current: { ...target, title: body.name, nativeName: body.name } }) : undefined
+  render(<App />)
+  await click("Rename conversation")
+  const input = screen.getByDisplayValue("Backups")
+  fireEvent.change(input, { target: { value: "  " } })
+  expect(await button("Save")).toBeDisabled()
+  fireEvent.change(input, { target: { value: "Mine" } })
+  fireEvent.keyDown(input, { key: "Enter", isComposing: true })
+  expect(requests.some(r => r.url.endsWith("/rename"))).toBe(false)
+  fireEvent.keyDown(input, { key: "Enter" })
+  await button("Save my title")
+  expect(input).toHaveValue("Mine")
+  fireEvent.keyDown(input, { key: "Enter" })
+  expect(requests.filter(r => r.url.endsWith("/rename"))).toHaveLength(1)
+  await click("Save my title")
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  expect(requests.filter(r => r.url.endsWith("/rename")).at(-1)?.body)
+    .toEqual({ ...target, name: "Mine", expectedName: "Remote" })
+})
+
+it("discards a late search page after an off-page rename", async () => {
+  history.replaceState(null, "", link)
+  data.summaries = []
+  data.selectedName = { ...target, title: "Old title", nativeName: "Old title" }
+  const stale = Promise.withResolvers<Response>()
+  let reads = 0
+  handle = (url, _, body) => url.endsWith("/search") ? body.cursor ? stale.promise :
+    Response.json({ items: [], next: ++reads === 1 ? "more" : null }) : undefined
+  render(<App />)
+  await screen.findByRole("main")
+  await button("New chat in Gateway")
+  await click("Search chats")
+  fireEvent.change(screen.getByLabelText("Search"), { target: { value: "Old" } })
+  await click("Load more results")
+  act(() => sockets[0].emit({ generation: "g", seq: 8, change: { type: "name",
+    value: { ...target, title: "Fresh title", nativeName: "Fresh title" } } }))
+  await screen.findByText("No matching chats")
+  await act(async () => stale.resolve(Response.json({ items: [{ ...row, title: "Old title" }], next: null })))
+  await screen.findByText("No matching chats")
+  expect(screen.queryByRole("button", { name: /Old title/ })).toBeNull()
+  expect(screen.getByRole("heading", { name: "Fresh title" })).toBeVisible()
+})

@@ -51,8 +51,8 @@ function warningDescription(active: boolean, name: string, status?: string) {
   if (active) return { "aria-label": status ? name + " " + status : name, "aria-description": "Approval unavailable" }
 }
 
-function SearchDialog({ projects, open, close, ready, warnings }: {
-  projects: Project[]; open: Open; close(): void; ready: boolean; warnings: Notice[]
+function SearchDialog({ nameEpoch, projects, open, close, ready, warnings }: {
+  nameEpoch?: number; projects: Project[]; open: Open; close(): void; ready: boolean; warnings: Notice[]
 }) {
   const [query, setQuery] = useState("")
   const [results, setResults] = useState<Summary[]>([])
@@ -62,6 +62,7 @@ function SearchDialog({ projects, open, close, ready, warnings }: {
   const pending = useRef<AbortController>(undefined)
 
   async function load(cursors?: Record<string, string>) {
+    pending.current?.abort()
     const { signal } = pending.current = new AbortController()
     setBusy(true)
     setError("")
@@ -86,7 +87,7 @@ function SearchDialog({ projects, open, close, ready, warnings }: {
     if (!ready) return
     const timer = window.setTimeout(() => { if (query.trim()) void load() }, 200)
     return () => { window.clearTimeout(timer); pending.current?.abort() }
-  }, [query, projects, ready])
+  }, [query, projects, ready, nameEpoch])
 
   return <Modal title="Search chats" close={close}>
     <input aria-label="Search" type="search" maxLength={512} disabled={!ready} placeholder="Find a conversation"
@@ -225,7 +226,7 @@ export function Navigation({ workspace, selected, target, mobile, close, open, o
         <button className="ico" aria-label="Sign out" title="Sign out" onClick={logout}><LogOut size={17} /></button>
       </div>
     </aside>
-    {searching && snapshot && <SearchDialog projects={snapshot.projects} warnings={warnings} open={open} ready={ready} close={() => setSearching(false)} />}
+    {searching && snapshot && <SearchDialog nameEpoch={workspace.nameEpoch} projects={snapshot.projects} warnings={warnings} open={open} ready={ready} close={() => setSearching(false)} />}
   </>
 }
 

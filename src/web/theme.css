@@ -262,3 +262,6 @@ footer .warning { margin: 0 0 12px }
 @container (max-width: 335px) {
   .composer-actions .model-controls { order: 1; flex-basis: 100%; max-width: 100% }
 }
+
+.rename-review { margin: 0 0 14px; overflow-wrap: anywhere }
+.rename-review div { margin-top: 8px; font-size: 12px }

@@ -88,7 +88,7 @@ test("keeps long labels in bounds and a local draft through reconnect, then clea
   await expect(editor).toBeInViewport()
   await expect(page.getByRole("heading", { name: /^Backup dry run/ })).toBeVisible()
   await expect(page.locator("header")).toContainText("Gateway extended-")
-  await expect(page.getByRole("button", { name: "New chat", exact: true })).toBeInViewport()
+  await expect(page.getByRole("button", { name: "Rename conversation", exact: true })).toBeInViewport()
   expect(await page.locator("header").evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true)
   await page.screenshot({ path: testInfo.outputPath("workspace.png"), scale: "css" })
 

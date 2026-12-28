@@ -22,6 +22,7 @@ export function search(projectId: string, q: string, cursor?: string, signal?: A
 }
 
 type State = {
+  nameEpoch?: number
   snapshot?: Snapshot
   connection: "connecting" | "connected" | "offline"
   stale?: boolean
@@ -45,6 +46,8 @@ function subscribe(render: (state: State) => void) {
   let active: AbortController | undefined
   let buffer: Envelope[] | undefined
   let timer: number | undefined
+  let nameEpoch = 0
+  const resetPages = new Set<string>()
   let attempts = 0
   let stopped = false
 
@@ -100,10 +103,14 @@ function subscribe(render: (state: State) => void) {
       }
       if (signal.aborted) return
       const snapshot = merge(fresh, buffer)
-      buffer = undefined
       attempts = 0
       if (fresh.target && !snapshot.target) invalid = fresh.target
-      update({ connection: "connected", snapshot, invalid, historyError })
+      resetPages.clear()
+      for (const event of buffer) {
+        if (event.change.type === "name" && event.seq > fresh.seq) resetPages.add(event.change.value.projectId)
+      }
+      buffer = undefined
+      update({ nameEpoch: ++nameEpoch, connection: "connected", snapshot, invalid, historyError })
     } catch (e) {
       if (signal.aborted) return
       if (e instanceof Gap) void refresh()
@@ -138,7 +145,11 @@ function subscribe(render: (state: State) => void) {
         if (!state.snapshot) return
         const snapshot = merge(state.snapshot, [frame])
         const invalid = state.snapshot.target && !snapshot.target ? state.snapshot.target : state.invalid
-        update({ ...state, snapshot, invalid })
+        if (frame.change.type === "name" && snapshot !== state.snapshot) {
+          nameEpoch++
+          resetPages.add(frame.change.value.projectId)
+        }
+        update({ ...state, nameEpoch, snapshot, invalid })
       } catch { void refresh() }
     }
   }
@@ -147,9 +158,15 @@ function subscribe(render: (state: State) => void) {
     const cursor = state.snapshot?.next[projectId]
     const signal = active?.signal
     if (!cursor || state.connection !== "connected") return
-    const page = await search(projectId, "", cursor, signal)
+    const epoch = nameEpoch
+    const reset = resetPages.has(projectId)
+    const page = await search(projectId, "", reset ? undefined : cursor, signal).catch(error => {
+      if (!signal?.aborted && epoch === nameEpoch) throw error
+    })
+    if (!page || epoch !== nameEpoch) return
     const current = state.snapshot
     if (signal?.aborted || !current || current.next[projectId] !== cursor) return
+    resetPages.delete(projectId)
     const older = page.items.filter(row => !current.summaries.some(s => sameTarget(s, row)))
     const summaries = [...current.summaries, ...older.map(row => {
       const marker = unreadTurnId(current, row)

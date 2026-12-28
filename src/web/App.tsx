@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react"
-import { Folder, SquarePen } from "lucide-react"
+import { Folder, Pencil } from "lucide-react"
 import type { Project, Target } from "../shared/api"
 import { sameTarget } from "../shared/events"
 import { message, request } from "./client"
 import { WarningBanner, WarningScope } from "./ApprovalWarnings"
+import { RenameConversation } from "./RenameConversation"
+import type { NameState } from "../shared/names"
 import { Composer } from "./Composer"
 import { Conversation } from "./Conversation"
 import { saveOutstanding } from "./drafts"
@@ -54,6 +56,7 @@ type Props = { theme: string; appearance(value: string): void; logout(): void; e
 
 function WorkspaceView({ theme, appearance, logout, error }: Props) {
   const [target, setTarget] = useState(() => linkedTarget() ?? lastSelection())
+  const [renaming, setRenaming] = useState<NameState>()
   const [picked, setPicked] = useState<{ target: Target; title: string }>()
   const [draftProject, setDraftProject] = useState<string>()
   const [dialog, setDialog] = useState<Project | null>()
@@ -86,6 +89,10 @@ function WorkspaceView({ theme, appearance, logout, error }: Props) {
   const project = snapshot?.projects.find(p => p.id === selected)
   const verified = !!target && !!snapshot && sameTarget(snapshot.target, target)
   const summary = verified && snapshot.summaries.find(s => sameTarget(target, s))
+  const metadata = verified && snapshot.selectedName && sameTarget(snapshot.selectedName, target) ? snapshot.selectedName : undefined
+  useEffect(() => {
+    if (renaming && (!target || !sameTarget(renaming, target) || invalid || !project?.available)) setRenaming(undefined)
+  }, [target, invalid, project?.available, renaming])
   const latest = verified && snapshot.turns.items[0]
   const activeTurnId = latest && latest.state === "inProgress" ? latest.id : undefined
   // Selecting a result refreshes the first sidebar page. Older conversations
@@ -94,7 +101,7 @@ function WorkspaceView({ theme, appearance, logout, error }: Props) {
   let title = project ? "New chat" : "Projects"
   if (target) title = workspace.historyError ? previous ?? "Conversation unavailable" : "Opening chat…"
   if (verified) {
-    title = (summary && summary.title) || previous || snapshot.turns.items
+    title = metadata?.title || (summary && summary.title) || previous || snapshot.turns.items
       .findLast(turn => turn.items.some(item => item.type === "userMessage"))?.items
       .find(item => item.type === "userMessage")?.text.slice(0, 100) || "Conversation"
   }
@@ -162,8 +169,8 @@ function WorkspaceView({ theme, appearance, logout, error }: Props) {
           <h1 className="cut">{title}</h1>
           {mobile && project && <small>{project.name}</small>}
         </div>
-        {project && <button className="ico" aria-label="New chat" disabled={!ready || !project.available}
-          onClick={() => open(project.id)}><SquarePen size={18} /></button>}
+        {verified && (metadata || snapshot.turns.items.length > 0) && <button className="ico" aria-label="Rename conversation" disabled={!ready || !project?.available || !metadata}
+          onClick={() => setRenaming(metadata)}><Pencil size={18} /></button>}
       </header>
       {snapshot && <WarningBanner notices={snapshot.notices.filter(n => !n.target)} workspace={workspace} />}
       {error && <p className="warning" role="alert">{error}</p>}
@@ -185,7 +192,7 @@ function WorkspaceView({ theme, appearance, logout, error }: Props) {
         <span>{workspace.historyError}</span>
         <button onClick={workspace.refresh}>Retry history</button>
       </div>}
-      {verified && <Conversation workspace={workspace} target={target} covered={(mobile && visible) || dialog !== undefined} />}
+      {verified && <Conversation workspace={workspace} target={target} covered={!!renaming || (mobile && visible) || dialog !== undefined} />}
       {!snapshot && connection === "connecting" && <div className="empty" role="status">Connecting…</div>}
       {snapshot && !target && (project ? <div className="empty">
         <Logo /><strong>New chat</strong><span>{project.name}</span>
@@ -201,6 +208,8 @@ function WorkspaceView({ theme, appearance, logout, error }: Props) {
         activeTurnId={activeTurnId}
         onDraft={id => open(id)} onCreated={next => open(next.projectId, next.threadId)} />
     </main>
+    {renaming && target && sameTarget(renaming, target) && <RenameConversation value={metadata ?? renaming}
+      ready={ready && !!metadata && !!project?.available} close={() => setRenaming(undefined)} refresh={workspace.refresh} />}
     {dialog !== undefined && <ProjectDialog project={dialog ?? undefined} enabled={online}
       close={() => setDialog(undefined)} saved={id => {
         setDialog(undefined)

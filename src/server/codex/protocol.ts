@@ -30,3 +30,9 @@ export const account = z.object({
   requiresOpenaiAuth: z.boolean(),
   account: z.object({ type: z.string() }).nullish(),
 })
+
+const tokens = z.int().nonnegative().nullish()
+export const sampleResponse = z.strictObject({
+  sourceTurnId: z.string().min(1), responseId: z.string().min(1), text: z.string().nullable(),
+  inputTokens: tokens, cachedInputTokens: tokens, outputTokens: tokens,
+})

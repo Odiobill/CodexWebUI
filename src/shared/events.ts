@@ -110,7 +110,7 @@ export const changeSchema = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("preferences"), value: ownerSettingsSchema }),
   choiceChange,
   prediction.extend({ type: z.literal("prediction") }),
-  z.strictObject({ type: z.literal("runtime"), runtime: runtimeSchema }),
+  z.strictObject({ type: z.literal("runtime"), runtime: runtimeSchema, titlesAvailable: z.boolean().optional() }),
   z.strictObject({ type: z.literal("projects"), projects: z.array(projectSchema) }),
   z.strictObject({ type: z.literal("read"), target, turnId: id }),
   z.strictObject({ type: z.literal("turn"), target, turn: liveTurnSchema, updatedAt: z.int() }),
@@ -123,6 +123,7 @@ export const envelopeSchema = z.strictObject({ ...cursor, change: changeSchema }
 export type Envelope = z.infer<typeof envelopeSchema>
 export const snapshotSchema = z.strictObject({
   preferences: ownerSettingsSchema.optional(),
+  titlesAvailable: z.boolean().default(false),
   activity: z.array(activitySchema).default([]),
   usage: usageView.optional(),
   reviewer: reviewerState.optional(),
@@ -137,7 +138,7 @@ export const snapshotSchema = z.strictObject({
   notices: z.array(noticeSchema).max(64), runtime: runtimeSchema, warning: z.string().nullable(),
 })
 type ParsedSnapshot = z.infer<typeof snapshotSchema>
-export type Snapshot = Omit<ParsedSnapshot, "activity"> & Partial<Pick<ParsedSnapshot, "activity">>
+export type Snapshot = Omit<ParsedSnapshot, "activity" | "titlesAvailable"> & Partial<Pick<ParsedSnapshot, "activity" | "titlesAvailable">>
 
 export function sameTarget(a: Target | null, b: Target) {
   return a?.threadId === b.threadId && a.projectId === b.projectId
@@ -233,7 +234,10 @@ function applyChange(state: Snapshot, change: Change): Snapshot {
         ? { ...state, prediction: { target, sourceTurnId, text } } : state
     }
     case "runtime":
-      return { ...state, runtime: change.runtime, selectedAlias: undefined,
+      if (change.runtime.generation === state.runtime.generation && change.runtime.message === state.runtime.message) {
+        return { ...state, titlesAvailable: change.titlesAvailable ?? false }
+      }
+      return { ...state, runtime: change.runtime, titlesAvailable: change.titlesAvailable ?? false, selectedAlias: undefined,
         ...(change.runtime.generation !== state.runtime.generation ? { activity: [], pending: [] } : {}),
         usage: undefined, reviewer: undefined, selectedName: undefined, prediction: undefined }
     case "projects": {

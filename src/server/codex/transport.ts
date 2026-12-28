@@ -1,3 +1,4 @@
+import { verifiedSampling } from "./sampling.js"
 import { parseCliVersion } from "../version.js"
 import { spawn } from "node:child_process"
 import { randomUUID } from "node:crypto"
@@ -14,6 +15,9 @@ export interface Rpc {
   readonly cliVersion?: string | null
   readonly generation: string
   call(method: string, params: unknown): Promise<unknown>
+  sample?(params: { threadId: string; expectedTurnId: string; prompt: string; disableMcp: true }): {
+    id: number; result: Promise<unknown>
+  }
   forget?(id: Id): void
   reply(id: Id, value: unknown): void | Promise<void>
   replyError(id: Id, code: number, message: string): void | Promise<void>
@@ -48,6 +52,8 @@ class Connection implements Rpc {
   private readonly listeners = new Set<(frame: Frame) => void>()
   private readonly pending = new Map<number, PromiseWithResolvers<unknown>>()
   private readonly requests = new Set<Id>()
+  sample?: Rpc["sample"]
+  private readonly samples = new Set<number>()
   private nextId = 0
   private ended = false
   private draining?: NodeJS.Timeout
@@ -88,12 +94,24 @@ class Connection implements Rpc {
   async initialize() {
     const timeout = setTimeout(() => this.stop(), 15000)
     try {
-      const hello = initialized.parse(await this.call("initialize", { clientInfo }))
+      const sampling = verifiedSampling()
+      const capabilities = sampling ? { experimentalApi: true, requestAttestation: false } : undefined
+      const hello = initialized.parse(await this.call("initialize", { clientInfo, capabilities }))
       this.cliVersion = parseCliVersion(hello.userAgent)
       this.send({ method: "initialized" })
       const state = account.parse(await this.call("account/read", { refreshToken: false }))
       if (state.requiresOpenaiAuth && !state.account) throw new Error(login)
       if (this.ended || this.draining) throw lost(false)
+      if (sampling) this.sample = ({ threadId, expectedTurnId, prompt }) => {
+        if (!this.sample) throw new Error("Sampling unavailable")
+        if (this.samples.size >= 2) throw new Error("Sampling busy")
+        const { id, result } = this.request("thread/sample", { threadId, expectedTurnId, prompt, disableMcp: true })
+        this.samples.add(id)
+        return { id, result: result.catch(error => {
+          if (error.code === -32600 || error.code === -32601) this.sample = undefined
+          throw error
+        }).finally(() => { this.samples.delete(id) }) }
+      }
       return this
     } catch (error) {
       await this.close()
@@ -182,12 +200,22 @@ class Connection implements Rpc {
   }
 
   async call(method: string, params: unknown) {
+    if (method === "thread/sample") throw new Error("Use the sampling capability")
+    if (method === "thread/sample/cancel") {
+      const requestId = params && typeof params === "object" && "requestId" in params && params.requestId
+      if (typeof requestId !== "number" || !this.samples.has(requestId)) throw new Error("Unknown sample")
+      params = { requestId }
+    }
+    return this.request(method, params).result
+  }
+
+  private request(method: string, params: unknown) {
     if (this.pending.size >= maxPending) throw new Error("Too many pending Codex calls")
     const id = ++this.nextId
     const pending = Promise.withResolvers<unknown>()
     this.send({ id, method, params })
     this.pending.set(id, pending)
-    return pending.promise
+    return { id, result: pending.promise }
   }
 
   private respond(id: Id, response: object) {
@@ -258,6 +286,7 @@ class Connection implements Rpc {
   private stop(graceful = false) {
     if (this.ended) return
     this.ended = true
+    this.sample = undefined
     clearTimeout(this.draining)
     if (this.child.pid && this.child.exitCode === null && this.child.signalCode === null) {
       if (graceful) {

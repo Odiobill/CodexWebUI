@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { buildApp } from "../../src/server/app.js"
+import { createPredictions } from "../../src/server/codex/predictions.js"
 import { HistoryError } from "../../src/server/codex/history.js"
 import { Runtime, type Rpc, type Frame } from "../../src/server/codex/transport.js"
 import { readConfig } from "../../src/server/config.js"
@@ -437,4 +438,37 @@ it("requires review of unresolved first sends even if the reviewer or legacy fin
   expect((await post({ ...first, defaultReviewerRevision: undefined })).json().state).toBe("uncertain")
   expect((await lookup(first.opId)).json().state).toBe("uncertain")
   expect(count("thread/start")).toBe(1)
+})
+
+it("allows opt-in only on a capable runtime and withdrawal after capability loss", async () => {
+  const edit = (enabled: boolean, revision: number) => post({ key: "naming", enabled, revision }, "/api/preferences")
+  expect((await edit(true, 0)).statusCode).toBe(409)
+  const original = app.runtime.current!
+  const capable = { ...original, generation: "verified", sample: vi.fn() }
+  const current = vi.spyOn(app.runtime, "current", "get").mockReturnValue(capable)
+  expect((await app.live.snapshot()).titlesAvailable).toBe(true)
+  expect((await edit(true, 0)).json().naming).toEqual({ enabled: true, revision: 1 })
+  current.mockReturnValue(null)
+  expect((await app.live.snapshot()).titlesAvailable).toBe(false)
+  expect((await edit(false, 1)).json().naming).toEqual({ enabled: false, revision: 2 })
+  expect(capable.sample).not.toHaveBeenCalled()
+})
+
+it.each([-32600, -32601])("keeps suggestions disabled after prediction rejection evidence %i", async code => {
+  const rpc = app.runtime.current!
+  const original = rpc.call.bind(rpc)
+  const call = vi.spyOn(rpc, "call").mockImplementation(async (method, params) => {
+    if (method === "thread/prediction/request") throw Object.assign(new Error(), { code })
+    return original(method, params)
+  })
+  // Reproduce previously recorded rejection using the synthetic client only.
+  await createPredictions(app, true).predict({ projectId, threadId: "a" }, "previous")
+  expect(call).toHaveBeenCalledWith("thread/prediction/request", { threadId: "a", sourceTurnId: "previous" })
+  call.mockClear()
+  expect((await post(send("a"))).json().state).toBe("accepted")
+  emit({ kind: "notification", method: "turn/completed",
+    params: { threadId: "a", turn: { id: "turn-a", status: "completed" } } })
+  await vi.waitFor(() => expect(count("thread/unsubscribe")).toBe(1))
+  expect(call.mock.calls.filter(([method]) => method === "thread/prediction/request")).toHaveLength(0)
+  expect((await app.live.snapshot()).prediction).toBeUndefined()
 })

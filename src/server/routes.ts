@@ -1,3 +1,4 @@
+import { samplingAvailable } from "./codex/sampling.js"
 import { createPreferences } from "./preferences.js"
 import { preferenceEditSchema } from "../shared/preferences.js"
 import { agentStopSchema } from "../shared/agents.js"
@@ -82,7 +83,7 @@ async function submission(request: FastifyRequest): Promise<Send> {
 export function installHistory(app: FastifyInstance, db: DatabaseSync, origin: string, verifiedPredictions = false) {
   const history = createHistory(() => app.runtime.current, app.projects.requireRegistration)
   app.decorate("history", history)
-  app.decorate("preferences", createPreferences(db))
+  app.decorate("preferences", createPreferences(db, () => samplingAvailable(app.runtime.current)))
   // Observe terminal frames while the submission still owns its target.
   app.decorate("live", createLive(app, db, origin))
   app.decorate("agents", createAgents(app))

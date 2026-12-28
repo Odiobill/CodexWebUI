@@ -5,6 +5,8 @@ import { createInterface } from "node:readline"
 if (process.argv[2] !== "app-server") process.exit(1)
 let initializations = 0
 let clientVersion
+let hello
+const optionalCalls = []
 let initialized = false
 let first
 const send = frame => process.stdout.write(JSON.stringify(frame) + "\n")
@@ -32,8 +34,12 @@ const input = createInterface({ input: process.stdin })
 for await (const line of input) {
   const { id, method, params, result, error } = JSON.parse(line)
   const respond = value => send({ id, result: value })
+  if (method?.startsWith("thread/sample") || method?.startsWith("thread/prediction") || method === "turn/interrupt") {
+    optionalCalls.push({ id, method, params })
+  }
   if (method === "initialize") {
     if (!params.clientInfo.name || !params.clientInfo.version) process.exit(1)
+    hello = { method, params }
     clientVersion = params.clientInfo.version
     initializations++
     respond({ codexHome: "/fake", platformFamily: "unix", platformOs: "linux", userAgent: "fake" })
@@ -41,6 +47,20 @@ for await (const line of input) {
     initialized = true
   } else if (!initialized) {
     process.exit(1)
+  } else if (method === "thread/sample") {
+    if (!hello.params.capabilities?.experimentalApi || params.threadId === "unsupported") {
+      send({ id, error: { code: -32601, message: "unsupported" } })
+    } else if (params.threadId !== "hold") {
+      respond({ sourceTurnId: params.expectedTurnId, responseId: "response", text: "ok",
+        inputTokens: null, cachedInputTokens: null, outputTokens: null })
+    }
+  } else if (method === "thread/sample/cancel") {
+    respond({})
+  } else if (method === "fixture/late") {
+    send({ id: params.id, result: { sourceTurnId: "last", responseId: "response", text: "late" } })
+    respond(true)
+  } else if (method === "fixture/optional") {
+    respond({ hello, optionalCalls })
   } else if (method === "account/read") {
     const local = existsSync(process.argv[1] + ".local")
     const missing = existsSync(process.argv[1] + ".missing")

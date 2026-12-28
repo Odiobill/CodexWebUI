@@ -1,3 +1,4 @@
+import { samplingAvailable } from "./codex/sampling.js"
 import { createUsageCache } from "./usage-cache.js"
 import type { NameState } from "../shared/names.js"
 import { createHmac, randomBytes, randomUUID } from "node:crypto"
@@ -74,7 +75,7 @@ export function createLive(app: FastifyInstance, db: DatabaseSync, origin: strin
   const markers = db.prepare("SELECT projectId, threadId, turnId FROM completions WHERE unread = 1")
   const acknowledge = db.prepare("UPDATE completions SET unread = 0 WHERE projectId = ? AND threadId = ? AND turnId = ?")
   let state: Snapshot = {
-    preferences: app.preferences.get(),
+    preferences: app.preferences.get(), titlesAvailable: false,
     generation: randomUUID(), seq: 0, target: null, projects: [], summaries: [], unread: [], next: {},
     turns: { items: [], next: null }, partials: [], pending: [], activity: [], notices: [], runtime: app.runtime.status, warning: null,
   }
@@ -108,8 +109,10 @@ export function createLive(app: FastifyInstance, db: DatabaseSync, origin: strin
       buffer.length = 0
       buffered = 0
     }
-    if (runtime.generation !== state.runtime.generation || runtime.message !== state.runtime.message) {
-      emit({ type: "runtime", runtime })
+    const titlesAvailable = samplingAvailable(app.runtime.current)
+    if (runtime.generation !== state.runtime.generation || runtime.message !== state.runtime.message ||
+        titlesAvailable !== state.titlesAvailable) {
+      emit({ type: "runtime", runtime, titlesAvailable })
     }
   }
 

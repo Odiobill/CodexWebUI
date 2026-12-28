@@ -95,3 +95,25 @@ it.each(["runtime", "session", "project"])("drops verified bytes after a changed
   expect(response.statusCode).toBeGreaterThanOrEqual(400)
   expect(response.body).not.toContain(html)
 })
+
+it.each(["thread/turns/list", "thread/items/list"])("rejects a matching page with a repeated cursor from %s", async method => {
+  const call = rpc!.call
+  rpc = { ...rpc!, async call(m, p) {
+    const result = await call(m, p)
+    return method === m ? { ...(result as object), nextCursor: "loop" } : result
+  } }
+  expect((await post()).statusCode).toBe(404)
+  expect(reader.readPreview).not.toHaveBeenCalled()
+})
+
+it.each([20, 21])("bounds combined history pages when the match is on page %i", async last => {
+  const call = rpc!.call
+  let pages = 0
+  rpc = { ...rpc!, async call(m, p) {
+    if (m === "thread/turns/list") pages++
+    if (m === "thread/items/list" && ++pages < last) return { data: [], nextCursor: String(pages) }
+    return call(m, p)
+  } }
+  expect((await post()).statusCode).toBe(last === 20 ? 200 : 404)
+  expect(pages).toBe(20)
+})

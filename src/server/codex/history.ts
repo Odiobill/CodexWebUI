@@ -318,6 +318,7 @@ export function createHistory(current: () => Rpc | null, requireRegistration: (i
       const seen = new Set<string>()
       while (budget-- > 0 && current() === rpc) {
         const response = await load(cursor)
+        if (response.next !== null && (!response.next || seen.has(response.next))) throw unknown()
         const found = response.data.find(match)
         if (found) return found
         cursor = response.next

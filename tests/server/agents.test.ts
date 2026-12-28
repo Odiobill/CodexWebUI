@@ -355,3 +355,21 @@ it("does not reuse a role from a prior worker turn", async () => {
   await agents.verify(rpc, "one", "next")
   expect(agents.activity()[0].agents[0].role).toBeUndefined()
 })
+
+it("rechecks an initial verification after ancestor closure within its original deadline", async () => {
+  vi.useFakeTimers()
+  const { agents, rpc, worker, spawn, start, notify, call } = fixture()
+  agents.root(rpc, root, "main-turn")
+  worker("one")
+  spawn("one")
+  start("one")
+  const gate = Promise.withResolvers<void>()
+  const read = call.getMockImplementation()!
+  call.mockImplementationOnce(async (...args) => { await gate.promise; return read(...args) })
+  const pending = agents.verify(rpc, "one", "one-turn")
+  await vi.advanceTimersByTimeAsync(2000)
+  notify("thread/closed", { threadId: "main" })
+  await vi.advanceTimersByTimeAsync(500)
+  gate.resolve()
+  expect(await pending).toMatchObject({ threadId: "one", turnId: "one-turn" })
+})

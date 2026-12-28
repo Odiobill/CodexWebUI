@@ -918,3 +918,31 @@ it("rechecks the latest ancestry after paired closures during verification", asy
   expect(app.requests.pending()).toHaveLength(1)
   expect(app.requests.pending()[0].token).not.toBe(before.pending[0].token)
 })
+
+it.each([1, 2])("rechecks each of %i staggered callbacks independently across ancestor closure", async count => {
+  await submit()
+  delegate()
+  const gate = Promise.withResolvers<void>()
+  const entered = Promise.withResolvers<void>()
+  const read = vi.mocked(child.call).getMockImplementation()!
+  let reads = 0
+  vi.mocked(child.call).mockImplementation(async (method, params) => {
+    if (method === "thread/read" && (params as Target).threadId === "leaf" && ++reads === 1) {
+      entered.resolve()
+      await gate.promise
+    }
+    return read(method, params)
+  })
+  for (let id = 1; id <= count; id++) {
+    emit({ kind: "request", method: "item/fileChange/requestApproval", id,
+      params: { threadId: "leaf", turnId: "leaf-turn", itemId: "file-" + id, startedAtMs: 1 } })
+  }
+  await entered.promise
+  if (count === 2) await vi.waitFor(() => expect(app.requests.pending()).toHaveLength(1))
+  notify("thread/closed", { threadId: "branch" })
+  if (count === 2) notify("thread/closed", { threadId: a.threadId })
+  await vi.waitFor(() => expect(app.agents.activity()[0]?.agents).toHaveLength(1))
+  gate.resolve()
+  await new Promise(resolve => setImmediate(resolve))
+  expect(app.requests.pending().map(p => p.requestId).sort()).toEqual(count === 1 ? [1] : [1, 2])
+})

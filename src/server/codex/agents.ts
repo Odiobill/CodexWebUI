@@ -36,7 +36,8 @@ const metadata = z.object({ thread: z.object({
 type Root = { status: Activity["parent"]; target: Target; turnId: string; registration: Promise<Registration | null> }
 type Link = {
   label: string; parentId: string; parentTurn: string; token: string
-  checked?: string; root?: Root; witnessed?: boolean; conflict?: boolean; rechecking?: boolean
+  checked?: string; root?: Root; witnessed?: boolean; conflict?: boolean; holdBusy?: boolean
+  ancestorRevision: number; invalidation: number
 }
 
 function generation(rpc: Rpc) {
@@ -144,7 +145,8 @@ export function createAgents(app: FastifyInstance) {
         const evidence = chain(g, id)
         if (!evidence || !(evidence.path.has(threadId) || evidence.owner.target.threadId === threadId)) continue
         // Keep the ancestry, but fence all previous checks and browser confirmations.
-        link.rechecking = id !== threadId && (link.rechecking || g.verified.has(id))
+        link.holdBusy = id !== threadId && (link.holdBusy || g.verified.has(id))
+        if (id !== threadId) link.ancestorRevision++
         link.token = randomUUID()
         link.checked = undefined
       }
@@ -191,7 +193,7 @@ export function createAgents(app: FastifyInstance) {
         if (existing.parentId !== parentId || existing.parentTurn !== parentTurn) existing.conflict = true
       } else {
         if (g.roots.has(child) || !retain(g, child)) return
-        const link = { parentId, parentTurn, label: `Agent ${++g.sequence}`, token: randomUUID() }
+        const link = { parentId, parentTurn, ancestorRevision: 0, invalidation: 0, label: `Agent ${++g.sequence}`, token: randomUUID() }
         witness(g, link)
         g.links.set(child, link)
       }
@@ -323,8 +325,9 @@ export function createAgents(app: FastifyInstance) {
       const finish = (result: AgentOrigin | null) => {
         if (done) return
         if (checked && checked.token === checkedToken && current === g && rpc === app.runtime.current) {
-          checked.rechecking = false
+          checked.holdBusy = false
           if (!result && !busy && g.verified.get(threadId)?.origin.turnId === expected) {
+            checked.invalidation++
             checked.token = randomUUID()
             app.requests?.reconcile(rpc)
             refresh()
@@ -353,6 +356,7 @@ export function createAgents(app: FastifyInstance) {
         const link = path.get(threadId)!
         checked = link
         checkedToken = link.token
+        const { ancestorRevision, invalidation } = link
         link.checked = active
         const live = () => !done && current === g && rpc === app.runtime.current &&
           link.token === checkedToken && uniqueTurn(g, threadId) === active && chain(g, threadId)?.owner === owner
@@ -362,7 +366,7 @@ export function createAgents(app: FastifyInstance) {
         }).catch(() => null).then(valid => {
           // A second ancestor can close mid-read. Require a complete fresh pass
           // within the original timeout, without accepting the previous proof.
-          if (!done && checkedToken !== link.token && link.rechecking) {
+          if (!done && ancestorRevision !== link.ancestorRevision && invalidation === link.invalidation) {
             checking = false
             return check()
           }
@@ -435,7 +439,7 @@ export function createAgents(app: FastifyInstance) {
     const g = current
     if (!g || g.rpc !== app.runtime.current) return false
     for (const [id, link] of g.links) {
-      if ((g.verified.has(id) || link.rechecking) && uniqueTurn(g, id) &&
+      if ((g.verified.has(id) || link.holdBusy) && uniqueTurn(g, id) &&
         chain(g, id)?.owner.target.projectId === projectId) return true
     }
     return false

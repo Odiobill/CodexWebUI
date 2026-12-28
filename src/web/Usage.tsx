@@ -43,7 +43,7 @@ function WindowRow({ value, name, controller }: { value: UsageWindow; name: stri
       aria-valuenow={remaining} aria-valuemin={0} aria-valuemax={100}>
       <div style={{ width: remaining + "%" }} /></div>}
     {resetAtMs === null ? <small>Reset unknown</small> :
-      <Reset at={resetAtMs} now={controller.now} failed={controller.view.status === "failed" || !controller.online} />}
+      <Reset at={resetAtMs} now={controller.now} failed={!controller.resetting || !controller.online} />}
   </div>
 }
 

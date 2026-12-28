@@ -89,3 +89,49 @@ it("checks each expired boundary once, pauses while hidden and discards an old i
   await act(async () => { pending.resolve(Response.json({ ...initial, sequence: 40 })) })
   expect(result.current.view.usage).toBeNull()
 })
+
+it("hides disconnected data and ignores HTTP failure after a newer stream success", async () => {
+  const view = sample()
+  vi.useFakeTimers()
+  vi.setSystemTime(now)
+  const pending = Promise.withResolvers<Response>()
+  vi.stubGlobal("fetch", () => pending.promise)
+  const workspace = (sequence: number, connection = "connected") => ({ connection,
+    snapshot: { runtime: { generation: "g" }, usage: { ...view, sequence } } }) as Workspace
+  const { result, rerender } = renderHook(useUsage, { initialProps: workspace(1) })
+  act(() => { void result.current.refresh("manual") })
+  rerender(workspace(2))
+  await act(async () => pending.reject(new Error("lost")))
+  expect(result.current.view.status).toBe("ready")
+  rerender(workspace(2, "offline"))
+  expect(result.current.view.usage).toBeNull()
+})
+
+it("shows an unconfirmed reset when the check settles with an unchanged boundary", () => {
+  const c = controller()
+  c.now += 60000
+  render(<UsageDetails controller={c} />)
+  expect(screen.getByText(/Reset unconfirmed/)).toBeVisible()
+  expect(screen.getAllByRole("progressbar")[0]).toHaveAttribute("aria-valuenow", "25.1")
+})
+
+it("uses the full-read age on two devices and formats local times across the spring clock change", async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(now)
+  const view = sample()
+  const at = now + 900000
+  view.usage!.meters[0].primary!.resetAtMs = at
+  const request = vi.fn(async () => Response.json(view))
+  vi.stubGlobal("fetch", request)
+  const workspace = { connection: "connected", snapshot: { runtime: { generation: "g" }, usage: view } } as Workspace
+  view.usage!.readAt = now - 59999
+  renderHook(useUsage, { initialProps: workspace })
+  expect(request).not.toHaveBeenCalled()
+  view.usage!.readAt = now - 60000
+  renderHook(useUsage, { initialProps: workspace })
+  await act(() => vi.advanceTimersByTimeAsync(0))
+  expect(request).toHaveBeenCalledTimes(1)
+  const { container } = render(<UsageDetails controller={{ ...controller(), view }} />)
+  expect(container.querySelector("time")?.textContent).toBe(new Date(at).toLocaleString(undefined,
+    { hour: "2-digit", minute: "2-digit" }))
+})

@@ -29,7 +29,10 @@ type Props = {
 function Attention({ workspace: { snapshot, connection }, review }: Pick<Props, "workspace" | "review">) {
   const [choosing, setChoosing] = useState(false)
   const pending = snapshot?.pending.filter(p => p.generation === snapshot.runtime.generation) ?? []
-  const warnings = snapshot?.notices.filter(n => !n.dismissed) ?? []
+  const active = snapshot?.notices.filter(n => !n.dismissed) ?? []
+  // The workspace groups unassigned warnings behind the first active detail.
+  const global = active.filter(n => !n.target)
+  const warnings = active.filter(n => n.target || n === global[0])
   const ready = connection === "connected" && !!snapshot?.runtime.generation
   const allowed = (target: Target) => ready && snapshot?.projects.some(p => p.id === target.projectId && p.available)
   function reveal({ projectId, threadId, token }: typeof pending[number]) {
@@ -50,7 +53,7 @@ function Attention({ workspace: { snapshot, connection }, review }: Pick<Props, 
       </button>)}
     </div>}
     {warnings.map(n => <div key={n.id} className="row warning">
-      <strong className="fill">Approval unavailable</strong>
+      <strong className="fill">Approval unavailable{!n.target && global.length > 1 && " (" + global.length + ")"}</strong>
       <button disabled={connection !== "connected" || !!n.target && !allowed(n.target)}
         onClick={() => review(n.target, n.id)}>See details</button>
     </div>)}

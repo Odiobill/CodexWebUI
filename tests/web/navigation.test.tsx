@@ -700,3 +700,74 @@ it("uses phone detail then list then workspace and restores the drawer toggle", 
   await click("Back to chat")
   await waitFor(() => expect(screen.getByRole("button", { name: "Projects and chats" })).toHaveFocus())
 })
+
+it("groups global warnings and opens the first active detail until explicit dismissal", async () => {
+  const warning = () => ({ id: crypto.randomUUID(), target: null, turnId: null, dismissed: false,
+    count: 1, reason: "unassigned" as const })
+  const first = warning(), second = warning()
+  data.notices = [first, second]
+  handle = url => url === "/api/notices/dismiss" ? empty() : undefined
+  render(<App />)
+  await click("Settings")
+  expect(screen.getAllByRole("button", { name: "See details" })).toHaveLength(1)
+  await click("See details")
+  await waitFor(() => expect(document.getElementById("approval-warning-" + first.id)).toHaveFocus())
+  await click("Dismiss warning")
+  act(() => sockets[0].emit({ generation: "g", seq: 8, change: { type: "noticeDismissed", id: first.id } }))
+  expect(document.getElementById("approval-warning-" + second.id)).toBeVisible()
+})
+
+it("preserves the phone list when rotating across the desktop breakpoint", async () => {
+  let resize!: () => void
+  const viewport = { matches: false, addEventListener(_: string, cb: () => void) { resize = cb }, removeEventListener() {} }
+  vi.stubGlobal("matchMedia", () => viewport)
+  render(<App />)
+  await click("Settings")
+  viewport.matches = true
+  act(() => resize())
+  await click("Back to Settings")
+  await button("Appearance")
+  await click("Subscription")
+  viewport.matches = false
+  act(() => resize())
+  fireEvent.keyDown(await screen.findByRole("heading", { name: "Settings" }), { key: "Escape" })
+  await waitFor(() => expect(screen.queryByRole("region", { name: "Settings" })).toBeNull())
+})
+
+it("restores images and text after settings and clears the private view on revocation", async () => {
+  vi.stubGlobal("URL", class extends URL {
+    static override createObjectURL() { return "blob:test" }
+    static override revokeObjectURL() {}
+  })
+  render(<App />)
+  await click("New chat in Gateway")
+  fireEvent.change(await screen.findByLabelText("Message Codex"), { target: { value: "private" } })
+  fireEvent.change(screen.getByLabelText("Choose images"), { target: { files: [new File(["x"], "test.png", { type: "image/png" })] } })
+  await click("Settings")
+  await click("Back to chat")
+  expect(await button("Remove test.png")).toBeEnabled()
+  expect(screen.getByLabelText("Message Codex")).toHaveValue("private")
+  await click("Settings")
+  await click("About")
+  fireEvent(window, new Event("offline"))
+  const panel = within(screen.getByRole("region", { name: "Settings" }))
+  expect(await panel.findByText("Disconnected")).toBeVisible()
+  expect(screen.getByText(/Last known/)).toBeVisible()
+  fireEvent(window, new Event("sessionexpired"))
+  expect(await screen.findByLabelText("Owner password")).toBeVisible()
+  expect(screen.queryByLabelText("Message Codex")).toBeNull()
+})
+
+it.each([true, false])("revalidates Review after popstate (resolved %s) without submitting", async resolved => {
+  const key = { ...target, generation: "g", requestId: 1, token: crypto.randomUUID() }
+  data.pending = [{ ...key, kind: "file", text: "question", turnId: "turn", scope: { itemId: "a", startedAtMs: 1 },
+    decisions: ["accept"] }]
+  render(<App />)
+  await click("Settings")
+  await click("Review")
+  if (resolved) act(() => sockets[0].emit({ generation: "g", seq: 8, change: { type: "resolved", key } }))
+  await waitFor(() => expect(screen.queryByRole("region", { name: "Settings" })).toBeNull())
+  if (resolved) expect(location.hash).toBe("")
+  else await waitFor(() => expect(document.getElementById("request-" + key.token)).toHaveFocus())
+  expect(requests.some(r => r.url === "/api/answers")).toBe(false)
+})

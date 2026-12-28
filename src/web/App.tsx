@@ -176,7 +176,15 @@ function WorkspaceView({ theme, appearance, logout, error }: Props) {
   }, [covered, reveal, online, verified, invalid, target, mobile])
   useEffect(() => {
     const media = matchMedia("(max-width: 720px)")
-    function resize() { setMobile(media.matches); setVisible(!media.matches) }
+    function resize() {
+      const current = history.state
+      if (media.matches && current?.settings && current.depth === 1) {
+        history.replaceState({ settings: null, depth: 1 }, "")
+        history.pushState({ settings: current.settings, depth: 2 }, "")
+      }
+      setMobile(media.matches)
+      setVisible(!media.matches)
+    }
     media.addEventListener("change", resize)
     const onPop = () => route()
     window.addEventListener("popstate", onPop)

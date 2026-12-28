@@ -140,3 +140,56 @@ it("preserves the correct updated meter even with identical timestamps and an ab
   const next = await waiting
   expect(next.usage?.meters.map(m => m.id)).toEqual(["codex", "gone"])
 })
+
+it("replays an identified event racing the first read or a newly discovered meter", async () => {
+  const { cache, emit, tick, call } = setup()
+  const pending = cache.read("connect")
+  emit("account/rateLimits/updated", { rateLimits: { limitId: "codex", primary: { usedPercent: 98 } } })
+  expect((await pending).usage?.meters[0].primary?.remaining).toBe(2)
+  tick(60000)
+  const main = sample()
+  call.mockResolvedValueOnce({ ...main, rateLimitsByLimitId: { codex: main.rateLimits,
+    other: { ...main.rateLimits, limitId: "other" } } })
+  const second = cache.read("foreground")
+  emit("account/rateLimits/updated", { rateLimits: { limitId: "other", primary: { usedPercent: 92 } } })
+  expect((await second).usage?.meters[1].primary?.remaining).toBe(8)
+})
+
+it("defers ambiguous recovery until the cooldown ends and coalesces events", async () => {
+  vi.useFakeTimers()
+  const { cache, emit, tick, call } = setup()
+  await cache.read("connect")
+  tick(1000)
+  emit("account/rateLimits/updated")
+  emit("account/rateLimits/updated")
+  expect(call).toHaveBeenCalledTimes(1)
+  tick(4000)
+  await vi.advanceTimersByTimeAsync(4000)
+  expect(call).toHaveBeenCalledTimes(2)
+})
+
+it("expires cached values even when the UI deadline crosses the grace boundary", async () => {
+  vi.useFakeTimers()
+  const { cache, call, tick, publish } = setup()
+  await cache.read("connect")
+  tick(1799000)
+  call.mockImplementation(() => new Promise(() => {}))
+  const pending = cache.read("manual")
+  tick(10000)
+  await vi.advanceTimersByTimeAsync(10000)
+  expect((await pending).usage).toBeNull()
+  expect(publish.mock.calls.at(-1)?.[0].value.usage).toBeNull()
+})
+
+it("expires an omitted meter independently of partial reads", async () => {
+  const { cache, call, tick } = setup()
+  const main = sample()
+  call.mockResolvedValueOnce({ ...main, rateLimitsByLimitId: { codex: main.rateLimits,
+    other: { ...main.rateLimits, limitId: "other" } } })
+  await cache.read("connect")
+  tick(1700000)
+  call.mockResolvedValueOnce({ ...main, rateLimitsByLimitId: { codex: main.rateLimits, bad: {} } })
+  expect((await cache.read("manual")).usage?.meters).toHaveLength(2)
+  tick(100000)
+  expect(cache.current().usage?.meters.map(m => m.id)).toEqual(["codex"])
+})

@@ -34,7 +34,21 @@ export function createUsageCache(app: FastifyInstance, now = Date.now) {
   const outstanding = new WeakMap<Rpc, number>()
   let handled = new Set<string>()
 
+  let recovery: ReturnType<typeof setTimeout> | undefined
+  function expire() {
+    if (!usage) return
+    const meters = usage.meters.filter(m => now() - m.observedAt < 1800000)
+    const expired = usage.readAt !== null && now() - usage.readAt >= 1800000
+    if (!expired && meters.length === usage.meters.length) return
+    usage = meters.length ? { ...usage, meters, partial: true,
+      mainId: meters.some(m => m.id === usage?.mainId) ? usage.mainId : null,
+      ...(expired && { plan: undefined, credits: undefined, ordinaryUsageAllowed: null, readAt: null }),
+    } : null
+    if (!usage) status = "failed"
+    sequence++
+  }
   function view(): UsageView {
+    expire()
     return { epoch, sequence, usage, status, retryAt, serverTime: now() }
   }
   function publish() {
@@ -42,6 +56,8 @@ export function createUsageCache(app: FastifyInstance, now = Date.now) {
     app.live.publish({ type: "usage", value: view() })
   }
   function clear() {
+    clearTimeout(recovery)
+    recovery = undefined
     epoch++
     sequence = failures = 0
     retryAt = usage = null
@@ -62,11 +78,6 @@ export function createUsageCache(app: FastifyInstance, now = Date.now) {
   }
   function current() {
     if (child !== app.runtime.current) invalidate(false)
-    if (usage && now() - (usage.readAt ?? 0) >= 1800000) {
-      usage = null
-      status = "failed"
-      sequence++
-    }
     return view()
   }
   function fail(unavailable = false) {
@@ -85,6 +96,7 @@ export function createUsageCache(app: FastifyInstance, now = Date.now) {
     const parsed = normalizeUsage(raw, now())
     if (!parsed.meters.length) { fail(!parsed.partial || (!!raw && typeof raw === "object" &&
       "rateLimits" in raw && raw.rateLimits === null)); return }
+    expire()
     let fresh = reconcileUsage(usage ?? undefined, parsed)
     if (!changed) {
       for (const { raw, at } of pending.changes) {
@@ -150,6 +162,23 @@ export function createUsageCache(app: FastifyInstance, now = Date.now) {
     return reply.promise
   }
 
+  function reconcileLater() {
+    if (recovery || flight?.expired) return
+    const delay = Math.max(lastAttempt + 5000, lastAmbiguous + 15000, retryAt ?? 0) - now()
+    if (delay > 0) {
+      recovery = setTimeout(() => {
+        recovery = undefined
+        if (!flight) reconcileLater()
+      }, delay)
+      recovery.unref?.()
+      return
+    }
+    if (!flight) {
+      lastAmbiguous = now()
+      void read("manual")
+    }
+  }
+
   app.runtime.onFrame((frame, rpc) => {
     if (frame.kind === "exit") { if (child === rpc) invalidate(); return }
     if (rpc !== app.runtime.current || frame.kind !== "notification") return
@@ -159,15 +188,7 @@ export function createUsageCache(app: FastifyInstance, now = Date.now) {
     const at = now()
     const patch = eventPatch.safeParse(frame.params).data
     const merged = usage && patch && mergeMeter(usage, patch, at)
-    if (!patch || !merged || merged === usage) {
-      if (at - lastAmbiguous >= 15000) {
-        lastAmbiguous = at
-        void read("manual")
-      }
-      return
-    }
-    usage = merged
-    if (flight && !flight.expired) {
+    if (patch && flight && !flight.expired) {
       if (flight.changes.length < 64) flight.changes.push({ raw: patch, at })
       else {
         flight.expired = true
@@ -176,6 +197,11 @@ export function createUsageCache(app: FastifyInstance, now = Date.now) {
         flight.reply.resolve(view())
       }
     }
+    if (!merged || merged === usage) {
+      reconcileLater()
+      return
+    }
+    usage = merged
     publish()
   })
   return { current, read, invalidate }

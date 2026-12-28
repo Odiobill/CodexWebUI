@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto"
 import { execFileSync } from "node:child_process"
-import { linkSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
+import { constants, linkSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { open } from "node:fs/promises"
@@ -8,6 +8,11 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { parsePreviews, previewLimit } from "../../src/shared/preview.js"
 import { readPreview } from "../../src/server/preview-file.js"
 import type { Registration } from "../../src/server/projects.js"
+
+vi.mock("node:fs/promises", async importOriginal => {
+  const fs = await importOriginal<typeof import("node:fs/promises")>()
+  return { ...fs, open: vi.fn(fs.open) }
+})
 
 const html = "<h1>Example 👋</h1>"
 const digest = (data: string | Buffer) => createHash("sha256").update(data).digest("hex")
@@ -105,4 +110,30 @@ it("rejects a detached parent even when the replacement has the same bytes", asy
     expect(spy).toHaveBeenCalled()
   } finally { spy.mockRestore() }
   await expect(readPreview(root, "t", { ...marker, file: "absent.html" })).rejects.toThrow()
+})
+
+it.each(["directory", "fifo"])("rejects a substitution just before opening the %s", async kind => {
+  writeFileSync(file, html)
+  const real = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises")
+  let swapped = false, nonblocking = false
+  vi.mocked(open).mockImplementation(async (name, flags, mode) => {
+    if (String(name).endsWith(kind === "directory" ? "/t" : "/table-01.html")) {
+      swapped = true
+      if (kind === "directory") {
+        renameSync(dir, dir + "-old")
+        symlinkSync(dir + "-old", dir)
+      } else {
+        rmSync(file)
+        execFileSync("mkfifo", [file])
+        nonblocking = !!(Number(flags) & constants.O_NONBLOCK)
+        if (!nonblocking) throw new Error("Blocking FIFO open")
+      }
+    }
+    return real.open(name, flags, mode)
+  })
+  try {
+    await expect(readPreview(root, "t", marker)).rejects.toMatchObject({ code: "unavailable" })
+    expect(swapped).toBe(true)
+    if (kind === "fifo") expect(nonblocking).toBe(true)
+  } finally { vi.mocked(open).mockReset() }
 })

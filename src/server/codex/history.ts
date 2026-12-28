@@ -360,47 +360,67 @@ export function createHistory(current: () => Rpc | null, requireRegistration: (i
   }
 
   return {
-    // Serialize subscription changes with snapshots and sends, never inference.
-    async sampleSource(target: Target, runtime: Rpc, expectedName: string | null, valid: () => boolean) {
-      return serialized(target, async (rpc, reserved) => {
-        const { threadId } = target
-        const leases = sampling.get(rpc) ?? new Map<string, { owns: boolean }>()
-        sampling.set(rpc, leases)
+    // Claim the handoff before ordinary post-turn release. Only subscription
+    // changes serialize with sends. A stalled metadata read must not delay them.
+    async sampleSource(target: Target, rpc: Rpc, expectedName: string | null, valid: () => boolean,
+      stopped?: Promise<unknown>) {
+      const { threadId } = target
+      const leases = sampling.get(rpc) ?? new Map<string, { owns: boolean }>()
+      sampling.set(rpc, leases)
+      const lease = { owns: false }
+      const project = await serialized(target, async (runtime, reserved) => {
         if (runtime !== rpc || !valid() || leases.has(threadId) || reserved.get(threadId) === "releasing") return
-        const project = await requireRegistration(target.projectId)
-        const candidate = await check(target, rpc, project)
-        if (candidate.name !== expectedName || !valid()) return
-        const lease = { owns: false }
-        if (candidate.status.type === "notLoaded") {
-          if (reserved.has(threadId)) return
-          const { thread: resumed } = await call(rpc, "thread/resume", { threadId, excludeTurns: true }, metadata)
-          if (resumed.id !== threadId || !belongs(resumed, project.path) || resumed.status.type !== "idle") return
-          lease.owns = true
-        } else if (candidate.status.type !== "idle") return
+        const registration = await requireRegistration(target.projectId)
+        if (!valid()) return
         leases.set(threadId, lease)
+        return registration
+      })
+      if (!project) return
+      const ownsLease = () => current() === rpc && leases.get(threadId) === lease
+      const release = async () => {
+        if (!ownsLease()) return
+        const latest = lease.owns ? await check(target, rpc, project).catch(() => undefined) : undefined
+        await serialized(target, async (_, reservations) => {
+          if (!ownsLease()) return
+          leases.delete(threadId)
+          if (reservations.has(threadId) || latest?.status.type !== "idle") return
+          await recheck(project)
+          if (current() === rpc) await unsubscribe(rpc, threadId)
+        })
+      }
+      let acquired = false
+      try {
+        const reading = check(target, rpc, project)
+        const candidate = await (stopped ? Promise.race([reading, stopped.then(() => undefined)]) : reading)
+        if (!candidate || candidate.name !== expectedName || !ownsLease() || !valid()) return
+        if (candidate.status.type === "notLoaded") {
+          const loaded = await serialized(target, async (_, reserved) => {
+            await recheck(project)
+            if (!ownsLease() || !valid() || reserved.has(threadId)) return
+            const { thread: resumed } = await call(rpc, "thread/resume", { threadId, excludeTurns: true }, metadata)
+            if (resumed.id !== threadId || !belongs(resumed, project.path) || resumed.status.type !== "idle") return
+            lease.owns = true
+            return true
+          })
+          if (!loaded) return
+        } else if (candidate.status.type !== "idle") return
+        acquired = true
         return {
+          release,
           async latest() {
-            if (!valid() || leases.get(threadId) !== lease) return
+            if (!valid() || !ownsLease()) return
             const latest = await page(rpc, "thread/turns/list",
               { threadId, sortDirection: "desc", itemsView: "notLoaded", limit: 1 }, nativeTurn)
             const source = await check(target, rpc, project)
             if (source.status.type !== "idle" || source.name !== expectedName || !valid() ||
-              leases.get(threadId) !== lease || latest.data.length !== 1) return
+              !ownsLease() || latest.data.length !== 1) return
             const turn = latest.data[0]
             if (turn.status === "completed") return turn.id
           },
-          async release() {
-            if (current() !== rpc) return
-            await serialized(target, async (_, reservations) => {
-              if (leases.get(threadId) !== lease) return
-              leases.delete(threadId)
-              if (!lease.owns || reservations.has(threadId)) return
-              const latest = await check(target, rpc, project)
-              if (latest.status.type === "idle" && current() === rpc) await unsubscribe(rpc, threadId)
-            })
-          },
         }
-      })
+      } finally {
+        if (!acquired) void release().catch(() => {})
+      }
     },
     finalMessage,
     check,

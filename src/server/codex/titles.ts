@@ -81,7 +81,7 @@ export function createTitles(app: FastifyInstance) {
     const current = () => jobs.get(threadId) === job && rpc === app.runtime.current && valid() &&
       !busy()
     async function run(runtime: Rpc): Promise<TitleResult> {
-      const source = await app.history.sampleSource(target, runtime, expectedName, current)
+      const source = await app.history.sampleSource(target, runtime, expectedName, current, stopped.promise)
       if (!source) return { status: "stale" }
       try {
         const latest = () => Promise.race([source.latest(), stopped.promise.then(() => undefined)])

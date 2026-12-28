@@ -508,3 +508,26 @@ it("hands post-turn release to a sample until a new turn takes the subscription"
   await app.history.release(target)
   expect(released).toEqual(["pwa"])
 })
+
+it("transfers early completion while source verification is still pending", async () => {
+  const target = { projectId, threadId: "pwa" }
+  await app.history.resume(target)
+  const blocked = Promise.withResolvers<void>()
+  const read = rpc.call
+  vi.spyOn(rpc, "call").mockImplementationOnce(async (method, params) => {
+    await blocked.promise
+    return read(method, params)
+  })
+  const acquiring = app.history.sampleSource(target, rpc, null, () => true)
+  let transferred = false
+  const cleanup = app.history.release(target).then(() => { transferred = true })
+  try {
+    await vi.waitFor(() => expect(transferred).toBe(true))
+    expect(released).toEqual([])
+  } finally {
+    blocked.resolve()
+    await cleanup
+    await (await acquiring)?.release()
+  }
+  expect(released).toEqual(["pwa"])
+})

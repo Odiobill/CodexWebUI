@@ -260,3 +260,48 @@ it("allows a suggestion alongside another parent's worker and pending request in
   expect((await post({ ...input(), threadId: "other" })).json().status).toBe("busy")
   expect(app.requests.pending()).toHaveLength(1)
 })
+
+it.each(["acquisition", "cleanup"])("sends through a stalled title %s read and ignores its late result", async phase => {
+  const blocked = Promise.withResolvers<void>()
+  const entered = Promise.withResolvers<void>()
+  const call = rpc.call
+  let stall = phase === "acquisition"
+  rpc.call = async (method, params) => {
+    const result = await call(method, params)
+    if (method === "thread/read" && stall) {
+      stall = false
+      entered.resolve()
+      await blocked.promise
+    }
+    return result
+  }
+  const pending = post(input())
+  if (phase === "cleanup") {
+    await vi.waitFor(() => expect(methods()).toContain("thread/sample"))
+    // After the final source check, stall the next metadata read.
+    const finalCheck = rpc.call
+    rpc.call = async (method, params) => {
+      const result = await finalCheck(method, params)
+      if (method === "thread/list") {
+        rpc.call = finalCheck
+        stall = true
+      }
+      return result
+    }
+    sample.resolve(response())
+    expect((await pending).json().status).toBe("suggested")
+  }
+  await entered.promise
+  const send = post({ ...target, opId: randomUUID(), text: "Continue" }, "/api/turns")
+  try {
+    await vi.waitFor(() => expect(app.turns.active(target.threadId)).toBe("new"))
+    expect((await send).json().state).toBe("accepted")
+  } finally {
+    blocked.resolve()
+    await send
+  }
+  if (phase === "acquisition") expect((await pending).json().status).toBe("stale")
+  await app.history.read(target)
+  expect(methods()).not.toContain("thread/unsubscribe")
+  expect(methods().filter(m => m === "thread/resume")).toHaveLength(phase === "acquisition" ? 1 : 2)
+})

@@ -51,3 +51,12 @@ it("bounds malformed windows, retains missing buckets on partial reads and retir
   expect(bounded.partial).toBe(true)
   expect(bounded.meters[0].label).toHaveLength(256)
 })
+
+it("prefers usable compatibility data to empty window objects and retains meters on invalid keys", () => {
+  const old = normalizeUsage(read, 1)
+  const invalid = normalizeUsage({ rateLimits: main, rateLimitsByLimitId: { broken: { primary: {} } } }, 2)
+  expect(invalid.meters[0].id).toBe("codex")
+  const partial = normalizeUsage({ rateLimitsByLimitId: { codex: main, "": extra } }, 3)
+  expect(partial.partial).toBe(true)
+  expect(reconcileUsage(old, partial).meters).toHaveLength(2)
+})

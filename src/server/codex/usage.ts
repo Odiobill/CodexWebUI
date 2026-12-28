@@ -43,7 +43,11 @@ function incomplete(raw: Raw, value: Meter) {
     })
 }
 function usable(v: unknown): v is Raw {
-  return object(v) && (object(v.primary) || object(v.secondary) || !!credits(v.credits) || !!idOf(v.planType))
+  if (!object(v)) return false
+  return !!credits(v.credits) || !!idOf(v.planType) || [v.primary, v.secondary].some(raw => {
+    const window = slot(raw)
+    return window && Object.values(window).some(field => field !== null)
+  })
 }
 
 export function normalizeUsage(raw: unknown, now: number): Usage {
@@ -56,7 +60,7 @@ export function normalizeUsage(raw: unknown, now: number): Usage {
   if (object(map)) {
     // Reserve room for the main meter even when a native map is unusually large.
     for (const id of new Set([compat, "codex", ...Object.keys(map)])) {
-      if (!id || !Object.hasOwn(map, id)) continue
+      if (id === null || !Object.hasOwn(map, id)) continue
       if (sources.size === 64) { partial = true; break }
       const value = map[id]
       if (idOf(id) !== id || !usable(value) || (value.limitId != null && value.limitId !== id)) {

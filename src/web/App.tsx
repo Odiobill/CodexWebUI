@@ -138,6 +138,7 @@ function WorkspaceView({ theme, appearance, logout, error }: Props) {
   const route = useEffectEvent(() => {
     returning.current = false
     if (history.state && "settings" in history.state) {
+      if (!mobile && settings && history.state.settings === null) { history.back(); return }
       setSettings(history.state.settings)
       return
     }

@@ -771,3 +771,17 @@ it.each([true, false])("revalidates Review after popstate (resolved %s) without 
   else await waitFor(() => expect(document.getElementById("request-" + key.token)).toHaveFocus())
   expect(requests.some(r => r.url === "/api/answers")).toBe(false)
 })
+
+it("skips the phone list on desktop browser Back after widening a detail", async () => {
+  let resize!: () => void
+  const viewport = { matches: true, addEventListener(_: string, cb: () => void) { resize = cb }, removeEventListener() {} }
+  vi.stubGlobal("matchMedia", () => viewport)
+  render(<App />)
+  await click("Projects and chats")
+  await click("Settings")
+  await click("Appearance")
+  viewport.matches = false
+  act(() => resize())
+  history.back()
+  await waitFor(() => expect(screen.queryByRole("region", { name: "Settings" })).toBeNull())
+})

@@ -50,6 +50,7 @@ test("keyboard users can choose how to open the workspace", async ({ page }) => 
   for (const [name, hint] of [["Android", "menu"], ["Desktop", "own window"], ["Browser", "HTTPS"], ["iPhone", "Safari"]]) {
     const button = page.getByRole("button", { name, exact: true })
     await button.press("Enter")
+    await expect(page.getByText("Open your own HTTPS workspace first.")).toBeVisible()
     await expect(button).toHaveAttribute("aria-pressed", "true")
     await expect(page.locator(".guide [aria-pressed=true]")).toHaveCount(1)
     await expect(page.locator(".guide p:visible")).toContainText(hint)
@@ -58,7 +59,12 @@ test("keyboard users can choose how to open the workspace", async ({ page }) => 
 
 test("Boop only plays on request and recovers after a failed load", async ({ page }) => {
   let loads = 0
-  await page.route(base + "boop.wav", route => ++loads === 1 ? route.abort() : route.fallback())
+  const pending = Promise.withResolvers<void>()
+  await page.route(base + "boop.wav", async route => {
+    if (++loads === 1) return route.abort()
+    await pending.promise
+    await route.fallback()
+  })
   await page.addInitScript(() => {
     const prototype = AudioBufferSourceNode.prototype
     const { start, stop } = prototype
@@ -81,7 +87,11 @@ test("Boop only plays on request and recovers after a failed load", async ({ pag
   const panel = page.getByRole("button", { name: "Boop!", exact: true })
   await hero.click()
   await expect(page.locator(".hero [role=status]")).toContainText("try again")
+  await panel.click()
+  await expect.poll(() => loads).toBe(2)
   await hero.click()
+  expect(events).toEqual([])
+  pending.resolve()
   await expect.poll(() => events[0]).toMatch(/^started 0\.45 running/)
   await expect(page.locator(".hero [role=status]")).toBeEmpty()
   await panel.click()

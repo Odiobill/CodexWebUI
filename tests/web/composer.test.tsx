@@ -47,6 +47,8 @@ beforeEach(() => {
     generation: "g", seq: 1, target: null, projects: [project, { ...project, id: "q", name: "Other" }],
     summaries: [{ ...target, title: "Existing", updatedAt: 123, state: "idle", unread: false }],
     next: {}, turns: { items: [], next: null }, partials: [], pending: [], notices: [], unread: [],
+    reviewer: { choice: null, revision: 0, observed: null, availability: "unknown" },
+    preferences: { reviewer: { choice: null, revision: 0 }, naming: { enabled: false, revision: 0 } },
     runtime: { generation: "g", message: "Connected" }, warning: null,
   }
   vi.stubGlobal("matchMedia", () => ({ matches: mobile, addEventListener() {}, removeEventListener() {} }))
@@ -141,7 +143,7 @@ it("sends multiline desktop input once, ignoring composition Enter and duplicate
   enter()
   fireEvent.click(button("Send message"))
   enter()
-  expect(posts).toEqual([{ projectId: "p", opId: expect.any(String), text: "one\ntwo" }])
+  expect(posts).toEqual([{ projectId: "p", defaultReviewerRevision: 0, opId: expect.any(String), text: "one\ntwo" }])
   expect(input()).toHaveValue("one\ntwo")
   expect(JSON.stringify(sessionStorage)).toContain(posts[0].opId)
   expect(JSON.stringify(sessionStorage)).not.toMatch(/one|two|projectId|threadId/)
@@ -534,7 +536,7 @@ it("can abandon an uncertain retry without losing the recovered conversation's o
   send = accepted
   await click("Send message")
   await screen.findByLabelText("Copy thread ID")
-  expect(posts[1]).toEqual({ projectId: "p", text: "a different project task", opId: expect.any(String) })
+  expect(posts[1]).toEqual({ projectId: "p", defaultReviewerRevision: 0, text: "a different project task", opId: expect.any(String) })
   expect(location.hash).toBe("#/p/p/t/created")
   await open(/Existing/)
   expect(input()).toHaveValue("keep this follow-up")
@@ -558,7 +560,7 @@ it("allows a deliberate new chat when a recoverable first thread vanishes on ret
   send = accepted
   await click("Send message")
   await screen.findByLabelText("Copy thread ID")
-  expect(posts[2]).toEqual({ opId: expect.any(String), projectId: "p", text: "first" })
+  expect(posts[2]).toEqual({ opId: expect.any(String), projectId: "p", defaultReviewerRevision: 0, text: "first" })
 })
 
 it("can recheck an off-page crash from another conversation without blocking its draft", async () => {
@@ -644,7 +646,7 @@ it("does not retarget a new draft to an empty remote first thread", async () => 
   expect(input()).toHaveValue("unrelated")
   await click("Send message")
   await screen.findByLabelText("Copy thread ID")
-  expect(posts).toEqual([{ projectId: "p", opId: expect.any(String), text: "unrelated" }])
+  expect(posts).toEqual([{ projectId: "p", defaultReviewerRevision: 0, opId: expect.any(String), text: "unrelated" }])
 })
 
 const reviewer = () => screen.getByRole("checkbox", { name: "Approve for me" })
@@ -704,6 +706,7 @@ it("leaves steering usable during reviewer save and omits preference fields", as
   type("steer")
   expect(button("Stop")).toBeEnabled()
   await click("Steer")
+  expect(posts[0]).not.toHaveProperty("defaultReviewerRevision")
   expect(posts[0]).not.toHaveProperty("reviewerRevision")
   expect(posts[0]).not.toHaveProperty("draftReviewer")
 })
@@ -797,4 +800,59 @@ it("omits a manual inherited default and never replays an uncertain explicit sub
   type("two")
   enter()
   expect(posts[1]).not.toHaveProperty("draftReviewer")
+})
+
+it("retains the draft and requires a deliberate send after an inherited reviewer conflict", async () => {
+  data.preferences!.reviewer = { choice: "user", revision: 5 }
+  data.reviewer = { choice: null, revision: 2, observed: "auto_review", availability: "supported" }
+  send = () => {
+    data.preferences!.reviewer = { choice: "auto_review", revision: 6 }
+    return fail(409)
+  }
+  render(<App />)
+  await open(/Existing/)
+  expect(reviewer()).not.toBeChecked()
+  type("keep me")
+  enter()
+  await waitFor(() => expect(reviewer()).toBeChecked())
+  expect(input()).toHaveValue("keep me")
+  expect(posts).toHaveLength(1)
+  expect(posts[0]).toMatchObject({ reviewerRevision: 2, defaultReviewerRevision: 5 })
+  send = accepted
+  await click("Retry")
+  expect(posts[1]).toMatchObject({ reviewerRevision: 2, defaultReviewerRevision: 6 })
+})
+
+it("requires a refresh for unknown inherited preferences", async () => {
+  delete data.preferences
+  render(<App />)
+  await open()
+  type("keep me")
+  expect(button("Send message")).toBeDisabled()
+  enter()
+  expect(posts).toHaveLength(0)
+  expect(input()).toHaveValue("keep me")
+  expect(screen.getByText(/Refresh.*reviewer/)).toBeVisible()
+})
+
+it("omits the global revision for an explicit matching choice", async () => {
+  data.preferences!.reviewer = { choice: "user", revision: 5 }
+  data.reviewer = { choice: "user", revision: 2, observed: null, availability: "unknown" }
+  render(<App />)
+  await open(/Existing/)
+  expect(button("Use Settings default")).toBeVisible()
+  type("send me")
+  enter()
+  expect(posts[0]).toMatchObject({ reviewerRevision: 2 })
+  expect(posts[0]).not.toHaveProperty("defaultReviewerRevision")
+})
+
+it("distinguishes inherited next-turn routing from a different active reviewer", async () => {
+  turns = [active]
+  data.preferences!.reviewer = { choice: "auto_review", revision: 5 }
+  data.reviewer = { choice: null, revision: 2, observed: "user", availability: "supported" }
+  render(<App />)
+  await open(/Existing/)
+  expect(reviewer()).toBeChecked()
+  expect(reviewer()).toHaveAccessibleDescription(/Last reported by Codex: manual/)
 })

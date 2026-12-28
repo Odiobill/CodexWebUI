@@ -20,6 +20,8 @@ const one = question(1, first), two = question(2, second), three = question(3, s
 const refresh = vi.fn()
 function chat(pending: Pending[], entry = activity, covered = false) {
   const snapshot: Snapshot = { target, generation: "stream", seq: 1, pending, projects: [], summaries: [], partials: [], unread: [],
+    reviewer: { choice: null, revision: 0, observed: null, availability: "unknown" },
+    preferences: { reviewer: { choice: null, revision: 0 }, naming: { enabled: false, revision: 0 } },
     runtime: { generation: "g", message: "" }, warning: null, turns: { items: [], next: null }, next: {}, notices: [], activity: [entry] }
   return <Conversation target={target} covered={covered} workspace={{ connection: "connected", snapshot, refresh, loadTurns: vi.fn(), loadThreads: vi.fn() }} />
 }

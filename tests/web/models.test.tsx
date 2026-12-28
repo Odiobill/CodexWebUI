@@ -64,6 +64,8 @@ async function open(newChat = false) {
     generation: "g", seq: 1, target: newChat ? null : target,
     projects: [{ id: "p", name: "Kit", path: "/test", available: true }], summaries: [],
     next: {}, turns: { items: newChat ? [] : [{ id: "turn", state: "completed", items: [] }], next: null },
+    reviewer: { choice: null, revision: 0, observed: null, availability: "unknown" },
+    preferences: { reviewer: { choice: null, revision: 0 }, naming: { enabled: false, revision: 0 } },
     partials: [], pending: [], notices: [], unread: [], runtime: { generation: "g", message: "Ready" }, warning: null,
   }
   const created = vi.fn()

@@ -225,3 +225,13 @@ it("only passes fully decoded inline history images with matching media types", 
   const result = await app.inject({ url: "/api/projects/" + projectId + "/threads/t", headers })
   expect(result.json().items[0].items[0].images).toEqual([null, null, null, null, inline(png)])
 })
+
+it("binds multipart sends to the reviewed default and the original operation", async () => {
+  app.preferences.set({ key: "reviewer", revision: 0, choice: "user" })
+  expect(await submit([png], { defaultReviewerRevision: 0 })).toBe(409)
+  expect(starts).toBe(0)
+  const opId = randomUUID()
+  expect(await submit([png], { opId, defaultReviewerRevision: 1 })).toBe(200)
+  expect(await submit([png], { opId, defaultReviewerRevision: 0 })).toBe(409)
+  expect(starts).toBe(1)
+})

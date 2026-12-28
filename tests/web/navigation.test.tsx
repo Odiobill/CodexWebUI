@@ -48,6 +48,8 @@ beforeEach(() => {
   data = {
     generation: "g", seq: 7, target: null, projects: [project], summaries: [row],
     next: { p: null }, turns: { items: [], next: null }, partials: [], pending: [], notices: [], unread: [],
+    reviewer: { choice: null, revision: 0, observed: null, availability: "unknown" },
+    preferences: { reviewer: { choice: null, revision: 0 }, naming: { enabled: false, revision: 0 } },
     runtime: { generation: "g", message: "Connected" }, warning: null,
   }
   HTMLDialogElement.prototype.showModal = function () { this.open = true }

@@ -111,10 +111,13 @@ export const sendFieldsSchema = z.strictObject({
   choice: choiceSchema.optional(),
   draftReviewer: reviewerSchema.optional(),
   reviewerRevision: z.int().nonnegative().optional(),
+  defaultReviewerRevision: z.int().nonnegative().optional(),
 })
 export const sendSchema = sendFieldsSchema.extend({
   images: z.array(imageInputSchema).min(1).max(imageLimit).optional(),
 }).refine(value => (!value.expectedTurnId || !!value.threadId) &&
+  (value.defaultReviewerRevision === undefined ||
+    (!value.expectedTurnId && !value.draftReviewer && (!value.threadId || value.reviewerRevision !== undefined))) &&
   (value.draftReviewer === undefined || !value.threadId) &&
   (value.reviewerRevision === undefined || (!!value.threadId && !value.expectedTurnId)) &&
   (!!value.text.trim() || !!(value.threadId && value.images)))

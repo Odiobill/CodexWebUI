@@ -2,7 +2,7 @@ import {
   imageBytes, imageLimit, imageTypes, operationIdSchema, pageSchema, receiptSchema, turnSchema,
   type Choice, type Receipt, type Send, type Target,
 } from "../shared/api"
-import { reviewerState, type ReviewerState, type Reviewer } from "../shared/reviewer"
+import { reviewerState, type Preference, type ReviewerState, type Reviewer } from "../shared/reviewer"
 import { ApiError, message, request } from "./client"
 import type { Workspace } from "./workspace"
 
@@ -237,17 +237,17 @@ export function createDrafts(render: () => void) {
       availability: draft.unsupportedReviewer ? "unsupported" : "unknown" }
   }
 
-  async function submit() {
-    if (!view || !ready()) return
+  async function submit(key: string, routing: ReviewerState, global: Preference | undefined) {
+    if (!view || selected() !== key || !ready()) return
     const { projectId, threadId, activeTurnId } = view
-    const key = keyOf(projectId, threadId)
     const draft = get(key)
     if ((!draft.text.trim() && !(threadId && draft.files.length)) || draft.reviewThread || draft.missingThread ||
         busy(key) || ((draft.saving || draft.routingBusy || (draft.retryThread && !draft.savedRouting)) && !activeTurnId)) return
     const opId = crypto.randomUUID()
     const input = { opId, projectId, threadId: threadId ?? draft.retryThread, expectedTurnId: activeTurnId, text: draft.text,
+      ...(!activeTurnId && !routing.choice && { defaultReviewerRevision: global?.revision }),
       ...(!activeTurnId && (threadId || draft.retryThread
-        ? { reviewerRevision: routingFor(draft, threadId).revision } : { draftReviewer: draft.draftReviewer })),
+        ? { reviewerRevision: routing.revision } : { draftReviewer: routing.choice ?? undefined })),
       choice: threadId || activeTurnId ? undefined : draft.choice }
     const op: Operation = { opId, key, input, posting: true }
     operations.push(op)
@@ -306,9 +306,11 @@ export function createDrafts(render: () => void) {
       view = undefined
       for (const op of operations) window.clearTimeout(op.timer)
     },
-    read({ projectId, threadId, workspace: { snapshot } }: ComposerProps) {
+    read({ projectId, threadId, activeTurnId, workspace: { snapshot } }: ComposerProps) {
       const key = keyOf(projectId, threadId)
       const routing = routingFor(get(key), threadId, snapshot)
+      const global = snapshot?.preferences?.reviewer
+      const routingUnknown = !activeTurnId && ((!global && !routing.choice) || (!!threadId && !snapshot?.reviewer))
       function patch(update: Partial<Draft>) {
         drafts.set(key, { ...get(key), ...update })
         render()
@@ -365,11 +367,12 @@ export function createDrafts(render: () => void) {
         } }]
       })
       return {
-        routing, setRouting, readRetry,
+        routing, global, routingUnknown, setRouting, readRetry,
+        submit: () => { if (!routingUnknown && activeTurnId === view?.activeTurnId) return submit(key, routing, global) },
         defaultRouting(defaultReviewer?: Reviewer | null, unsupportedReviewer?: boolean) {
           if (!threadId && !get(key).retryThread) patch({ defaultReviewer, unsupportedReviewer })
         },
-        draft: get(key), busy: busy(key), pending, submit, stop, reviews, needsReview,
+        draft: get(key), busy: busy(key), pending, stop, reviews, needsReview,
         recoveryNotice: reviewed ? deliveryWarnings[reviewed] : recoveryNotice,
         remoteMissing: reviewed === "missing",
         abandonRetry() {

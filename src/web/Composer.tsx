@@ -15,7 +15,7 @@ export function Composer(props: ComposerProps) {
   useLayoutEffect(() => drafts.sync(props))
   useLayoutEffect(() => drafts.close, [drafts])
   const { draft, busy, pending, recoveryNotice, submit, stop, edit, recheck, dismiss, review, reviews, abandonRetry,
-    routing, setRouting, defaultRouting, readRetry, touch, select, saving, attach, needsReview, remoteMissing } = drafts.read(props)
+    routing, global, routingUnknown, setRouting, defaultRouting, readRetry, touch, select, saving, attach, needsReview, remoteMissing } = drafts.read(props)
   const composing = useRef(false)
   const editor = useRef<HTMLTextAreaElement>(null)
   const project = snapshot?.projects.find(p => p.id === projectId)
@@ -25,7 +25,7 @@ export function Composer(props: ComposerProps) {
     if (ready && draft.retryThread) void readRetry()
   }, [ready, projectId, threadId, draft.retryThread, draft.retryEpoch])
   const hasInput = !!draft.text.trim() || !!(threadId && draft.files.length)
-  const canSend = ready && !busy && !needsReview && (!(draft.saving || draft.routingBusy || (draft.retryThread && !draft.savedRouting)) || activeTurnId) && !draft.reviewThread && !draft.missingThread && hasInput
+  const canSend = ready && !routingUnknown && !busy && !needsReview && (!(draft.saving || draft.routingBusy || (draft.retryThread && !draft.savedRouting)) || activeTurnId) && !draft.reviewThread && !draft.missingThread && hasInput
   const warning = snapshot && siblingWarning(snapshot.summaries, { projectId, threadId: threadId ?? "" })
   const workers = snapshot?.activity?.some(a => a.target.projectId === projectId && a.agents.length &&
     (a.target.threadId !== threadId || (!activeTurnId && hasInput)))
@@ -101,7 +101,8 @@ export function Composer(props: ComposerProps) {
         <ModelPicker key={JSON.stringify([projectId, threadId])} projectId={projectId} threadId={threadId}
           update={snapshot?.choiceChange} local={threadId ? undefined : draft.choice} select={select} saving={saving}
           onDefaultReviewer={defaultRouting} ready={!!ready} busy={!!busy || !!draft.saving} />
-        <ReviewerControl state={routing} ready={!!ready && !busy && (!draft.retryThread || !!draft.savedRouting)}
+        {routingUnknown && <div role="status" className="delivery">Refresh to check the approval reviewer before sending.</div>}
+        <ReviewerControl state={routing} global={global} ready={!!ready && !busy && (!draft.retryThread || !!draft.savedRouting)}
           active={!!activeTurnId} saving={!!draft.routingBusy} onChange={setRouting} />
         {draft.routingError && <div role="status" className="delivery">{draft.routingError}
           {draft.retryThread && !draft.savedRouting && <button disabled={!ready || draft.routingBusy}

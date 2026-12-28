@@ -11,3 +11,7 @@ export const reviewerState = preferenceSchema.extend({
   availability: z.enum(["unknown", "supported", "restricted", "unsupported"]),
 })
 export type ReviewerState = z.infer<typeof reviewerState>
+
+export function resolveReviewer(local: Preference, global: Preference): Reviewer | null {
+  return local.choice ?? global.choice
+}

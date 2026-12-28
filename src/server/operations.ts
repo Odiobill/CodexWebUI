@@ -71,9 +71,11 @@ export function createOperations(db: DatabaseSync) {
       if (db.prepare("SELECT 1 FROM operations WHERE settledAt IS NULL LIMIT 1 OFFSET ?").get(maxOutstanding - 1)) {
         throw new HistoryError(503, "Resolve outstanding submissions before sending more")
       }
+      // A project has one new-chat draft. Its reviewer can change after a lost
+      // reply, and older hashes cannot tell us which preference was reviewed.
       if (db.prepare(`SELECT 1 FROM operations WHERE projectId=? AND settledAt IS NULL AND state='uncertain'
-          AND (threadId=? OR (originalThread IS NULL AND ? IS NULL AND fingerprint=?))`)
-        .get(projectId, threadId ?? null, threadId ?? null, fingerprint)) {
+          AND (threadId=? OR (originalThread IS NULL AND ? IS NULL))`)
+        .get(projectId, threadId ?? null, threadId ?? null)) {
         throw new HistoryError(409, "Review the previous submission in history first")
       }
       reserve.run(opId, projectId, threadId ?? null, threadId ?? null, fingerprint, generation)

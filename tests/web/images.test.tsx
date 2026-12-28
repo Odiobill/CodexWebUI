@@ -10,6 +10,8 @@ const target = { projectId: "p", threadId: "t" }
 const workspace: Workspace = {
   connection: "connected", refresh: vi.fn(), loadTurns: vi.fn(), loadThreads: vi.fn(),
   snapshot: { generation: "g", seq: 1, target, pending: [], summaries: [], partials: [], unread: [],
+    reviewer: { choice: null, revision: 0, observed: null, availability: "unknown" },
+    preferences: { reviewer: { choice: null, revision: 0 }, naming: { enabled: false, revision: 0 } },
     runtime: { generation: "g", message: "" }, warning: null, turns: { items: [], next: null }, next: {}, notices: [],
     projects: [{ id: "p", name: "Kit", path: "/test", available: true }] },
 }
@@ -79,7 +81,7 @@ it("retains a failed upload with its draft and clears it only on successful retr
   expect(input()).toHaveValue("Review")
   expect(screen.getByRole("img")).toBeVisible()
   expect((posts[0].get("image") as File).name).toBe("private.png")
-  expect(JSON.parse(String(posts[0].get("send"))).text).toBe("Review")
+  expect(JSON.parse(String(posts[0].get("send")))).toMatchObject({ text: "Review", defaultReviewerRevision: 0 })
   expect(JSON.stringify(sessionStorage)).not.toContain("private.png")
   fireEvent.click(screen.getByRole("button", { name: "Retry" }))
   await waitFor(() => expect(created).toHaveBeenCalledWith(target))
@@ -98,4 +100,25 @@ it("supports an image-only follow-up and never fetches transcript paths or remot
   expect(screen.getAllByText("Image unavailable")).toHaveLength(5)
   fireEvent.drop(input(), { dataTransfer: { files: [file("screenshot")] } })
   expect(send()).toBeEnabled()
+})
+
+it("retains the file, text and explicit intent when a reviewer check conflicts", async () => {
+  const snapshot = { ...workspace.snapshot!, reviewer: {
+    choice: "user" as const, revision: 2, observed: null, availability: "supported" as const,
+  }, preferences: { ...workspace.snapshot!.preferences!, reviewer: { choice: "auto_review" as const, revision: 3 } } }
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    if (url === "/api/turns") posts.push(init.body as FormData)
+    return Response.json({ message: "Approval reviewer changed" }, { status: 409 })
+  })
+  render(<Composer {...target} workspace={{ ...workspace, snapshot }} onCreated={vi.fn()} />)
+  fireEvent.paste(input(), { clipboardData: { files: [file("draft.png")] } })
+  fireEvent.change(input(), { target: { value: "keep me" } })
+  fireEvent.click(send())
+  await screen.findByRole("button", { name: "Retry" })
+  expect(posts).toHaveLength(1)
+  expect(JSON.parse(String(posts[0].get("send")))).toMatchObject({ reviewerRevision: 2 })
+  expect(JSON.parse(String(posts[0].get("send")))).not.toHaveProperty("defaultReviewerRevision")
+  expect(input()).toHaveValue("keep me")
+  expect(screen.getByRole("img")).toBeVisible()
+  expect(screen.getByRole("checkbox")).not.toBeChecked()
 })

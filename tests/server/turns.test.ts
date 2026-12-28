@@ -366,3 +366,75 @@ it("retains explicit policy refusals without treating every invalid parameter as
   expect((await post({ ...send(), draftReviewer: "auto_review" })).json().state).toBe("rejected")
   expect(app.turns.reviewer({ projectId, threadId: "created" }).availability).toBe("restricted")
 })
+
+it.each(["thread/resume", "thread/start", "config/read"])("refuses a changed inherited reviewer after async %s", async method => {
+  const rpc = app.runtime.current!
+  const call = rpc.call.bind(rpc)
+  vi.spyOn(rpc, "call").mockImplementation(async (m, p) => {
+    const result = await call(m, p)
+    if (m === method) app.preferences.set({ key: "reviewer", revision: 0, choice: "auto_review" })
+    return result
+  })
+  const input = method === "thread/start" ? send() : { ...send("existing"), reviewerRevision: 0 }
+  const response = await post({ ...input, defaultReviewerRevision: 0 })
+  expect(response.statusCode).toBe(409)
+  expect(count("turn/start")).toBe(0)
+  if (method === "thread/start") {
+    expect((await lookup(input.opId)).json()).toMatchObject({ state: "rejected", threadId: "created" })
+    expect((await post({ ...send("created"), reviewerRevision: 0, defaultReviewerRevision: 0 })).statusCode).toBe(409)
+    expect((await post({ ...send("created"), reviewerRevision: 0, defaultReviewerRevision: 1 })).json().state).toBe("accepted")
+    expect(count("thread/start")).toBe(1)
+    expect(calls.find(([m]) => m === "turn/start")?.[1].approvalsReviewer).toBe("auto_review")
+  }
+})
+
+it("requires reviewed inheritance after a global edit while leaving explicit choices and steering independent", async () => {
+  app.preferences.set({ key: "reviewer", revision: 0, choice: "user" })
+  expect((await post(send())).statusCode).toBe(409)
+  expect((await post(send("existing"))).statusCode).toBe(409)
+  expect(count("thread/start")).toBe(0)
+  expect((await post({ ...send(), draftReviewer: "user", defaultReviewerRevision: 1 })).statusCode).toBe(400)
+  const first = { ...send(), defaultReviewerRevision: 1 }
+  expect((await post(first)).json().state).toBe("accepted")
+  expect((await post({ ...first, defaultReviewerRevision: 2 })).statusCode).toBe(409)
+  const target = { projectId, threadId: "t" }
+  await post({ ...target, revision: 0, choice: "user" }, "/api/reviewer")
+  app.preferences.set({ key: "reviewer", revision: 1, choice: "auto_review" })
+  expect((await post({ ...send("t"), reviewerRevision: 1, defaultReviewerRevision: 2 })).statusCode).toBe(400)
+  expect((await post({ ...send("t"), reviewerRevision: 1 })).json().state).toBe("accepted")
+  expect(calls.filter(([m]) => m === "turn/start").map(([, p]) => p.approvalsReviewer)).toEqual(["user", "user"])
+  const steer = { ...send("t"), expectedTurnId: "turn-t" }
+  expect((await post({ ...steer, defaultReviewerRevision: 2 })).statusCode).toBe(400)
+  expect((await post(steer)).json().state).toBe("accepted")
+  expect(calls.find(([m]) => m === "turn/steer")?.[1]).not.toHaveProperty("approvalsReviewer")
+})
+
+it("blocks inherited overrides after a managed refusal without fallback", async () => {
+  app.preferences.set({ key: "reviewer", revision: 0, choice: "auto_review" })
+  const rpc = app.runtime.current!
+  const call = rpc.call.bind(rpc)
+  let attempts = 0
+  vi.spyOn(rpc, "call").mockImplementation(async (m, p) => {
+    if (m !== "turn/start") return call(m, p)
+    attempts++
+    throw Object.assign(new Error(), { code: -32602, category: "reviewer_restricted" })
+  })
+  expect((await post({ ...send(), defaultReviewerRevision: 1 })).json().state).toBe("rejected")
+  expect((await post({ ...send("created"), reviewerRevision: 0, defaultReviewerRevision: 1 })).statusCode).toBe(409)
+  expect(attempts).toBe(1)
+})
+
+it("requires review of unresolved first sends even if the reviewer or legacy fingerprint changes", async () => {
+  failure = "lost"
+  const first = { ...send(), defaultReviewerRevision: 0 }
+  expect((await post(first)).json().state).toBe("uncertain")
+  app.preferences.set({ key: "reviewer", revision: 0, choice: "user" })
+  expect((await post({ ...send(), defaultReviewerRevision: 1 })).statusCode).toBe(409)
+  expect((await post({ ...send(), draftReviewer: "user" })).statusCode).toBe(409)
+  const legacy = createHash("sha256").update(JSON.stringify({ text: first.text })).digest("hex")
+  db.prepare("UPDATE operations SET fingerprint=? WHERE opId=?").run(legacy, first.opId)
+  expect((await post({ ...send(), draftReviewer: "auto_review" })).statusCode).toBe(409)
+  expect((await post({ ...first, defaultReviewerRevision: undefined })).json().state).toBe("uncertain")
+  expect((await lookup(first.opId)).json().state).toBe("uncertain")
+  expect(count("thread/start")).toBe(1)
+})

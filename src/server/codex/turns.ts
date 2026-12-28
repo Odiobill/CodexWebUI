@@ -1,5 +1,5 @@
 import { createReviewers } from "../reviewers.js"
-import { observedReviewer, settingsUpdate, type Observation } from "./reviewer.js"
+import { observedReviewer, checkReviewerIntent, settingsUpdate, type Observation } from "./reviewer.js"
 import type { Preference, ReviewerState } from "../../shared/reviewer.js"
 import type { DatabaseSync } from "node:sqlite"
 import type { FastifyInstance } from "fastify"
@@ -267,8 +267,10 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
     projects.set(opId, projectId)
     let threadId = input.threadId
     let revision = input.reviewerRevision ?? 0
+    const routingFor = (local: Preference) =>
+      checkReviewerIntent(local, app.preferences.get().reviewer, input.defaultReviewerRevision)
     let initialReviewer: unknown
-    let explicitReviewer = false
+    let overridesNativeReviewer = false
     let locked = false
     let current: Work | undefined
     let steering: Work | undefined
@@ -286,6 +288,7 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
       verify(rpc)
       authorize()
       if (!threadId) {
+        routingFor({ choice: input.draftReviewer ?? null, revision: 0 })
         phase = "create"
         operations.save(opId, phase, "pending")
         sent = true
@@ -317,7 +320,7 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
         return operations.save(opId, phase, "accepted", threadId, response.turnId)
       }
       if (work.has(threadId)) throw stale()
-      if (input.threadId) preferences.check(target, revision)
+      if (input.threadId) routingFor(preferences.check(target, revision))
       else {
         phase = "start"
         await app.projects.requireProject(projectId)
@@ -357,10 +360,10 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
       verify(rpc)
       phase = "start"
       authorize()
-      const routing = preferences.check(target, revision)
+      const routing = routingFor(preferences.check(target, revision))
       const availability = reviewer(target).availability
-      explicitReviewer = !!routing.choice
-      if (routing.choice && (availability === "unsupported" || availability === "restricted")) {
+      overridesNativeReviewer = !!routing
+      if (routing && (availability === "unsupported" || availability === "restricted")) {
         throw new HistoryError(409, "Reviewer unavailable. Check your selection.")
       }
       if (choice) remember(target, choice)
@@ -369,7 +372,7 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
       sent = true
       current.approval = { startId: opId }
       const result = await rpc.call("turn/start", { ...params, ...override,
-        ...(routing.choice && { approvalsReviewer: routing.choice }) })
+        ...(routing && { approvalsReviewer: routing }) })
       const response = z.object({ turn }).parse(result).turn
       current.turnId = response.id
       confirm(current, response)
@@ -391,7 +394,7 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
       const receipt = operations.save(opId, phase, state, threadId, sent ? expectedTurnId : undefined)
       if (current) {
         if (sent && known && phase === "start" && error instanceof Error && "category" in error &&
-          error.category === "reviewer_restricted" && explicitReviewer) {
+          error.category === "reviewer_restricted" && overridesNativeReviewer) {
           blocked.set(scope(current), { rpc, reason: "restricted" })
         }
         invalidate(current)

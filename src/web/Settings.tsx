@@ -3,7 +3,7 @@ import { ownerSettingsSchema, type OwnerSettings, type PreferenceEdit } from "..
 import { resolveReviewer, type Reviewer, type ReviewerState } from "../shared/reviewer"
 import { reviewerLabel } from "./ReviewerControl"
 import { useEffect, useLayoutEffect, useRef, useState } from "react"
-import { ArrowLeft, Bell, ShieldCheck, ChevronRight, CircleHelp, Info, Package, Palette, RefreshCw, ChartNoAxesColumn } from "lucide-react"
+import { ArrowLeft, Bell, MessagesSquare, ShieldCheck, ChevronRight, CircleHelp, Info, Package, Palette, RefreshCw, ChartNoAxesColumn } from "lucide-react"
 import type { Target } from "../shared/api"
 import { sameTarget } from "../shared/events"
 import { inventorySchema, aboutSchema, type Inventory, type About } from "../shared/installation"
@@ -14,6 +14,7 @@ import type { UsageController } from "./useUsage"
 
 const sections = {
   appearance: ["Appearance", Palette], permissions: ["Permissions", ShieldCheck],
+  conversations: ["Conversations", MessagesSquare],
   notifications: ["Notifications", Bell],
   subscription: ["Subscription", ChartNoAxesColumn],
   plugins: ["Installed plugins", Package], about: ["About", Info],
@@ -162,8 +163,53 @@ export function Permissions({ settings, current, save, offline }: PermissionProp
   </>
 }
 
+function Conversations({ naming, available, offline, save }: Pick<PermissionProps, "offline" | "save"> & {
+  naming?: OwnerSettings["naming"]
+  available: boolean
+}) {
+  const [saving, setSaving] = useState(false)
+  const [failed, setFailed] = useState(false)
+  async function toggle() {
+    if (!naming || saving || offline || (!available && !naming.enabled)) return
+    setSaving(true)
+    setFailed(false)
+    try { await save({ key: "naming", revision: naming.revision, enabled: !naming.enabled }) }
+    catch { setFailed(true) }
+    finally { setSaving(false) }
+  }
+  return <>
+    <label className="row"><strong className="fill">Automatically name new conversations</strong>
+      <input type="checkbox" checked={!!naming?.enabled} aria-describedby="naming-info"
+        disabled={offline || saving || !naming || (!available && !naming.enabled)} onChange={() => void toggle()} />
+    </label>
+    <div id="naming-info">
+      <p>When you turn this on, Codex can name a new Web UI conversation once during its first three successful exchanges.
+        This applies across devices. Existing conversations and names you choose stay unchanged.</p>
+      <p>Using conversation context to generate titles may incur additional subscription usage.</p>
+      {offline || !naming ? <p>Reconnect to change this setting.</p>
+        : !available && <p>Title generation is unavailable because this Codex connection hasn’t been verified for it.</p>}
+    </div>
+    {saving && <p role="status">Saving…</p>}
+    {failed && <p role="alert">Could not confirm the change. Review the current setting before trying again.</p>}
+    <label className="row"><strong className="fill">Prompt predictions</strong>
+      <input type="checkbox" disabled checked={false} aria-describedby="prediction-info" />
+    </label>
+    <p id="prediction-info">Off. The connected Codex version doesn’t support prompt predictions.</p>
+  </>
+}
+
 export function Settings(props: Props) {
   const { section, mobile, workspace, usage, select, back, close, theme, appearance } = props
+  async function savePreference(edit: PreferenceEdit) {
+    try {
+      ownerSettingsSchema.parse(await request("/api/preferences", {
+        method: "POST", body: JSON.stringify(edit), signal: AbortSignal.timeout(15000),
+      }))
+    } catch (error) {
+      workspace.refresh()
+      throw error
+    }
+  }
   const heading = useRef<HTMLHeadingElement>(null)
   const detail = section ?? (mobile ? null : "appearance")
   useLayoutEffect(() => { heading.current?.focus() }, [detail, mobile])
@@ -193,17 +239,11 @@ export function Settings(props: Props) {
         </>}
         {detail === "permissions" && (workspace.snapshot?.preferences
           ? <Permissions settings={workspace.snapshot.preferences} current={props.current}
-              offline={workspace.connection !== "connected"} save={async edit => {
-                try {
-                  ownerSettingsSchema.parse(await request("/api/preferences", {
-                    method: "POST", body: JSON.stringify(edit), signal: AbortSignal.timeout(15000),
-                  }))
-                } catch (error) {
-                  workspace.refresh()
-                  throw error
-                }
-              }} />
+              offline={workspace.connection !== "connected"} save={savePreference} />
           : <p role="status">Approval preferences unavailable. Reconnect to refresh.</p>)}
+        {detail === "conversations" && <Conversations naming={workspace.snapshot?.preferences?.naming}
+          available={!!workspace.snapshot?.titlesAvailable && !!workspace.snapshot.runtime.generation}
+          offline={workspace.connection !== "connected"} save={savePreference} />}
         {detail === "notifications" && <NotificationSettings />}
         {detail === "subscription" && <>
           <UsageDetails controller={usage} />

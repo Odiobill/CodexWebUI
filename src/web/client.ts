@@ -1,5 +1,6 @@
 import type { AgentStop } from "../shared/agents"
-import type { Failure } from "../shared/api"
+import { titleResult, type TitleResult } from "../shared/names"
+import type { Failure, Target } from "../shared/api"
 
 let csrfToken: string | undefined
 export function setNonce(token?: string) { csrfToken = token }
@@ -29,4 +30,18 @@ export const message = (error: unknown) => error instanceof ApiError ? error.mes
 
 export function stopAgent(input: AgentStop): Promise<void> {
   return request("/api/agents/stop", { method: "POST", body: JSON.stringify(input) })
+}
+
+export async function suggestTitle({ projectId, threadId }: Target, expectedName: string | null,
+  requestId: string, signal: AbortSignal): Promise<TitleResult> {
+  return titleResult.parse(await request("/api/threads/suggest-title", {
+    method: "POST", body: JSON.stringify({ projectId, threadId, expectedName, requestId }),
+    signal: AbortSignal.any([signal, AbortSignal.timeout(20000)]),
+  }))
+}
+
+export function cancelTitle({ projectId, threadId }: Target, requestId: string): Promise<void> {
+  return request("/api/threads/cancel-title", {
+    method: "POST", body: JSON.stringify({ projectId, threadId, requestId }), signal: AbortSignal.timeout(15000),
+  })
 }

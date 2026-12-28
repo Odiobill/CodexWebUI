@@ -933,3 +933,16 @@ it("shows that a next-turn override leaves current work unchanged", async () => 
   await open(/Existing/)
   expect(screen.getByText(/Current turn unchanged/)).toBeVisible()
 })
+
+it("leaves Tab navigation unchanged and keeps generation out of unsent drafts", async () => {
+  data.titlesAvailable = true
+  render(<App />)
+  await open()
+  type("Draft")
+  input().focus()
+  await userEvent.tab()
+  expect(input()).not.toHaveFocus()
+  expect(input()).toHaveValue("Draft")
+  expect(screen.queryByLabelText("Rename conversation")).toBeNull()
+  expect(posts).toHaveLength(0)
+})

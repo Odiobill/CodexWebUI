@@ -133,6 +133,7 @@ it("validates the last selection after a stale link and falls back to the choose
   render(<App />)
   expect(await screen.findByRole("heading", { name: "Choose a project" })).toBeVisible()
   expect(localStorage.getItem("selection")).toBeNull()
+  await waitFor(() => expect(main().getByRole("button", { name: "Gateway" })).toBeEnabled())
   fireEvent.click(main().getByRole("button", { name: "Gateway" }))
   expect(await screen.findByRole("heading", { name: "New chat" })).toBeVisible()
   expect(localStorage.getItem("selection")).toBeNull()
@@ -563,13 +564,13 @@ it("retains a competing edit and requires explicit overwrite of the latest title
   fireEvent.keyDown(input, { key: "Enter", isComposing: true })
   expect(requests.some(r => r.url.endsWith("/rename"))).toBe(false)
   fireEvent.keyDown(input, { key: "Enter" })
-  await button("Save my title")
+  await button("Save over newer name")
   expect(input).toHaveValue("Mine")
   fireEvent.keyDown(input, { key: "Enter" })
   expect(requests.filter(r => r.url.endsWith("/rename"))).toHaveLength(1)
-  await click("Save my title")
+  await click("Save over newer name")
   await screen.findByText("Later")
-  await click("Save my title")
+  await click("Save over newer name")
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
   expect(requests.filter(r => r.url.endsWith("/rename")).at(-1)?.body)
     .toEqual({ ...target, name: "Mine", expectedName: "Later" })
@@ -612,11 +613,11 @@ it("requires review even if the native name changes back and returns focus on ca
   change(8, "Other preview", null)
   expect(await button("Save")).toBeEnabled()
   change(9, "Remote", "Remote")
-  await button("Save my title")
+  await button("Save over newer name")
   change(10, "Other preview", null)
   fireEvent.keyDown(input, { key: "Enter" })
   expect(requests.some(r => r.url.endsWith("/rename"))).toBe(false)
-  await click("Keep current")
+  await click("Cancel")
   expect(pencil).toHaveFocus()
   await click("Rename conversation")
   fireEvent(screen.getByRole("dialog"), new Event("cancel", { cancelable: true }))
@@ -640,12 +641,12 @@ it("preserves the edit and rechecks uncertain delivery without replay", async ()
   await screen.findByText(/Delivery uncertain/)
   await screen.findByRole("heading", { name: "Updated" })
   act(() => sockets[0].close())
-  expect(await button("Save my title")).toBeDisabled()
+  expect(await button("Save over newer name")).toBeDisabled()
   data.selectedName = { ...target, title: "Reconnected", nativeName: "Reconnected" }
   act(() => window.dispatchEvent(new Event("online")))
   await screen.findByRole("heading", { name: "Reconnected" })
   expect(sockets).toHaveLength(2)
-  expect(await button("Save my title")).toBeEnabled()
+  expect(await button("Save over newer name")).toBeEnabled()
   expect(screen.getByDisplayValue("Mine")).toBeVisible()
   expect(requests.filter(r => r.url.endsWith("/rename"))).toHaveLength(1)
 })
@@ -786,4 +787,57 @@ it("skips the phone list on desktop browser Back after widening a detail", async
   act(() => resize())
   history.back()
   await waitFor(() => expect(screen.queryByRole("region", { name: "Settings" })).toBeNull())
+})
+
+it("allows manual generation without automation and cancels on Escape", async () => {
+  history.replaceState(null, "", link)
+  data.selectedName = { ...target, title: "Backups", nativeName: null }
+  data.titlesAvailable = true
+  data.summaries = []
+  data.turns.items = [{ id: "done", state: "completed", items: [] }]
+  const late = Promise.withResolvers<Response>()
+  handle = url => url.endsWith("/suggest-title") ? late.promise : url.endsWith("/cancel-title") ? empty() : undefined
+  render(<App />)
+  await click("Rename conversation")
+  await click("Generate title")
+  const job = requests.find(r => r.url.endsWith("/suggest-title"))!
+  expect(job.body).toEqual({ ...target, expectedName: null, requestId: expect.any(String) })
+  expect(job.csrf).toBe("secret")
+  fireEvent(screen.getByRole("dialog"), new Event("cancel", { cancelable: true }))
+  expect(requests.find(r => r.url.endsWith("/cancel-title"))?.body).toEqual({ ...target, requestId: job.body.requestId })
+  await act(async () => late.resolve(Response.json({ status: "suggested", title: "Late reply" })))
+  expect(screen.queryByRole("dialog")).toBeNull()
+  expect(requests.some(r => r.url.endsWith("/rename"))).toBe(false)
+})
+
+it.each(["unavailable", "busy", "failed"])("keeps plain rename available when generation is %s", async reason => {
+  history.replaceState(null, "", link)
+  data.selectedName = { ...target, title: "Backups", nativeName: null }
+  data.titlesAvailable = reason !== "unavailable"
+  data.summaries = []
+  data.turns.items = [{ id: "turn", state: reason === "busy" ? "inProgress" : "failed", items: [] }]
+  render(<App />)
+  await click("Rename conversation")
+  expect(await button("Generate title")).toBeDisabled()
+  expect(within(screen.getByRole("dialog")).getByText(reason === "failed" ? /successful/ : new RegExp(reason, "i"))).toBeVisible()
+  expect(await button("Save")).toBeEnabled()
+})
+
+it("keeps a live rename newer than a delayed conflict response", async () => {
+  history.replaceState(null, "", link)
+  data.selectedName = { ...target, title: "Backups", nativeName: null }
+  const late = Promise.withResolvers<Response>()
+  handle = url => url.endsWith("/threads/rename") ? late.promise : undefined
+  render(<App />)
+  await click("Rename conversation")
+  fireEvent.change(screen.getByDisplayValue("Backups"), { target: { value: "Mine" } })
+  await click("Save")
+  act(() => sockets[0].emit({ generation: "g", seq: 8, change: { type: "name",
+    value: { ...target, title: "Latest", nativeName: "Latest" } } }))
+  await act(async () => late.resolve(Response.json({ status: "conflict",
+    current: { ...target, title: "Earlier", nativeName: "Earlier" } })))
+  expect(within(screen.getByRole("dialog")).getByText("Latest")).toBeVisible()
+  expect(screen.getByDisplayValue("Mine")).toBeVisible()
+  await click("Use newer name")
+  expect(screen.getByDisplayValue("Latest")).toBeVisible()
 })

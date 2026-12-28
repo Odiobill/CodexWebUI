@@ -155,3 +155,38 @@ it("keeps muted controls, unavailable Boop and tab sync silent until explicit Pr
   cleanup()
   closeSounds()
 })
+
+it("keeps predictions off and allows withdrawing unavailable naming across devices", async () => {
+  const page = settings("conversations")
+  const workspace = page.props.workspace as Workspace
+  const snapshot = workspace.snapshot!
+  snapshot.preferences = { reviewer: { choice: null, revision: 1 }, naming: { enabled: false, revision: 3 } }
+  const edits: unknown[] = []
+  vi.stubGlobal("fetch", async (path: string, init: RequestInit) => {
+    edits.push([path, JSON.parse(String(init.body))])
+    return Response.json(snapshot.preferences)
+  })
+  const view = render(page)
+  expect(Array.from(screen.getByRole("navigation").children, el => el.textContent)).toEqual([
+    "Appearance", "Permissions", "Conversations", "Notifications", "Subscription", "Installed plugins", "About",
+  ])
+  const automatic = screen.getByLabelText("Automatically name new conversations")
+  const predictions = screen.getByLabelText("Prompt predictions")
+  expect(predictions).not.toBeChecked()
+  expect(predictions).toBeDisabled()
+  expect(automatic).toBeDisabled()
+  expect(screen.getByText(/first three successful exchanges/)).toBeVisible()
+  expect(screen.getByText(/additional subscription usage/)).toBeVisible()
+  snapshot.titlesAvailable = true
+  view.rerender(<Settings {...page.props} />)
+  fireEvent.click(automatic)
+  await vi.waitFor(() => expect(automatic).toBeEnabled())
+  expect(edits).toEqual([["/api/preferences", { key: "naming", revision: 3, enabled: true }]])
+  snapshot.titlesAvailable = false
+  snapshot.preferences.naming = { enabled: true, revision: 4 }
+  view.rerender(<Settings {...page.props} />)
+  expect(automatic).toBeChecked()
+  fireEvent.click(automatic)
+  await vi.waitFor(() => expect(automatic).toBeEnabled())
+  expect(edits[1]).toEqual(["/api/preferences", { key: "naming", revision: 4, enabled: false }])
+})

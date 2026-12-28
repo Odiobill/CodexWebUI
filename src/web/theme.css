@@ -399,3 +399,8 @@ dialog.preview-card.expanded { position: fixed; inset: 0; width: 100%; height: 1
 .notification-settings input { accent-color: var(--a); width: 18px; height: 18px; flex-shrink: 0 }
 .notification-settings input[type=range] { flex: 1; min-width: 0; height: 42px }
 .notification-settings fieldset:disabled label { color: var(--sub) }
+
+.settings-content > label.row:has(input[type=checkbox]) { min-height: 44px; border-top: 1px solid var(--edge) }
+.settings-content > label.row input[type=checkbox] { accent-color: var(--a); width: 18px; height: 18px; flex-shrink: 0 }
+.title-tools { flex-wrap: wrap; gap: 4px; color: var(--a) }
+.title-note { margin-top: 6px; color: var(--sub); font-size: 13px }

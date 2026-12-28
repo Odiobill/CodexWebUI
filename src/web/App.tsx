@@ -117,6 +117,8 @@ function WorkspaceView({ theme, appearance, logout, error }: Props) {
   }, [target, invalid, project?.available, renaming])
   const latest = verified && snapshot.turns.items[0]
   const activeTurnId = latest && latest.state === "inProgress" ? latest.id : undefined
+  const titleBusy = verified && (activeTurnId || (summary && (summary.state === "active" || summary.state === "waiting")) ||
+    snapshot.pending.some(p => sameTarget(p, target)) || snapshot.activity?.some(a => sameTarget(a.target, target) && a.agents.length))
   // Selecting a result refreshes the first sidebar page. Older conversations
   // may only have a title in the search result or the previous sidebar page.
   const previous = picked && target && sameTarget(picked.target, target) ? picked.title : undefined
@@ -309,6 +311,10 @@ function WorkspaceView({ theme, appearance, logout, error }: Props) {
         onDraft={id => open(id)} onCreated={next => open(next.projectId, next.threadId)} />
     </main>
     {renaming && target && sameTarget(renaming, target) && <RenameConversation value={metadata ?? renaming}
+      titlesAvailable={!!snapshot?.titlesAvailable}
+      source={latest ? latest.id : undefined}
+      generationBlocked={titleBusy ? "This conversation is busy. Wait for work to finish."
+        : !latest || latest.state !== "completed" ? "The latest exchange must be successful to generate a title." : undefined}
       ready={ready && !!metadata && !!project?.available} close={() => { setRenaming(undefined); pencil.current?.focus() }} refresh={workspace.refresh} />}
     {dialog !== undefined && <ProjectDialog project={dialog ?? undefined} enabled={online}
       close={() => setDialog(undefined)} saved={id => {

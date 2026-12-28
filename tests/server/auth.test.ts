@@ -193,3 +193,19 @@ it("limits failed logins to five per minute and recovers", async () => {
   vi.setSystemTime(start + 60000)
   expect((await login()).statusCode).toBe(200)
 })
+
+it("isolates only the content-free preview bootstrap and keeps application restrictions", async () => {
+  const shell = await app.inject({ url: "/preview-shell" })
+  expect(shell.statusCode).toBe(200)
+  expect(shell.headers["cache-control"]).toBe("no-store")
+  expect(shell.headers["referrer-policy"]).toBe("no-referrer")
+  expect(shell.headers["x-content-type-options"]).toBe("nosniff")
+  expect(shell.headers["permissions-policy"]).toContain("camera=()")
+  const csp = shell.headers["content-security-policy"]
+  for (const rule of ["default-src 'none'", "sandbox allow-scripts", "frame-ancestors 'self'", "form-action 'none'",
+    "connect-src 'none'", "worker-src 'none'", "frame-src 'none'", "base-uri 'none'"]) expect(csp).toContain(rule)
+  expect(csp).not.toContain("allow-same-origin")
+  const policy = (await app.inject({ url: "/ready" })).headers["content-security-policy"]
+  expect(policy).toContain("frame-ancestors 'none'")
+  expect(policy).not.toContain("unsafe-inline")
+})

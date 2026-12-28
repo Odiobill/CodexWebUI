@@ -1,3 +1,5 @@
+import { parsePreviews, type PreviewBlock, type PreviewRequest } from "../shared/preview"
+import { PreviewCard, PreviewScope } from "./Preview"
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from "react"
 import Markdown, { type Components } from "react-markdown"
 import remarkGfm from "remark-gfm"
@@ -53,7 +55,19 @@ export function CopyButton({ label, text }: { label: string; text: string }) {
   </button>
 }
 
+type Message = Omit<PreviewRequest, "occurrence"> & { final: boolean }
+const references = createContext<{ blocks: PreviewBlock[]; message?: Message }>({ blocks: [] })
 const components: Components = {
+  p: ({ node, children }) => {
+    const { blocks, message } = useContext(references)
+    const controller = useContext(PreviewScope)
+    const block = blocks.find(b => b.start === node?.position?.start.offset && b.end === node.position?.end.offset)
+    if (!block) return <p>{children}</p>
+    if (!block.marker) return <p>Preview unavailable in this client</p>
+    if (!controller || !message?.final) return <p>Preview available after the turn finishes.</p>
+    const { final, ...target } = message
+    return <PreviewCard input={{ ...target, occurrence: block.occurrence }} marker={block.marker} controller={controller} />
+  },
   table: MarkdownTable,
   img: () => null,
   a: ({ href, children }) => href ? <a href={href} target="_blank" rel="noopener noreferrer">{children}</a> : <>{children}</>,
@@ -78,8 +92,8 @@ function safeUrl(url: string, attribute: string) {
   } catch { return "" }
 }
 
-export function AssistantMarkdown({ text }: { text: string }) {
-  return <source.Provider value={text}>
+export function AssistantMarkdown({ text, message }: { text: string; message?: Message }) {
+  return <references.Provider value={{ blocks: parsePreviews(text), message }}><source.Provider value={text}>
     <Markdown skipHtml components={components} remarkPlugins={plugins} urlTransform={safeUrl}>{text}</Markdown>
-  </source.Provider>
+  </source.Provider></references.Provider>
 }

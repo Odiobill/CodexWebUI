@@ -1,3 +1,4 @@
+import { installPreviewShell } from "./preview-shell.js"
 import { readdir, readFile } from "node:fs/promises"
 import { resolve } from "node:path"
 import type { DatabaseSync } from "node:sqlite"
@@ -22,6 +23,7 @@ export function buildApp(config: Config, db: DatabaseSync, options: {
 } = {}): FastifyInstance {
   const app = Fastify()
   installAuth(app, db, config)
+  installPreviewShell(app)
   installProjects(app, db, id => app.turns.busy(id) || !!options.busy?.(id))
   const runtime = new Runtime(config)
   app.decorate("runtime", runtime)

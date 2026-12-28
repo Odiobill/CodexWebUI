@@ -191,9 +191,18 @@ function subscribe(render: (state: State) => void) {
 
   const offline = () => disconnected()
   const foreground = () => { if (!document.hidden) void refresh() }
+  // Moving focus between a sandboxed preview and its own controls is not
+  // a tab foreground transition. A visibility change still revalidates the session.
+  let insideFrame = false
+  const blur = () => { insideFrame = document.activeElement?.matches(".preview-card iframe") ?? false }
+  const focus = () => {
+    if (!insideFrame) void refresh()
+    insideFrame = false
+  }
+  window.addEventListener("blur", blur)
   window.addEventListener("offline", offline)
   window.addEventListener("online", refresh)
-  window.addEventListener("focus", refresh)
+  window.addEventListener("focus", focus)
   document.addEventListener("visibilitychange", foreground)
   return {
     select(next?: Target) { target = next; void refresh() },
@@ -204,7 +213,8 @@ function subscribe(render: (state: State) => void) {
       disconnected()
       window.removeEventListener("offline", offline)
       window.removeEventListener("online", refresh)
-      window.removeEventListener("focus", refresh)
+      window.removeEventListener("blur", blur)
+      window.removeEventListener("focus", focus)
       document.removeEventListener("visibilitychange", foreground)
     },
   }

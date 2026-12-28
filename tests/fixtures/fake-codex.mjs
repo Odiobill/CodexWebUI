@@ -123,7 +123,7 @@ for await (const line of input) {
   } else if (thread && method === "thread/turns/list") {
     respond({ data: [{ id: "preview", status: "completed", items: [
       { type: "userMessage", id: "prompt", content: [{ type: "text", text: thread.preview }] },
-      { type: "agentMessage", id: "answer", text: [
+      { type: "agentMessage", id: "answer", text: existsSync(process.argv[1] + ".preview") ? readFileSync(process.argv[1] + ".preview", "utf8") : [
         "Added a private preview to the backup script.", "", "```bash", "$ ./backup.sh --dry-run",
         "Would delete db-2026-11-18.sql.gz", "Would delete db-2026-11-19.sql.gz", "2 files · 148 MB · Nothing deleted", "```",
       ].join("\n") },

@@ -1,4 +1,5 @@
 import { Component, memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react"
+import { PreviewScope, usePreview } from "./Preview"
 import { AssistantMarkdown, CopyButton } from "./AssistantMarkdown"
 import { LoaderCircle, Terminal } from "lucide-react"
 import { imageBytes, type Item, type Target } from "../shared/api"
@@ -28,12 +29,12 @@ const HistoryImage = memo(function HistoryImage({ url }: { url: string | null })
   return <img alt="Attached image" width={320} height={200} src={url} onError={() => setFailed(url)} />
 })
 
-const TranscriptItem = memo(function TranscriptItem({ item }: { item: Item }) {
+const TranscriptItem = memo(function TranscriptItem({ item, target, turnId, final }: { item: Item; target: Target; turnId: string; final: boolean }) {
   if (item.type === "userMessage") return <div className="user">
     {item.images?.map((url, i) => <HistoryImage key={i} url={url} />)}
     {item.text}
   </div>
-  if (item.type === "agentMessage") return <AssistantMarkdown text={item.text} />
+  if (item.type === "agentMessage") return <AssistantMarkdown text={item.text} message={{ projectId: target.projectId, threadId: target.threadId, itemId: item.id, turnId, final }} />
   const description = <>{item.text || activityLabel(item.type)}{item.status && " · " + activityLabel(item.status)}
     {item.exitCode != null && " · Exit " + item.exitCode}</>
   return item.output ? <details className="activity">
@@ -43,14 +44,14 @@ const TranscriptItem = memo(function TranscriptItem({ item }: { item: Item }) {
 
 const states = { completed: "Completed", inProgress: "Working…", failed: "Failed", interrupted: "Interrupted", unknown: "Status unknown" }
 
-function TurnContent({ turn, waiting, refresh }: { turn: LiveTurn; waiting: boolean; refresh(): void }) {
+function TurnContent({ target, turn, waiting, refresh }: { target: Target; turn: LiveTurn; waiting: boolean; refresh(): void }) {
   const working = turn.state === "inProgress"
   const failed = !working && turn.state !== "completed"
   return <>
     {turn.items.map((item, index) => <div key={item.id}>
       {item.type !== "userMessage" && (!index || turn.items[index - 1].type === "userMessage") &&
         <div className="row by"><Logo />Codex</div>}
-      <TranscriptItem item={item} />
+      <TranscriptItem item={item} target={target} turnId={turn.id} final={!working && turn.state !== "unknown"} />
     </div>)}
     <div className={"row activity " + (failed ? "failed" : waiting ? "waiting" : "")}>
       {working && !waiting && <LoaderCircle className="working" size={16} />}
@@ -139,10 +140,12 @@ class TranscriptAnchor extends Component<AnchorProps, {}, Anchor | null> {
 function Transcript({ workspace, target, snapshot, covered }: ConversationProps & { snapshot: Snapshot }) {
   const { turns, runtime } = snapshot
   const online = workspace.connection === "connected"
+  const preview = usePreview(!covered && online && !!runtime.generation &&
+    snapshot.projects.some(p => p.id === target.projectId && p.available), runtime.generation)
   const pending = snapshot.pending.filter(p => sameTarget(p, target) && p.generation === runtime.generation)
   const notices = snapshot.notices.filter(n => sameTarget(n.target, target))
   const unread = unreadTurnId(snapshot, target)
-  const marker = online && !covered && turns.items.some(t => t.id === unread && t.state === "completed") ? unread : undefined
+  const marker = online && !covered && !preview.expanded && turns.items.some(t => t.id === unread && t.state === "completed") ? unread : undefined
   const read = useReadMarker(target, marker)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState("")
@@ -186,7 +189,7 @@ function Transcript({ workspace, target, snapshot, covered }: ConversationProps 
     const fileSummary = p.kind === "file" ? turns.items.find(turn => turn.id === p.turnId)?.items
       .find(item => item.type === "fileChange" && item.id === p.scope.itemId)?.text : undefined
     return <fieldset key={p.token} id={"request-" + p.token} tabIndex={-1} className="inline-request" disabled={!online || covered}>
-      <RequestForm enabled={online && !covered} request={p} onAnswer={answer} fileSummary={fileSummary} />
+      <RequestForm enabled={online && !covered && !preview.expanded} request={p} onAnswer={answer} fileSummary={fileSummary} />
     </fieldset>
   }
 
@@ -205,7 +208,7 @@ function Transcript({ workspace, target, snapshot, covered }: ConversationProps 
       {turns.items.toReversed().map(turn => {
         const questions = pending.filter(p => p.turnId === turn.id)
         return <section key={turn.id}>
-          <TurnContent turn={turn} waiting={!!questions.length} refresh={workspace.refresh} />
+          <TurnContent target={target} turn={turn} waiting={!!questions.length} refresh={workspace.refresh} />
           {turn.id === marker && <div ref={read} className="result-end" />}
           {notices.filter(n => n.turnId === turn.id).map(detail)}
           {questions.map(prompt)}
@@ -219,6 +222,6 @@ function Transcript({ workspace, target, snapshot, covered }: ConversationProps 
   return <TranscriptAnchor article={article} notices={snapshot.notices}
     stream={pending.length && !following.current && !anchor.current ? turns.items : undefined}>
     <WarningBanner notices={notices} workspace={workspace} />
-    {transcript}
+    <PreviewScope.Provider value={preview}>{transcript}</PreviewScope.Provider>
   </TranscriptAnchor>
 }

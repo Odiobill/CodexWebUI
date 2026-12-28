@@ -17,6 +17,7 @@ export interface Fixture {
   app: ReturnType<typeof buildApp>
   password: string
   projectId: string
+  collected: string[]
   offline(value: boolean): void
   restartAfterLostReceipt(): Promise<void>
   close(): Promise<void>
@@ -73,6 +74,8 @@ export async function startFixture(): Promise<Fixture> {
     const password = "browser-fixture"
     db.prepare("INSERT INTO owner VALUES (1, ?)").run(await hash(password))
     app = buildApp(config, db, { runtime: true })
+    const collected: string[] = []
+    app.all("/collector", async request => { collected.push(request.method); return "collected" })
     const session = app.projects.forSession("fixture")
     const project = await session.register("Gateway " + "extended-".repeat(10), await session.preview(cwd, false))
     await app.listen({ host, port: 0 })
@@ -87,7 +90,7 @@ export async function startFixture(): Promise<Fixture> {
       await app.listen({ host, port: 0 })
       port = (app.server.address() as AddressInfo).port
     }
-    return { origin, root, get app() { return app! }, password, projectId: project.id, offline, restartAfterLostReceipt, close }
+    return { origin, root, collected, get app() { return app! }, password, projectId: project.id, offline, restartAfterLostReceipt, close }
   } catch (error) {
     await close()
     throw error

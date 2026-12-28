@@ -34,3 +34,7 @@ Tests use synthetic Codex responses and temporary state. The browser suite uses 
 [MIT](LICENSE). The interactive mockup includes [Lucide](https://lucide.dev/) icons and their license notices.
 
 Inspired by [Codex CLI UI](https://github.com/cruzyjapan/Codex-CLI-UI). This is an independent project with no affiliation with OpenAI.
+
+## Optional interactive previews
+
+An assistant can attach a self-contained HTML revision to a conversation. Read the text first and open only previews you trust. Scripts can run and the frame can navigate itself. The [optional visualization skill](skills/codex-web-ui-visualizations/SKILL.md) helps produce compatible revisions. Rendering requires no skill installation. See [preview operations](docs/operations.md#interactive-previews) for installation, limitations and retention.

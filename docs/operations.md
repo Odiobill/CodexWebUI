@@ -159,3 +159,21 @@ After automated tests pass, use an authorized staging host, disposable directori
 4. **Devices.** Install and launch on a phone and desktop. Check long output, touch navigation, keyboard focus, Enter, Shift+Enter, composition input, camera, paste, image upload and narrow-screen layout. Confirm reconnect preserves an open draft and offline reload exposes no conversation.
 5. **Access and recovery.** Verify proxy-only reachability, a failed cross-origin write and WebSocket upgrade, harmless rendering of hostile Markdown, and a 429 after five failed login attempts in a minute. Check sign-out, expiry, SSH revocation and password reset with two open devices. Confirm work continues after SSH logout. Reboot the idle staging host, confirm startup before SSH login and rehearse rollback.
 6. **Optional integrations.** Predictions remain disabled in production. Check that absent suggestions never block typing. Inspect the installed CLI's experimental prediction schema and test a real request with an eligible account. Enable predictions only if the schema is supported and you observe an editable suggestion that can be inserted without sending. Otherwise retain the plain composer and record the omission. Check real third-party plugin handoffs separately. Keep plugin upgrades and external assignments outside this procedure.
+
+## Interactive previews
+
+The Web UI recognizes finalized assistant references without installing anything. For optional authoring support, review the bundled skill and helper. From a reviewed checkout, install a private copy for the CLI user on Linux with Node.js 24. Choose an unused destination.
+
+~~~sh
+mkdir -p "$HOME/.agents/skills"
+dest="$HOME/.agents/skills/codex-web-ui-visualizations"
+mkdir -m 700 "$dest" && cp -R skills/codex-web-ui-visualizations/. "$dest/"
+~~~
+
+Start a fresh CLI session to discover the skill. To remove it, move that directory outside the skills search path to an unused private location, then start a fresh session. No service or CLI configuration changes are required.
+
+The helper writes one exclusive revision under `.local/visualizations/<thread-id>/` in the registered working directory. Before use, exclude `/.local/visualizations/` from Git through the project’s local Git exclude file and exclude it from web publishing, synchronization and exported assets. Check existing tracking separately. The helper does not edit ignore rules. Each file is limited to 5 MiB. The owner monitors disk use and manages retention. Removing a registration revokes Web UI access and leaves files in place. Removing a revision makes its old card unavailable.
+
+Use only self-contained UTF-8 HTML with embedded styles, scripts, SVG, Canvas and data images. Keep icon licenses with redistributed icons. A digest checks the bytes, without establishing author trust. Scripts in the opaque frame can consume resources and navigate the frame itself. Ordinary network resources, nested frames, forms, parent access and popups are blocked. Only open trusted content. Never rely on complete network isolation. When the parent thread or directory cannot be verified, use text alone.
+
+A disposable CLI 0.172.0 check used a signed-out temporary home, a loopback synthetic model and the ordinary read-only shell tool. The shell’s `CODEX_THREAD_ID` and working directory matched the native thread and disposable project both after creation and after resuming in a fresh App Server process. Repeat this check on staging when changing CLI versions. A delegated child’s identity cannot stand in for its parent.

@@ -1,0 +1,81 @@
+import type { FastifyInstance } from "fastify"
+import { z } from "zod"
+import type { Target } from "../../shared/api.js"
+import type { NameState, RenameInput, RenameResult } from "../../shared/names.js"
+import { HistoryError } from "./history.js"
+import type { Rpc } from "./transport.js"
+
+export function createNames(app: FastifyInstance) {
+  // A timeout ends the HTTP wait, never the fence around a dispatched native write.
+  const queues = new Map<string, { tail: Promise<void>, count: number }>()
+  const refreshing = new Map<string, { dirty: boolean }>()
+  const current = (rpc: Rpc) => {
+    if (rpc !== app.runtime.current) throw new HistoryError(503, "Codex reconnected. Check the title.")
+  }
+  function publish(value: NameState) {
+    app.live.publish({ type: "name", value })
+  }
+
+  async function refresh(rpc: Rpc, threadId: string) {
+    const key = rpc.generation + ":" + threadId
+    const existing = refreshing.get(key)
+    if (existing) { existing.dirty = true; return }
+    if (refreshing.size >= 32) return
+    const state = { dirty: true }
+    refreshing.set(key, state)
+    try {
+      while (state.dirty && app.runtime.current === rpc) {
+        state.dirty = false
+        const target = await app.history.locate(threadId, rpc, app.projects.list())
+        if (!target) return
+        const value = await app.history.readName(target, rpc)
+        if (!state.dirty && app.runtime.current === rpc) publish(value)
+      }
+    } finally { refreshing.delete(key) }
+  }
+  app.runtime.onFrame((frame, rpc) => {
+    if (frame.kind !== "notification" || frame.method !== "thread/name/updated" || rpc !== app.runtime.current) return
+    const parsed = z.object({ threadId: z.string().min(1) }).safeParse(frame.params)
+    if (parsed.success) void refresh(rpc, parsed.data.threadId).catch(() => { /* reconcile on next snapshot */ })
+  })
+
+  async function save(input: RenameInput, valid: () => boolean): Promise<RenameResult> {
+    const rpc = app.runtime.current
+    if (!rpc) throw new HistoryError(503, "Codex is offline.")
+    const { projectId, threadId, name, expectedName } = input
+    const target = { projectId, threadId }
+    const key = rpc.generation + ":" + threadId
+    const queue = queues.get(key) ?? { tail: Promise.resolve(), count: 0 }
+    if (queue.count >= 8 || queues.size >= 32) throw new HistoryError(409, "Rename busy. Check the title.")
+    queues.set(key, queue)
+    queue.count++
+    let expired = false
+    const operation = queue.tail.then(async (): Promise<RenameResult> => {
+      current(rpc)
+      const before = await app.history.readName(target, rpc)
+      current(rpc)
+      if (!valid() || expired) throw new HistoryError(409, "Rename expired.")
+      if (before.nativeName === name) return { status: "saved", current: before }
+      if (before.nativeName !== expectedName) return { status: "conflict", current: before }
+      let uncertain = false
+      try { await rpc.call("thread/name/set", { threadId, name }) }
+      catch { uncertain = true }
+      if (app.runtime.current !== rpc) return { status: "uncertain" }
+      const value = await app.history.readName(target, rpc).catch(() => undefined)
+      if (!value || app.runtime.current !== rpc) return { status: "uncertain" }
+      const pending = refreshing.get(key)
+      if (pending) pending.dirty = true
+      publish(value)
+      return { status: uncertain || value.nativeName !== name ? "uncertain" : "saved", current: value }
+    })
+    function done() { if (--queue.count === 0) queues.delete(key) }
+    queue.tail = operation.then(done, done)
+    let timer: NodeJS.Timeout | undefined
+    try {
+      return await Promise.race([operation, new Promise<RenameResult>(resolve => {
+        timer = setTimeout(() => { expired = true; resolve({ status: "uncertain" }) }, 10000)
+      })])
+    } finally { clearTimeout(timer) }
+  }
+  return { read: (target: Target) => app.history.readName(target), save }
+}

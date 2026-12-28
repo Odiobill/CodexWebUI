@@ -1,3 +1,4 @@
+import type { NameState } from "../shared/names.js"
 import { randomUUID } from "node:crypto"
 import type { DatabaseSync } from "node:sqlite"
 import type { FastifyInstance } from "fastify"
@@ -213,7 +214,7 @@ export function createLive(app: FastifyInstance, db: DatabaseSync, origin: strin
     publish({ type: "delta", target, turnId, itemId, kind, field, offset, delta })
   })
 
-  async function selectedHistory(target: Target | undefined, online: boolean) {
+  async function selectedHistory(target: Target | undefined, online: boolean, onName: (value: NameState) => void) {
     const empty = { items: [], next: null }
     if (!target) return empty
     await app.projects.requireProject(target.projectId)
@@ -222,7 +223,7 @@ export function createLive(app: FastifyInstance, db: DatabaseSync, origin: strin
       throw new HistoryError(503, "Codex is offline. Retry when connected.", true)
     }
     try {
-      return await app.history.read(target)
+      return await app.history.read(target, undefined, onName)
     } catch (error) {
       // The first user message can arrive before its rollout enters the native list.
       if (!(error instanceof HistoryError) || error.statusCode !== 404 ||
@@ -240,9 +241,10 @@ export function createLive(app: FastifyInstance, db: DatabaseSync, origin: strin
       const available = projects.filter(p => p.available)
       const online = !!app.runtime.current
       try {
+        let selectedName: NameState | undefined
         const [pages, history] = await Promise.all([
           Promise.all(online ? available.map(p => app.history.list(p.id, "")) : []),
-          selectedHistory(target, online),
+          selectedHistory(target, online, value => { selectedName = value }),
         ])
         sync()
         if (start.generation !== state.generation || state.seq - start.seq > buffer.length) continue
@@ -298,7 +300,7 @@ export function createLive(app: FastifyInstance, db: DatabaseSync, origin: strin
         // Retire by identity so an interleaved start on the same thread survives.
         if (retired.size) retain(state.partials.filter(p => !retired.has(p)))
         let result: Snapshot = {
-          ...start, projects, summaries, target: target ?? null, turns: { items, next: history.next },
+          ...start, projects, selectedName, summaries, target: target ?? null, turns: { items, next: history.next },
           next, partials,
           warning: siblingWarning(summaries, target ?? null),
         }

@@ -1,3 +1,4 @@
+import { nameState } from "./names.js"
 import { z } from "zod"
 import { appendNotice, noticeSchema } from "./notices.js"
 import { commandSelectionSchema, commandViewSchema, permissionsSchema } from "./command-approval.js"
@@ -89,6 +90,7 @@ const choiceChange = z.strictObject({ type: z.literal("choice"), target, choice:
 export const changeSchema = z.discriminatedUnion("type", [
   ...requestEventSchema.options,
   z.strictObject({ type: z.literal("noticeDismissed"), id: z.uuid() }),
+  z.strictObject({ type: z.literal("name"), value: nameState }),
   choiceChange,
   prediction.extend({ type: z.literal("prediction") }),
   z.strictObject({ type: z.literal("runtime"), runtime: runtimeSchema }),
@@ -103,6 +105,7 @@ export type Change = z.infer<typeof changeSchema>
 export const envelopeSchema = z.strictObject({ ...cursor, change: changeSchema })
 export type Envelope = z.infer<typeof envelopeSchema>
 export const snapshotSchema = z.strictObject({
+  selectedName: nameState.optional(),
   unresolved: z.array(receiptSchema).optional(),
   choiceChange: choiceChange.optional(), prediction: prediction.optional(),
   ...cursor, target: target.nullable(), projects: z.array(projectSchema), summaries: z.array(liveSummarySchema),
@@ -171,6 +174,9 @@ function updateTurn(previous: LiveTurn | undefined, change: Progress): LiveTurn 
 
 function applyChange(state: Snapshot, change: Change): Snapshot {
   switch (change.type) {
+    case "name":
+      return { ...state, selectedName: sameTarget(state.target, change.value) ? change.value : state.selectedName,
+        summaries: state.summaries.map(row => sameTarget(row, change.value) ? { ...row, title: change.value.title } : row) }
     case "choice":
       return sameTarget(state.target, change.target) ? { ...state, choiceChange: change } : state
     case "prediction": {
@@ -180,14 +186,14 @@ function applyChange(state: Snapshot, change: Change): Snapshot {
         ? { ...state, prediction: { target, sourceTurnId, text } } : state
     }
     case "runtime":
-      return { ...state, runtime: change.runtime, prediction: undefined }
+      return { ...state, runtime: change.runtime, selectedName: undefined, prediction: undefined }
     case "projects": {
       const registered = (t: Target) => change.projects.some(p => p.id === t.projectId)
       const selected = !state.target || registered(state.target)
       return { ...state, projects: change.projects, summaries: state.summaries.filter(registered),
         unread: state.unread.filter(registered),
         partials: state.partials.filter(registered), notices: state.notices.filter(n => !n.target || registered(n.target)),
-        target: selected ? state.target : null, turns: selected ? state.turns : { items: [], next: null } }
+        selectedName: selected ? state.selectedName : undefined, target: selected ? state.target : null, turns: selected ? state.turns : { items: [], next: null } }
     }
     case "unsupported":
       return { ...state, notices: appendNotice(state.notices, change.notice, change.summaryId) }
@@ -221,7 +227,7 @@ function applyChange(state: Snapshot, change: Change): Snapshot {
     : state.unread
   const marker = completed ? turn.id : previous ? previous.unreadTurnId : unreadTurnId(state, target)
   const summary: LiveSummary = {
-    ...target, title: previous?.title || turn.items.find(i => i.type === "userMessage")?.text.slice(0, 100) || "",
+    ...target, title: previous?.title || (state.selectedName && sameTarget(state.selectedName, target) && state.selectedName.title) || turn.items.find(i => i.type === "userMessage")?.text.slice(0, 100) || "",
     updatedAt: change.type === "turn" ? change.updatedAt : previous?.updatedAt ?? 0,
     turnId: turn.id, state: turn.state === "inProgress" ? (waiting ? "waiting" : "active") : turn.state,
     unreadTurnId: marker, unread: !!marker,

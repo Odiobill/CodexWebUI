@@ -1,0 +1,13 @@
+import { z } from "zod"
+import { targetSchema } from "./api.js"
+
+export const nameState = targetSchema.extend({ nativeName: z.string().nullable(), title: z.string() })
+export const renameInput = targetSchema.extend({ expectedName: z.string().nullable(), name: z.string().trim().min(1) })
+export const renameResult = z.discriminatedUnion("status", [
+  z.strictObject({ status: z.literal("saved"), current: nameState }),
+  z.strictObject({ status: z.literal("conflict"), current: nameState }),
+  z.strictObject({ status: z.literal("uncertain"), current: nameState.optional() }),
+])
+export type RenameInput = z.infer<typeof renameInput>
+export type NameState = z.infer<typeof nameState>
+export type RenameResult = z.infer<typeof renameResult>

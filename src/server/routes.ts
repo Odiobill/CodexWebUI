@@ -1,4 +1,6 @@
 import type { DatabaseSync } from "node:sqlite"
+import { createNames } from "./codex/names.js"
+import { renameInput } from "../shared/names.js"
 import { createOperations } from "./operations.js"
 import { answerSchema, readSchema, snapshotQuerySchema } from "../shared/events.js"
 import { dismissSchema } from "../shared/notices.js"
@@ -68,6 +70,7 @@ export function installHistory(app: FastifyInstance, db: DatabaseSync, origin: s
   app.decorate("history", history)
   // Observe terminal frames while the submission still owns its target.
   app.decorate("live", createLive(app, db, origin))
+  const names = createNames(app)
   const operations = createOperations(db)
   const turns = createTurns(app, operations, db, verifiedPredictions)
   app.decorate("turns", turns)
@@ -85,6 +88,14 @@ export function installHistory(app: FastifyInstance, db: DatabaseSync, origin: s
         return reply.code(error.statusCode).send({ code: "project", message: error.message, retryable: false })
       }
       throw error
+    })
+    routes.post("/api/threads/rename", async request => {
+      const input = renameInput.safeParse(request.body)
+      if (!input.success) throw new HistoryError(400, "Enter a conversation title.")
+      const valid = () => app.auth.valid(request.session!.id)
+      const result = await names.save(input.data, valid)
+      if (!valid()) throw new HistoryError(401, "Session expired")
+      return result
     })
     routes.get("/api/models", async request => {
       const input = modelQuerySchema.safeParse(request.query)

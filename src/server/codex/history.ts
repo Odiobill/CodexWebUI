@@ -1,3 +1,4 @@
+import type { NameState } from "../../shared/names.js"
 import { randomUUID } from "node:crypto"
 import { realpathSync } from "node:fs"
 import { isAbsolute } from "node:path"
@@ -307,6 +308,21 @@ export function createHistory(current: () => Rpc | null, requireRegistration: (i
   return {
     check,
     checkStarted,
+    async locate(threadId: string, rpc: Rpc, projects: { id: string, path: string, available: boolean }[]) {
+      const result = await call(rpc, "thread/read", { threadId, includeTurns: false }, metadata)
+      const project = projects.find(p => p.available && belongs(result.thread, p.path))
+      if (project && result.thread.id === threadId) return { projectId: project.id, threadId }
+    },
+    async readName(target: Target, rpc = connection()): Promise<NameState> {
+      const project = await requireRegistration(target.projectId)
+      const candidate = await check(target, rpc, project)
+      const text = await preview(rpc, candidate)
+      await recheck(project)
+      if (!text) throw unknown()
+      if (candidate.name === undefined || rpc !== current()) throw new HistoryError(503, "Title unavailable")
+      return { projectId: target.projectId, threadId: target.threadId, nativeName: candidate.name,
+        title: candidate.name?.trim() || text }
+    },
     async list(projectId: string, q: string, key?: string): Promise<Page<Summary>> {
       const project = await requireRegistration(projectId)
       const rpc = connection()
@@ -332,7 +348,7 @@ export function createHistory(current: () => Rpc | null, requireRegistration: (i
       return pageSchema(summarySchema).parse({ items: results, next: save(scope, next) })
     },
 
-    async read(target: Target, key?: string): Promise<Page<Turn>> {
+    async read(target: Target, key?: string, onName?: (value: NameState) => void): Promise<Page<Turn>> {
       return serialized(target, async (rpc, reserved) => {
         const { threadId, projectId } = target
         const project = await requireRegistration(projectId)
@@ -341,6 +357,9 @@ export function createHistory(current: () => Rpc | null, requireRegistration: (i
         const candidate = await check(target, rpc, project)
         try {
           const result = await readTurns(rpc, threadId, cursorValue)
+          const title = candidate.name?.trim() || candidate.preview.trim() ||
+            result.items.flatMap(t => t.items).find(i => i.type === "userMessage")?.text.trim()
+          if (candidate.name !== undefined && title) onName?.({ ...target, title, nativeName: candidate.name })
           return pageSchema(turnSchema).parse({ items: result.items, next: save(scope, result.next) })
         } finally {
           if (candidate.status.type === "idle" && reserved.get(threadId) !== "held") {

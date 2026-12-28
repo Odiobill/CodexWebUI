@@ -384,3 +384,66 @@ it("recovers a release deferred while native status was still active", async () 
   expect(released).toEqual(["pwa"])
   expect(resumedIds).toEqual(["pwa", "pwa"])
 })
+
+function rename(threadId: string, name: string, expectedName: string | null = null) {
+  return app.inject({ method: "POST", url: "/api/threads/rename", headers,
+    payload: { projectId, threadId, name, expectedName } }).then(response => response)
+}
+
+it("serializes off-page saves and compares native names inside the queue", async () => {
+  const target = thread("t", work, "cli")
+  threads.push(...Array.from({ length: 20 }, (_, i) => thread("row" + i, work, "cli")), target)
+  expect((await search()).json().items).toHaveLength(20)
+  const writes: unknown[] = []
+  const release = Promise.withResolvers<void>()
+  const call = rpc.call
+  vi.spyOn(rpc, "call").mockImplementation(async (method, params) => {
+    if (method !== "thread/name/set") return call(method, params)
+    writes.push(params)
+    await release.promise
+    target.name = (params as { name: string }).name
+    return {}
+  })
+  const first = rename("t", " Backup retention ")
+  await vi.waitFor(() => expect(writes).toHaveLength(1))
+  const second = rename("t", "Backup safety")
+  await new Promise(resolve => setImmediate(resolve))
+  release.resolve()
+  const results = (await Promise.all([first, second])).map(r => r.json())
+  expect(results.map(r => r.status)).toEqual(["saved", "conflict"])
+  expect(results[1].current).toEqual({ projectId, threadId: "t", nativeName: "Backup retention", title: "Backup retention" })
+  expect(writes).toEqual([{ threadId: "t", name: "Backup retention" }])
+  expect(calls.every(m => ["thread/read", "thread/list", "thread/items/list"].includes(m))).toBe(true)
+})
+
+it("accepts an already current title during work without changing the turn", async () => {
+  threads[6].status.type = "active"
+  expect((await rename("cli-alias", "CLI title")).json()).toMatchObject({ status: "saved" })
+  expect(calls).toEqual(["thread/read", "thread/list"])
+})
+
+it("rejects blank names, hidden targets and replaced directories before writing", async () => {
+  expect((await rename("pwa", "  ")).statusCode).toBe(400)
+  for (const id of ["archived", "foreign", "empty", "agent"]) {
+    expect((await rename(id, "New")).statusCode).toBe(404)
+  }
+  renameSync(work, join(root, "old"))
+  mkdirSync(work)
+  expect((await rename("pwa", "New")).statusCode).toBe(409)
+  expect(calls).not.toContain("thread/name/set")
+})
+
+it("reports uncertainty after a lost response even when the new title is visible", async () => {
+  const call = rpc.call
+  let writes = 0
+  vi.spyOn(rpc, "call").mockImplementation(async (method, params) => {
+    if (method !== "thread/name/set") return call(method, params)
+    writes++
+    threads[7].name = "New"
+    throw new Error("private")
+  })
+  expect((await rename("pwa", "New")).json()).toEqual({
+    status: "uncertain", current: { projectId, threadId: "pwa", title: "New", nativeName: "New" },
+  })
+  expect(writes).toBe(1)
+})

@@ -622,3 +622,39 @@ it("keeps the latest file approval paths on reconnect and discards native diffs"
   notify("item/fileChange/patchUpdated", { ...context, itemId: "file", changes: [file("one", "add")] })
   expect((await snapshot()).turns.items[0].items.find(i => i.id === "file")?.text).toBe("Add one")
 })
+
+it("hydrates an off-page selection and verifies idle invalidations", async () => {
+  const phone = await connect()
+  let name: string | null = null
+  const call = child.call
+  vi.spyOn(child, "call").mockImplementation(async (method, params) => {
+    const p = params as { threadId: string; includedThreadIds?: string[] }
+    if (method === "thread/list" && !p.includedThreadIds) return { data: [] }
+    if (method === "thread/read") return { thread: { id: p.threadId, source: "cli", cwd: root,
+      updatedAt: 1, ephemeral: false, status: { type: "idle" }, preview: "Fallback", name } }
+    return call(method, params)
+  })
+  const before = await snapshot()
+  expect(before.summaries).toEqual([])
+  expect(before.selectedName).toEqual({ ...a, nativeName: null, title: "Fallback" })
+  name = "Verified"
+  notify("thread/name/updated", { threadId: "a", threadName: "Stale" })
+  notify("thread/name/updated", { threadId: "a" })
+  await vi.waitFor(() => expect(phone.frames.at(-1)?.change).toEqual({
+    type: "name", value: { ...a, title: "Verified", nativeName: "Verified" },
+  }))
+  expect((await snapshot()).selectedName?.title).toBe("Verified")
+})
+
+it("applies a buffered rename to both selection and row while history is loading", async () => {
+  const hold = Promise.withResolvers<{ items: Turn[]; next: null }>()
+  const read = vi.spyOn(app.history, "read").mockReturnValueOnce(hold.promise)
+  const pending = snapshot()
+  await vi.waitFor(() => expect(read).toHaveBeenCalled())
+  const value = { ...a, title: "New", nativeName: "New" }
+  app.live.publish({ type: "name", value })
+  hold.resolve({ items: [], next: null })
+  const result = await pending
+  expect(result.selectedName).toEqual(value)
+  expect(result.summaries.find(s => s.threadId === "a")?.title).toBe("New")
+})

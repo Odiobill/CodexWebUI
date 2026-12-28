@@ -977,3 +977,47 @@ it("broadcasts only committed preference edits and recovers a lost reply from a 
     change: { type: "preferences", value: { reviewer: { choice: null, revision: 0 }, naming: { enabled: true, revision: 2 } } } })
   expect(merged.preferences).toEqual({ reviewer: committed.reviewer, naming: { enabled: true, revision: 2 } })
 })
+
+async function cues(device: Awaited<ReturnType<typeof connect>>) {
+  const state = await snapshot()
+  await vi.waitFor(() => expect(device.frames.at(-1)?.seq).toBe(state.seq))
+  expect(state).not.toHaveProperty("cue")
+  return device.frames.flatMap(({ change }) => change.type === "cue" ? [change.value] : [])
+}
+
+it("cues a new request, parent completion and verified worker once despite token refresh and duplicate frames", async () => {
+  const device = await connect()
+  const before = await waitingLeaf()
+  notify("thread/closed", { threadId: "branch" })
+  await vi.waitFor(() => expect(app.requests.pending()[0]?.token).toEqual(expect.any(String)))
+  expect(app.requests.pending()[0].token).not.toBe(before.pending[0].token)
+  complete()
+  complete()
+  for (let i = 0; i < 2; i++) {
+    notify("turn/completed", { threadId: "leaf", turn: { id: "leaf-turn", status: "completed" } })
+  }
+  const events = await cues(device)
+  expect(events.map(e => e.kind)).toEqual(["attention", "done", "worker"])
+  expect(events.map(e => e.target)).toEqual([a, a, a])
+  expect(new Set(events.map(e => e.id)).size).toBe(3)
+  expect(new Set(events.map(e => e.alias)).size).toBe(1)
+  expect(events[0].alias).toBe(before.selectedAlias)
+  expect(events[0].alias).toBeTruthy()
+  expect(JSON.stringify(events)).not.toMatch(/leaf|branch|Atlas/)
+})
+
+it("cues global warnings and terminal failure, ignoring retry, interruption and history recovery", async () => {
+  const device = await connect()
+  await submit()
+  notify("error", { threadId: "a", turnId, error: { message: "retry" }, willRetry: true })
+  complete("interrupted")
+  turnId = "second"
+  await submit()
+  emit({ kind: "request", method: "execCommandApproval", id: 9, params: {} })
+  notify("error", { threadId: "a", turnId, error: { message: "failed" }, willRetry: false })
+  complete("failed")
+  app.live.publish({ type: "turn", target: a, turn: { id: "recovered", items: [], state: "completed" }, updatedAt: 1 })
+  expect(await cues(device)).toMatchObject([
+    { kind: "attention", target: null, alias: null }, { kind: "attention", target: a },
+  ])
+})

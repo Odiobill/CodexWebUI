@@ -1,6 +1,6 @@
 import { createUsageCache } from "./usage-cache.js"
 import type { NameState } from "../shared/names.js"
-import { randomUUID } from "node:crypto"
+import { createHmac, randomBytes, randomUUID } from "node:crypto"
 import type { DatabaseSync } from "node:sqlite"
 import type { FastifyInstance } from "fastify"
 import { WebSocket, WebSocketServer } from "ws"
@@ -9,7 +9,7 @@ import { turnSchema, type Send, type Target } from "../shared/api.js"
 import type { dismissSchema } from "../shared/notices.js"
 import {
   applyEnvelope, overlayTurn, sameTarget, siblingWarning, snapshotSchema, unreadTurnId,
-  type Change, type Envelope, type LiveSummary, type LiveTurn, type Snapshot,
+  type Change, type Cue, type Envelope, type LiveSummary, type LiveTurn, type Snapshot,
 } from "../shared/events.js"
 import { HistoryError, normalizedItem, patchUpdated } from "./codex/history.js"
 
@@ -113,6 +113,25 @@ export function createLive(app: FastifyInstance, db: DatabaseSync, origin: strin
     }
   }
 
+  const aliasKey = randomBytes(32)
+  const recent = new Set<string>()
+  // Rechecking a suspended callback replaces the browser token and source,
+  // but keeps the original normalized offer's scope object.
+  const offered = new WeakSet<object>()
+  function aliasFor({ projectId, threadId }: Target) {
+    return createHmac("sha256", aliasKey).update(JSON.stringify([state.generation, projectId, threadId])).digest("base64url")
+  }
+  function cue(kind: Cue["kind"], owner: Target | null, occurrence: unknown) {
+    sync()
+    const target = owner && { projectId: owner.projectId, threadId: owner.threadId }
+    const key = JSON.stringify([state.generation, target, occurrence])
+    if (recent.has(key)) return
+    if (recent.size >= 1024) recent.delete(recent.values().next().value!)
+    recent.add(key)
+    const alias = target && aliasFor(target)
+    emit({ type: "cue", value: { id: randomUUID(), kind, target, alias } })
+  }
+
   function publish(change: Change) {
     sync()
     if (change.type === "usage" && state.usage && state.usage.epoch !== change.value.epoch) {
@@ -123,6 +142,12 @@ export function createLive(app: FastifyInstance, db: DatabaseSync, origin: strin
       completion.run(change.target.projectId, change.target.threadId, change.turn.id)
     }
     emit(change)
+    if (change.type === "pending" && !offered.has(change.pending.scope)) {
+      offered.add(change.pending.scope)
+      cue("attention", change.pending, ["request", change.pending.token])
+    } else if (change.type === "unsupported") {
+      cue("attention", change.notice.target, ["warning", change.notice.id])
+    }
   }
   function read(target: Target, turnId: string) {
     if (!acknowledge.run(target.projectId, target.threadId, turnId).changes) {
@@ -164,6 +189,9 @@ export function createLive(app: FastifyInstance, db: DatabaseSync, origin: strin
     if (finished && turn.state === "inProgress") turn.state = "completed"
     if (error) turn.error = error.message
     publish({ type: "turn", target, turn, updatedAt: Date.now() })
+    if (turn.state === "completed" || turn.state === "failed") {
+      cue(turn.state === "completed" ? "done" : "attention", target, ["turn", id])
+    }
   }
 
   // A fast turn can finish before the start response, or start with no notification.
@@ -192,7 +220,14 @@ export function createLive(app: FastifyInstance, db: DatabaseSync, origin: strin
     const { method, params } = frame
     const threadId = z.object({ threadId: id }).safeParse(params).data?.threadId
     const target = threadId && app.turns.target(threadId)
-    if (!target) return
+    if (!target) {
+      // Observe before the agent registry retires the verified active turn.
+      if (threadId && method === "turn/completed") {
+        const worker = app.agents.terminal(rpc, params)
+        if (worker) cue(worker.kind, worker.target, ["worker", worker.turnToken])
+      }
+      return
+    }
     const active = app.turns.active(threadId)
     if (method === "turn/started" || method === "turn/completed") {
       const turn = turnEvent.safeParse(params).data?.turn
@@ -324,7 +359,10 @@ export function createLive(app: FastifyInstance, db: DatabaseSync, origin: strin
           if (event.seq > start.seq) result = applyEnvelope(result, event)
         }
         result.usage = usage.current()
-        if (result.target) result.reviewer = app.turns.reviewer(result.target)
+        if (result.target) {
+          result.reviewer = app.turns.reviewer(result.target)
+          result.selectedAlias = aliasFor(result.target)
+        }
         result.unread = snapshotSchema.shape.unread.parse(markers.all())
         result.summaries = result.summaries.map(summary => {
           const marker = unreadTurnId(result, summary)

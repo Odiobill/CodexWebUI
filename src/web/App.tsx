@@ -15,6 +15,7 @@ import { Logo, Navigation, navigationRows, SidebarToggle } from "./Navigation"
 import { ProjectDialog } from "./ProjectDialog"
 import { lastSelection, storage, useSession } from "./session"
 import { useUsage } from "./useUsage"
+import { createNotifier } from "./notifications"
 import { useWorkspace } from "./workspace"
 import "./theme.css"
 
@@ -92,7 +93,13 @@ function WorkspaceView({ theme, appearance, logout, error }: Props) {
     }
   }, [])
   const restoreFocus = useRef(false)
-  const workspace = useWorkspace(target)
+  const notifier = useRef<ReturnType<typeof createNotifier>>(undefined)
+  useEffect(() => {
+    const current = notifier.current = createNotifier(async () => {}, () =>
+      ({ done: false, attention: false, worker: false, awayOnly: false }))
+    return current.close
+  }, [])
+  const workspace = useWorkspace(target, cue => notifier.current?.live(cue))
   const usage = useUsage(workspace)
   const { snapshot, connection, invalid } = workspace
   const online = connection === "connected"
@@ -100,6 +107,10 @@ function WorkspaceView({ theme, appearance, logout, error }: Props) {
   const selected = target?.projectId ?? draftProject
   const project = snapshot?.projects.find(p => p.id === selected)
   const verified = !!target && !!snapshot && sameTarget(snapshot.target, target)
+  const obscured = covered || !!renaming || (mobile && visible) || dialog !== undefined
+  useLayoutEffect(() => {
+    notifier.current?.viewing(verified && !obscured ? target : null, snapshot?.selectedAlias)
+  }, [verified, obscured, target, snapshot?.selectedAlias])
   const summary = verified && snapshot.summaries.find(s => sameTarget(target, s))
   const metadata = verified && snapshot.selectedName && sameTarget(snapshot.selectedName, target) ? snapshot.selectedName : undefined
   useEffect(() => {
@@ -282,7 +293,7 @@ function WorkspaceView({ theme, appearance, logout, error }: Props) {
       </div>}
       {verified && <Conversation workspace={workspace} target={target}
         focusToken={reveal?.startsWith("request-") ? reveal.slice("request-".length) : undefined}
-        covered={covered || !!renaming || (mobile && visible) || dialog !== undefined} />}
+        covered={obscured} />}
       {!snapshot && connection === "connecting" && <div className="empty" role="status">Connecting…</div>}
       {snapshot && !target && (project ? <div className="empty">
         <Logo /><strong>New chat</strong><span>{project.name}</span>

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react"
 import type { Page, Summary, Target, Turn } from "../shared/api"
 import {
   applyEnvelope, envelopeSchema, sameTarget, siblingWarning, snapshotSchema, unreadTurnId,
-  type Decision, type Envelope, type RequestKey, type Snapshot,
+  type Cue, type Decision, type Envelope, type RequestKey, type Snapshot,
 } from "../shared/events"
 import { ApiError, message, request } from "./client"
 
@@ -44,7 +44,7 @@ export type Workspace = State & {
 
 // One subscription survives selection changes. Only the current snapshot request
 // can publish data, and its watermark covers all events received before it began.
-function subscribe(render: (state: State) => void) {
+export function subscribe(render: (state: State) => void, live?: (cue: Cue) => void) {
   let socket: WebSocket | undefined
   let target: Target | undefined
   let state: State = { connection: "connecting" }
@@ -154,7 +154,9 @@ function subscribe(render: (state: State) => void) {
           nameEpoch++
           resetPages.add(frame.change.value.projectId)
         }
+        const cue = frame.change.type === "cue" && snapshot !== state.snapshot ? frame.change.value : null
         update({ ...state, nameEpoch, snapshot, invalid })
+        if (cue) live?.(cue)
       } catch { void refresh() }
     }
   }
@@ -225,11 +227,11 @@ function subscribe(render: (state: State) => void) {
   }
 }
 
-export function useWorkspace(target?: Target): Workspace {
+export function useWorkspace(target?: Target, live?: (cue: Cue) => void): Workspace {
   const [state, setState] = useState<State>({ connection: "connecting" })
   const stream = useRef<ReturnType<typeof subscribe>>(undefined)
   useEffect(() => {
-    const current = stream.current = subscribe(setState)
+    const current = stream.current = subscribe(setState, live)
     return current.close
   }, [])
   useEffect(() => stream.current?.select(target), [target?.projectId, target?.threadId])

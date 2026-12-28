@@ -415,6 +415,15 @@ export function createAgents(app: FastifyInstance) {
     return state(rpc)?.files.get(JSON.stringify([origin.threadId, origin.turnId, itemId]))
   }
 
+  function terminal(rpc: Rpc, params: unknown) {
+    const event = turn.safeParse(params).data
+    if (!event || !["completed", "failed"].includes(event.turn.status ?? "")) return
+    const worker = state(rpc)?.verified.get(event.threadId)
+    if (!worker || worker.origin.turnId !== event.turn.id || !source(rpc, worker.origin)) return
+    return { target: worker.origin.target, turnToken: worker.turnToken,
+      kind: event.turn.status === "completed" ? "worker" as const : "attention" as const }
+  }
+
   function activeTurn(rpc: Rpc, threadId: string) {
     const g = state(rpc)
     return g && uniqueTurn(g, threadId)
@@ -543,5 +552,5 @@ export function createAgents(app: FastifyInstance) {
     return false
   }
 
-  return { root, observe, stopAgent, verify, source, fileSummary, activeTurn, activity, refresh, finishRoot, busy, projects }
+  return { root, observe, terminal, stopAgent, verify, source, fileSummary, activeTurn, activity, refresh, finishRoot, busy, projects }
 }

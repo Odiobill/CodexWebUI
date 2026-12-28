@@ -94,8 +94,13 @@ const cursor = { generation: id, seq: index }
 const target = targetSchema
 const prediction = z.strictObject({ target, sourceTurnId: id, text: id })
 const choiceChange = z.strictObject({ type: z.literal("choice"), target, choice: choiceSchema, fallback: z.boolean().optional() })
+const cueSchema = z.strictObject({
+  id: z.uuid(), kind: z.enum(["done", "attention", "worker"]), target: target.nullable(), alias: id.nullable(),
+}).refine(value => value.target ? !!value.alias : value.alias === null && value.kind === "attention")
+export type Cue = z.infer<typeof cueSchema>
 export const changeSchema = z.discriminatedUnion("type", [
   ...requestEventSchema.options,
+  z.strictObject({ type: z.literal("cue"), value: cueSchema }),
   z.strictObject({ type: z.literal("activity"), value: activitySchema }),
   z.strictObject({ type: z.literal("usage"), value: usageView }),
   z.strictObject({ type: z.literal("noticeDismissed"), id: z.uuid() }),
@@ -122,6 +127,7 @@ export const snapshotSchema = z.strictObject({
   usage: usageView.optional(),
   reviewer: reviewerState.optional(),
   selectedName: nameState.optional(),
+  selectedAlias: id.optional(),
   unresolved: z.array(receiptSchema).optional(),
   choiceChange: choiceChange.optional(), prediction: prediction.optional(),
   ...cursor, target: target.nullable(), projects: z.array(projectSchema), summaries: z.array(liveSummarySchema),
@@ -210,6 +216,7 @@ function applyChange(state: Snapshot, change: Change): Snapshot {
         (current.epoch === change.value.epoch && current.sequence >= change.value.sequence))
         ? state : { ...state, usage: change.value }
     }
+    case "cue":
     case "resyncNames": return state
     case "name":
       return { ...state, selectedName: sameTarget(state.target, change.value) ? change.value : state.selectedName,
@@ -226,7 +233,7 @@ function applyChange(state: Snapshot, change: Change): Snapshot {
         ? { ...state, prediction: { target, sourceTurnId, text } } : state
     }
     case "runtime":
-      return { ...state, runtime: change.runtime,
+      return { ...state, runtime: change.runtime, selectedAlias: undefined,
         ...(change.runtime.generation !== state.runtime.generation ? { activity: [], pending: [] } : {}),
         usage: undefined, reviewer: undefined, selectedName: undefined, prediction: undefined }
     case "projects": {

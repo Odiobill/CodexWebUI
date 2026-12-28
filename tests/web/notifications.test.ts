@@ -1,0 +1,171 @@
+import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import { createNotifier } from "../../src/web/notifications"
+import { subscribe } from "../../src/web/workspace"
+import type { Cue } from "../../src/shared/events"
+
+const target = { projectId: "private-project", threadId: "private-thread" }
+const cue = (kind: Cue["kind"] = "done"): Cue => ({ kind, target, alias: "opaque", id: crypto.randomUUID() })
+const prefs = () => ({ done: true, worker: true, attention: true, awayOnly: true })
+const player = () => vi.fn(async () => {})
+const messages: unknown[] = []
+const tabs = new Set<Channel>()
+class Channel {
+  constructor() { tabs.add(this) }
+  onmessage?: (event: { data: unknown }) => void
+  postMessage(data: unknown) {
+    messages.push(data)
+    for (const other of tabs) if (other !== this) queueMicrotask(() => other.onmessage?.({ data }))
+  }
+  close() { tabs.delete(this) }
+}
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  let locked = false
+  vi.stubGlobal("BroadcastChannel", Channel)
+  vi.stubGlobal("document", Object.assign(new EventTarget(), { hidden: false, hasFocus: () => true }))
+  vi.stubGlobal("navigator", { locks: {
+    async request(name: string, options: LockOptions, run: (lock: object | null) => Promise<void>) {
+      if (locked) return run(null)
+      locked = true
+      try { await run({ name }) } finally { locked = false }
+    },
+  } })
+})
+afterEach(() => {
+  messages.length = 0
+  tabs.clear()
+  vi.unstubAllGlobals()
+  vi.useRealTimers()
+})
+
+it("plays once across two tabs and stays silent for catch-up", async () => {
+  const tabA = player(), tabB = player()
+  const a = createNotifier(tabA, prefs), b = createNotifier(tabB, prefs)
+  const event = cue()
+  a.live(event)
+  b.live(event)
+  await vi.advanceTimersByTimeAsync(1000)
+  a.live(event)
+  b.live(event)
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(tabA.mock.calls.length + tabB.mock.calls.length).toBe(1)
+  expect(JSON.stringify(messages)).not.toContain("private")
+
+  const replayed = vi.fn()
+  const socket = { readyState: 1, onopen() {}, onmessage(_event: { data: string }) {}, close() {} }
+  vi.stubGlobal("WebSocket", class { constructor() { return socket } })
+  vi.stubGlobal("window", Object.assign(new EventTarget(), { clearTimeout }))
+  vi.stubGlobal("location", { href: "https://example.test/" })
+  const fetch = vi.fn(async (_url: string) => Response.json({
+    generation: "g", seq: 0, target: null, projects: [], summaries: [], unread: [], next: {},
+    turns: { items: [], next: null }, partials: [], pending: [], notices: [], runtime: { generation: "g", message: "" }, warning: null,
+  }))
+  vi.stubGlobal("fetch", fetch)
+  const render = vi.fn()
+  const stream = subscribe(render, replayed)
+  stream.select()
+  const frame = (seq: number) => socket.onmessage({ data: JSON.stringify({ generation: "g", seq, change: { type: "cue", value: event } }) })
+  socket.onopen()
+  frame(1)
+  await vi.advanceTimersByTimeAsync(1)
+  expect(render.mock.calls.at(-1)?.[0]).toMatchObject({ connection: "connected", snapshot: { seq: 1 } })
+  frame(1)
+  expect(replayed).not.toHaveBeenCalled()
+  frame(2)
+  frame(2)
+  frame(4)
+  expect(replayed).toHaveBeenCalledExactlyOnceWith(event)
+  expect(fetch.mock.calls.map(args => args[0])).toEqual(["/api/snapshot", "/api/snapshot"])
+  stream.close()
+})
+
+it("suppresses a viewed parent across tabs, but Settings, hidden pages and global warnings count as away", async () => {
+  const play = player()
+  const a = createNotifier(play, prefs), b = createNotifier(play, prefs)
+  b.viewing(target)
+  async function send(event: Cue) {
+    a.live(event)
+    b.live(event)
+    await vi.advanceTimersByTimeAsync(1000)
+  }
+  await send(cue("worker"))
+  expect(play).not.toHaveBeenCalled()
+  await send({ ...cue("attention"), alias: null, target: null })
+  expect(play).toHaveBeenCalledTimes(1)
+  b.viewing(null)
+  await send(cue())
+  expect(play).toHaveBeenCalledTimes(2)
+  b.viewing(target)
+  Object.assign(document, { hidden: true })
+  await send(cue())
+  expect(play).toHaveBeenCalledTimes(3)
+})
+
+it("coalesces failure and warning with attention priority and keeps a late tab silent", async () => {
+  const play = player()
+  const filters = prefs()
+  const a = createNotifier(play, () => filters)
+  const warning = cue("attention")
+  a.live(cue())
+  a.live(cue("attention"))
+  a.live(warning)
+  filters.done = false
+  await vi.advanceTimersByTimeAsync(249)
+  expect(play).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(20)
+  expect(play).toHaveBeenCalledTimes(1)
+  const b = createNotifier(play, prefs)
+  b.live(warning)
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(play).toHaveBeenCalledTimes(1)
+})
+
+it("prefers a ready player, hands over after close and fails silent without coordination", async () => {
+  const cold = player(), ready = player()
+  const a = createNotifier(cold, prefs, () => false), b = createNotifier(ready, prefs, () => true)
+  const first = cue()
+  a.live(first)
+  b.live(first)
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(ready).toHaveBeenCalledTimes(1)
+  expect(cold).not.toHaveBeenCalled()
+  const second = cue()
+  b.live(second)
+  a.live(second)
+  b.close()
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(cold).toHaveBeenCalledTimes(1)
+  a.close()
+  expect(tabs.size).toBe(0)
+  vi.stubGlobal("BroadcastChannel", undefined)
+  createNotifier(ready, prefs).live(cue())
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(ready).toHaveBeenCalledTimes(1)
+})
+
+it("counts a focused tab reconciling its snapshot and ignores different conversations", async () => {
+  const play = player()
+  const a = createNotifier(play, prefs), b = createNotifier(play, prefs)
+  b.viewing(target, "opaque")
+  a.live(cue())
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(play).not.toHaveBeenCalled()
+  b.viewing({ ...target, threadId: "other" }, "other-alias")
+  a.live(cue())
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(play).toHaveBeenCalledTimes(1)
+})
+
+it("drops a suspended batch and stays silent when the browser refuses a lock", async () => {
+  const play = player()
+  const a = createNotifier(play, prefs)
+  a.live(cue())
+  vi.setSystemTime(Date.now() + 60_000)
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(play).not.toHaveBeenCalled()
+  vi.stubGlobal("navigator", { locks: { request() { throw new Error("blocked") } } })
+  a.live(cue())
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(play).not.toHaveBeenCalled()
+})

@@ -77,7 +77,7 @@ beforeEach(() => {
     if (url === "/api/reviewer/read") return Response.json(data.reviewer ?? {
       choice: null, revision: 0, observed: null, availability: "unknown",
     })
-    if (url === "/api/reviewer") { preferences.push(body); return savePreference(body) }
+    if (url === "/api/reviewer" || url === "/api/preferences") { preferences.push(body); return savePreference(body) }
     if (url === "/api/turns") { posts.push(body); return send(body) }
     if (url === "/api/stop") { stops.push(body); return stop() }
     return fail(400)
@@ -722,7 +722,9 @@ it("supports deliberate recovery for a restricted empty first turn", async () =>
   await screen.findByRole("button", { name: "Retry" })
   await waitFor(() => expect(reviewer()).toBeDisabled())
   savePreference = async () => Response.json({ ...data.reviewer, choice: null, revision: 2 })
-  await click("Use Codex default")
+  await click("Approval choices")
+  expect(screen.getByRole("menuitemradio", { name: "Ask for approval" })).toBeDisabled()
+  fireEvent.click(screen.getByRole("menuitemradio", { name: /Use Settings default/ }))
   await waitFor(() => expect(button("Retry")).toBeEnabled())
   expect(preferences).toEqual([{ projectId: "p", threadId: "empty", choice: null, revision: 1 }])
   expect(posts).toHaveLength(1)
@@ -840,7 +842,10 @@ it("omits the global revision for an explicit matching choice", async () => {
   data.reviewer = { choice: "user", revision: 2, observed: null, availability: "unknown" }
   render(<App />)
   await open(/Existing/)
-  expect(button("Use Settings default")).toBeVisible()
+  await click("Approval choices")
+  expect(screen.getByRole("menuitemradio", { checked: true })).toHaveTextContent("Ask for approval")
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" })
+  expect(button("Approval choices")).toHaveFocus()
   type("send me")
   enter()
   expect(posts[0]).toMatchObject({ reviewerRevision: 2 })
@@ -855,4 +860,76 @@ it("distinguishes inherited next-turn routing from a different active reviewer",
   await open(/Existing/)
   expect(reviewer()).toBeChecked()
   expect(reviewer()).toHaveAccessibleDescription(/Last reported by Codex: manual/)
+})
+
+it("keeps explicit matching overrides and confirms only entry into global automatic review", async () => {
+  const user = userEvent.setup()
+  const confirm = vi.fn(() => false)
+  vi.stubGlobal("confirm", confirm)
+  render(<App />)
+  await open()
+  const checkbox = reviewer()
+  expect(checkbox).toBePartiallyChecked()
+  await user.click(checkbox)
+  await user.click(checkbox)
+  expect(checkbox).not.toBeChecked()
+  await user.click(button("Approval choices"))
+  const menuItems = screen.getAllByRole("menuitemradio")
+  expect(menuItems).toHaveLength(3)
+  expect(menuItems[0]).toHaveTextContent(/Use Settings default.*Codex default/)
+  expect(menuItems[1]).toHaveFocus()
+  await user.keyboard("{ArrowDown}{Enter}")
+  expect(checkbox).toBeChecked()
+  expect(confirm).not.toHaveBeenCalled()
+  await click("Settings")
+  await click("Permissions")
+  expect(screen.getByText(/Current conversation.*Approve for me.*explicit/i)).toBeVisible()
+  await user.click(screen.getByRole("radio", { name: "Approve for me" }))
+  expect(confirm).toHaveBeenCalledOnce()
+  expect(preferences).toEqual([])
+})
+
+it.each(["stale", "lost"])("refreshes a %s global preference save once without replay", async failure => {
+  savePreference = async () => {
+    data.preferences!.reviewer = { choice: "user", revision: 1 }
+    if (failure === "lost") throw new TypeError("fetch failed")
+    return fail(409)
+  }
+  render(<App />)
+  await open(/Existing/)
+  await click("Settings")
+  await click("Permissions")
+  expect(screen.getByText(/Current conversation.*Settings default.*Codex default/i)).toBeVisible()
+  fireEvent.click(screen.getByRole("radio", { name: "Ask for approval" }))
+  await waitFor(() => expect(screen.getByRole("radio", { name: "Ask for approval" })).toBeChecked())
+  expect(screen.getByRole("alert")).toHaveTextContent(/could not confirm/i)
+  expect(preferences).toEqual([{ key: "reviewer", choice: "user", revision: 0 }])
+})
+
+it("clears a draft override using the keyboard and follows Settings again", async () => {
+  data.preferences!.reviewer = { choice: "user", revision: 5 }
+  render(<App />)
+  await open()
+  fireEvent.click(reviewer())
+  expect(reviewer()).toBeChecked()
+  const user = userEvent.setup()
+  await user.click(button("Approval choices"))
+  expect(screen.getAllByRole("menuitemradio", { checked: true })).toHaveLength(1)
+  await user.keyboard("{ArrowDown}")
+  expect(document.activeElement).toHaveTextContent(/Use Settings default.*Ask for approval/)
+  await user.keyboard("{Enter}")
+  expect(reviewer()).not.toBeChecked()
+  expect(button("Approval choices")).toHaveFocus()
+  type("inherit")
+  enter()
+  expect(posts[0]).toMatchObject({ defaultReviewerRevision: 5 })
+  expect(posts[0]).not.toHaveProperty("draftReviewer")
+})
+
+it("shows that a next-turn override leaves current work unchanged", async () => {
+  turns = [active]
+  data.reviewer = { choice: "auto_review", revision: 1, observed: null, availability: "unknown" }
+  render(<App />)
+  await open(/Existing/)
+  expect(screen.getByText(/Current turn unchanged/)).toBeVisible()
 })

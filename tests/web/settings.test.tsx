@@ -2,7 +2,7 @@
 import "@testing-library/jest-dom/vitest"
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, expect, it, vi } from "vitest"
-import { Settings, type Section } from "../../src/web/Settings"
+import { Permissions, Settings, type Section } from "../../src/web/Settings"
 import type { Workspace } from "../../src/web/workspace"
 import type { Pending } from "../../src/shared/events"
 
@@ -63,4 +63,42 @@ it("distinguishes browser disconnection from a connected server without Codex", 
   expect(screen.getByText("Connected")).toBeVisible()
   expect(screen.getByText("Offline")).toBeVisible()
   expect(screen.getByText("Unavailable")).toBeVisible()
+})
+
+it("confirms only entering automatic review and preserves the revision on cancellation", async () => {
+  const confirm = vi.fn(() => false)
+  vi.stubGlobal("confirm", confirm)
+  const save = vi.fn(async () => {})
+  const settings = { reviewer: { choice: null, revision: 7 }, naming: { enabled: false, revision: 2 } }
+  const view = render(<Permissions settings={settings} save={save} />)
+  const [native, manual, automatic] = screen.getAllByRole("radio")
+  expect(native).toBeChecked()
+  fireEvent.click(automatic)
+  expect(save).not.toHaveBeenCalled()
+  expect(native).toBeChecked()
+  confirm.mockReturnValue(true)
+  fireEvent.click(automatic)
+  expect(save).toHaveBeenCalledWith({ key: "reviewer", revision: 7, choice: "auto_review" })
+  view.rerender(<Permissions settings={{ ...settings, reviewer: { choice: "auto_review", revision: 8 } }} save={save} />)
+  await screen.findByRole("radio", { checked: true, name: "Approve for me" })
+  await vi.waitFor(() => expect(manual).toBeEnabled())
+  fireEvent.click(automatic)
+  fireEvent.click(manual)
+  expect(save).toHaveBeenLastCalledWith({ key: "reviewer", revision: 8, choice: "user" })
+  await vi.waitFor(() => expect(native).toBeEnabled())
+  fireEvent.click(native)
+  expect(save).toHaveBeenLastCalledWith({ key: "reviewer", revision: 8, choice: null })
+  expect(confirm).toHaveBeenCalledTimes(2)
+  await vi.waitFor(() => expect(native).toBeEnabled())
+})
+
+it("places Permissions after Appearance and disables offline edits", () => {
+  const page = settings("permissions")
+  const workspace = page.props.workspace as Workspace
+  workspace.connection = "offline"
+  workspace.snapshot!.preferences = { reviewer: { choice: "user", revision: 2 }, naming: { enabled: false, revision: 0 } }
+  render(page)
+  expect(screen.getByText("Appearance").closest("button")?.nextElementSibling).toHaveTextContent("Permissions")
+  expect(screen.getByRole("radio", { checked: true })).toBeDisabled()
+  expect(screen.getByText(/offline/i)).toBeVisible()
 })

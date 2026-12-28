@@ -223,7 +223,10 @@ footer .warning { margin: 0 0 12px }
   .compose .send { width: 40px; height: 40px }
 }
 .composer-actions { flex-wrap: wrap }
-.model-controls { min-width: 0; flex: 1 1 115px; max-width: max-content }
+.composer-options { flex: 1 1 285px; min-width: 0; flex-wrap: wrap }
+.model-controls { min-width: 0; flex: 1 1 136px; max-width: max-content }
+.model-controls .choose:first-child { min-width: 44px }
+.model-controls .choose:last-child { flex: none }
 .choose {
   position: relative; display: flex; align-items: center; min-width: 0; gap: 5px;
   font-size: 13px; font-weight: 500; padding: 8px 6px; border-radius: 8px; color: var(--sub);
@@ -258,24 +261,42 @@ footer .warning { margin: 0 0 12px }
   .composer-actions .ico { width: 38px; height: 40px }
 }
 @container (max-width: 470px) {
-  .composer-actions:has(.stop) .model-controls { order: 1; flex-basis: 100%; max-width: 100% }
+  .composer-options { order: 1; flex-basis: 100% }
+  .composer-actions > .stop, .composer-actions:not(:has(.stop)) > .primary { margin-left: auto }
+  .model-controls { flex-basis: 126px }
+  .choose svg:first-child { display: none }
 }
-@container (max-width: 335px) {
-  .composer-actions .model-controls { order: 1; flex-basis: 100%; max-width: 100% }
+@media (max-width: 720px) {
+  .composer-options { order: 1; flex-basis: 100% }
+  .composer-actions > .stop, .composer-actions:not(:has(.stop)) > .primary { margin-left: auto }
 }
 
 .rename-review { margin: 0 0 14px; overflow-wrap: anywhere }
 .rename-review div { margin-top: 8px; font-size: 12px }
 
-.reviewer { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; font-size: 13px }
+.reviewer { display: flex; align-items: center; margin-left: auto; font-size: 13px }
 .reviewer label { display: inline-flex; align-items: center; gap: 5px; min-height: 36px; cursor: pointer }
-.reviewer input { margin: 0; width: 16px; height: 16px; accent-color: var(--brand, #087f76) }
-.reviewer small { font-size: 12px; color: var(--muted) }
-.reviewer button { font-size: 12px; padding: 4px }
-@media (max-width: 720px) {
-  .reviewer { order: 2; flex-basis: 100% }
-  .reviewer label, .reviewer button { min-height: 42px }
+.reviewer input { margin: 0; width: 16px; height: 16px; accent-color: var(--a); flex: none }
+.reviewer > button { width: 32px; min-height: 36px }
+.reviewer [role=menu] {
+  position: fixed; z-index: 10; padding: 5px; border: 1px solid var(--edge); border-radius: 12px;
+  background: var(--paper); box-shadow: 0 4px 20px #071a2226; max-width: calc(100vw - 16px);
 }
+.reviewer [role=menuitemradio] {
+  display: flex; justify-content: flex-start; width: 100%; padding: 8px 12px;
+  min-height: 42px; text-align: left; white-space: normal;
+}
+.reviewer [aria-checked=false] svg { visibility: hidden }
+.reviewer [aria-checked=true] { color: var(--a); background: var(--sel) }
+.reviewer small, .permissions small { display: block; color: var(--sub); margin-top: 3px; font-size: 12px }
+@media (max-width: 720px), (pointer: coarse) {
+  .reviewer label, .reviewer > button, .choose { min-height: 42px }
+}
+.permissions { border: 0; padding: 0; margin: 0; min-width: 0 }
+.permissions legend { padding: 0 0 12px; font-weight: 600 }
+.permissions label { display: flex; align-items: baseline; gap: 12px; padding: 16px 0; border-top: 1px solid var(--edge); cursor: pointer }
+.permissions input { margin: 0; accent-color: var(--a) }
+.permissions small { font-size: 13px; line-height: 1.5 }
 
 .quota { flex: none; border-top: 1px solid var(--edge); padding: 3px 0; font-size: 13px }
 .quota-toggle { width: 100%; justify-content: flex-start; font-weight: 600; flex-wrap: wrap; min-height: 38px; padding: 6px }

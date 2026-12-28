@@ -11,6 +11,7 @@ export type ComposerProps = {
   threadId?: string
   activeTurnId?: string
   workspace: Workspace
+  onReviewer?(state?: ReviewerState): void
   onCreated(target: Target): void
   onDraft?(projectId: string): void
 }

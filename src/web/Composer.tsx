@@ -20,6 +20,11 @@ export function Composer(props: ComposerProps) {
   const editor = useRef<HTMLTextAreaElement>(null)
   const project = snapshot?.projects.find(p => p.id === projectId)
   const visible = !!snapshot && !!project && (!threadId || sameTarget(snapshot.target, { projectId, threadId }))
+  useLayoutEffect(() => {
+    props.onReviewer?.(visible && (!threadId || snapshot?.reviewer) && (!draft.retryThread || draft.savedRouting)
+      ? routing : undefined)
+  }, [props.onReviewer, visible, projectId, threadId, !!snapshot?.reviewer, draft.retryThread, draft.savedRouting,
+    routing.choice, routing.revision, routing.observed, routing.availability])
   const ready = project?.available && connection === "connected" && !!snapshot?.runtime.generation
   useLayoutEffect(() => {
     if (ready && draft.retryThread) void readRetry()
@@ -98,16 +103,17 @@ export function Composer(props: ComposerProps) {
         }} />
       <div className="row composer-actions">
         <Attachments {...attachments} />
-        <ModelPicker key={JSON.stringify([projectId, threadId])} projectId={projectId} threadId={threadId}
-          update={snapshot?.choiceChange} local={threadId ? undefined : draft.choice} select={select} saving={saving}
-          onDefaultReviewer={defaultRouting} ready={!!ready} busy={!!busy || !!draft.saving} />
-        {routingUnknown && <div role="status" className="delivery">Refresh to check the approval reviewer before sending.</div>}
-        <ReviewerControl state={routing} global={global} ready={!!ready && !busy && (!draft.retryThread || !!draft.savedRouting)}
-          active={!!activeTurnId} saving={!!draft.routingBusy} onChange={setRouting} />
-        {draft.routingError && <div role="status" className="delivery">{draft.routingError}
-          {draft.retryThread && !draft.savedRouting && <button disabled={!ready || draft.routingBusy}
-            onClick={() => void readRetry()}>Check reviewer</button>}</div>}
-        <span className="fill" />
+        <div className="row composer-options">
+          <ModelPicker key={JSON.stringify([projectId, threadId])} projectId={projectId} threadId={threadId}
+            update={snapshot?.choiceChange} local={threadId ? undefined : draft.choice} select={select} saving={saving}
+            onDefaultReviewer={defaultRouting} ready={!!ready} busy={!!busy || !!draft.saving} />
+          {routingUnknown && <div role="status" className="delivery picker-note">Refresh to check the approval reviewer before sending.</div>}
+          <ReviewerControl key={JSON.stringify(["reviewer", projectId, threadId])} state={routing} global={global} ready={!!ready && !busy && (!draft.retryThread || !!draft.savedRouting)}
+            active={!!activeTurnId} saving={!!draft.routingBusy} onChange={setRouting} />
+          {draft.routingError && <div role="status" className="delivery picker-note">{draft.routingError}
+            {draft.retryThread && !draft.savedRouting && <button disabled={!ready || draft.routingBusy}
+              onClick={() => void readRetry()}>Check reviewer</button>}</div>}
+        </div>
         {activeTurnId && <button className="stop" disabled={!ready || busy} onClick={stop}>
           <Square size={13} fill="currentColor" />Stop</button>}
         {draft.missingThread ? <button className="primary" disabled={!ready} onClick={abandonRetry}>Use new chat</button>

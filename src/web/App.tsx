@@ -1,3 +1,4 @@
+import type { ReviewerState } from "../shared/reviewer"
 import { Settings, type Section } from "./Settings"
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react"
 import { Folder, Pencil } from "lucide-react"
@@ -59,6 +60,7 @@ type Props = { theme: string; appearance(value: string): void; logout(): void; e
 function WorkspaceView({ theme, appearance, logout, error }: Props) {
   const [target, setTarget] = useState(() => linkedTarget() ?? lastSelection())
   const [settings, setSettings] = useState<Section | null>()
+  const [currentReviewer, setCurrentReviewer] = useState<ReviewerState>()
   const covered = settings !== undefined
   const invoker = useRef<HTMLElement | null>(null)
   const [reveal, setReveal] = useState<string>()
@@ -292,7 +294,7 @@ function WorkspaceView({ theme, appearance, logout, error }: Props) {
         </button>)}
         <button className="primary" disabled={!online} onClick={() => setDialog(null)}>Add project</button>
       </div>)}
-      <Composer projectId={selected ?? ""} threadId={target?.threadId} workspace={workspace}
+      <Composer onReviewer={setCurrentReviewer} projectId={selected ?? ""} threadId={target?.threadId} workspace={workspace}
         activeTurnId={activeTurnId}
         onDraft={id => open(id)} onCreated={next => open(next.projectId, next.threadId)} />
     </main>
@@ -305,7 +307,7 @@ function WorkspaceView({ theme, appearance, logout, error }: Props) {
         else workspace.refresh()
       }} />}
     </div>
-    {covered && <Settings section={settings} mobile={mobile} workspace={workspace} usage={usage} theme={theme}
+    {covered && <Settings current={currentReviewer} section={settings} mobile={mobile} workspace={workspace} usage={usage} theme={theme}
       appearance={appearance} select={selectSection} back={() => mobile && settings ? history.back() : leave()}
       close={leave} review={(target, token) => { destination.current = { target, token }; leave() }} />}
   </WarningScope>

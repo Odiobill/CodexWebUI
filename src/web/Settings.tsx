@@ -1,5 +1,8 @@
+import { ownerSettingsSchema, type OwnerSettings, type PreferenceEdit } from "../shared/preferences"
+import { resolveReviewer, type Reviewer, type ReviewerState } from "../shared/reviewer"
+import { reviewerLabel } from "./ReviewerControl"
 import { useEffect, useLayoutEffect, useRef, useState } from "react"
-import { ArrowLeft, ChevronRight, CircleHelp, Info, Package, Palette, RefreshCw, ChartNoAxesColumn } from "lucide-react"
+import { ArrowLeft, ShieldCheck, ChevronRight, CircleHelp, Info, Package, Palette, RefreshCw, ChartNoAxesColumn } from "lucide-react"
 import type { Target } from "../shared/api"
 import { sameTarget } from "../shared/events"
 import { inventorySchema, aboutSchema, type Inventory, type About } from "../shared/installation"
@@ -9,11 +12,13 @@ import { UsageDetails } from "./Usage"
 import type { UsageController } from "./useUsage"
 
 const sections = {
-  appearance: ["Appearance", Palette], subscription: ["Subscription", ChartNoAxesColumn],
+  appearance: ["Appearance", Palette], permissions: ["Permissions", ShieldCheck],
+  subscription: ["Subscription", ChartNoAxesColumn],
   plugins: ["Installed plugins", Package], about: ["About", Info],
 } as const
 export type Section = keyof typeof sections
 type Props = {
+  current?: ReviewerState
   workspace: Workspace
   usage: UsageController
   section: Section | null
@@ -108,6 +113,53 @@ function AboutSection({ workspace }: Pick<Props, "workspace">) {
   </dl>
 }
 
+type PermissionProps = {
+  settings: OwnerSettings
+  current?: ReviewerState
+  save(edit: PreferenceEdit): Promise<void>
+  offline?: boolean
+}
+
+export function Permissions({ settings, current, save, offline }: PermissionProps) {
+  const [saving, setSaving] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const global = settings.reviewer
+  async function change(choice: Reviewer | null) {
+    if (offline || saving || choice === global.choice) return
+    if (choice === "auto_review" && !window.confirm(
+      "Enable automatic review for new and existing conversations using the Settings default across all projects and devices? Explicit choices and active work stay unchanged. Codex may still ask you."
+    )) return
+    setSaving(true)
+    setFailed(false)
+    try { await save({ key: "reviewer", revision: global.revision, choice }) }
+    catch { setFailed(true) }
+    finally { setSaving(false) }
+  }
+  return <>
+    <fieldset className="permissions" disabled={offline || saving}>
+      <legend>Default approval behavior</legend>
+      {([null, "user", "auto_review"] as const).map(choice =>
+        <label key={choice ?? "native"}>
+          <input type="radio" name="reviewer" checked={global.choice === choice} aria-label={reviewerLabel(choice)}
+            aria-describedby={"description-" + choice} onChange={() => void change(choice)} />
+          <span>{reviewerLabel(choice)}
+            <small id={"description-" + choice}>{choice === null
+              ? "Follow Codex, which may use automatic review or retain a previous override in this session."
+              : choice === "user" ? "Ask you when an action needs approval."
+              : "Let Codex review eligible actions automatically. It may still ask you."}</small>
+          </span>
+        </label>)}
+    </fieldset>
+    {offline && <p role="status">Offline. Reconnect to change the default.</p>}
+    {saving && <p role="status">Saving…</p>}
+    {failed && <p role="alert">Could not confirm the change. Review the current default before trying again.</p>}
+    <p>Applies to the next normal turn in new and existing conversations using the Settings default
+      across all projects and devices. Explicit choices, active work and pending approvals stay unchanged.</p>
+    {current && <p>Current conversation · {current.choice ? reviewerLabel(current.choice) + " (explicit)"
+      : "Settings default · " + reviewerLabel(resolveReviewer(current, global))}</p>}
+  </>
+}
+
 export function Settings(props: Props) {
   const { section, mobile, workspace, usage, select, back, close, theme, appearance } = props
   const heading = useRef<HTMLHeadingElement>(null)
@@ -137,6 +189,19 @@ export function Settings(props: Props) {
           </label>
           <p>Applies to this device.</p>
         </>}
+        {detail === "permissions" && (workspace.snapshot?.preferences
+          ? <Permissions settings={workspace.snapshot.preferences} current={props.current}
+              offline={workspace.connection !== "connected"} save={async edit => {
+                try {
+                  ownerSettingsSchema.parse(await request("/api/preferences", {
+                    method: "POST", body: JSON.stringify(edit), signal: AbortSignal.timeout(15000),
+                  }))
+                } catch (error) {
+                  workspace.refresh()
+                  throw error
+                }
+              }} />
+          : <p role="status">Approval preferences unavailable. Reconnect to refresh.</p>)}
         {detail === "subscription" && <>
           <UsageDetails controller={usage} />
           {usage.view.usage?.readAt != null && <p>Last updated {new Date(usage.view.usage.readAt).toLocaleString()}</p>}

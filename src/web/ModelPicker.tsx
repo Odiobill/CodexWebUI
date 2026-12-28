@@ -12,12 +12,13 @@ type PickerProps = {
   update: Snapshot["choiceChange"]
   local?: Choice
   select(choice?: Choice): void
+  onDefaultReviewer?(value: ModelOptions["defaultReviewer"], unsupported?: boolean): void
   saving(pending: boolean): void
 }
 
 const label = (effort: string) => effort === "xhigh" ? "Extra high" : effort[0].toUpperCase() + effort.slice(1)
 
-export function ModelPicker({ projectId, threadId, ready, busy, update, local, select, saving }: PickerProps) {
+export function ModelPicker({ projectId, threadId, ready, busy, update, local, select, saving, onDefaultReviewer }: PickerProps) {
   const [options, setOptions] = useState<ModelOptions>()
   const [discoveryFailed, setDiscoveryFailed] = useState(false)
   const [error, setError] = useState("")
@@ -28,6 +29,7 @@ export function ModelPicker({ projectId, threadId, ready, busy, update, local, s
   // The previous controls remain usable while reconnecting. Validate the
   // selection at response time, including edits made during the request.
   const checkSelection = useEffectEvent((next: ModelOptions) => {
+    if (!threadId) onDefaultReviewer?.(next.defaultReviewer, next.unsupportedReviewer)
     if (local && !next.models.some(m => m.model === local.model && m.efforts.includes(local.effort))) {
       select()
       setUnavailable(true)
@@ -49,6 +51,7 @@ export function ModelPicker({ projectId, threadId, ready, busy, update, local, s
       checkSelection(next)
     }).catch(() => {
       if (abort.signal.aborted || id !== version.current) return
+      if (!threadId) onDefaultReviewer?.(null)
       setOptions(undefined)
       setDiscoveryFailed(true)
     })

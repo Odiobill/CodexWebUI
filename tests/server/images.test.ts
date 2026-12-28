@@ -144,7 +144,8 @@ it("detects formats from bytes and binds the images to the operation, including 
   expect(await submit([jpeg, webp], { opId, draftReviewer: "user" })).toBe(200)
   expect(content).toEqual([{ type: "text", text: "Look" }, { type: "image", url: inline(jpeg, "jpeg") },
     { type: "image", url: inline(webp, "webp") }])
-  expect(await submit([png], { opId })).toBe(409)
+  expect(await submit([png], { opId, draftReviewer: "user" })).toBe(409)
+  expect(await submit([jpeg, webp], { opId, draftReviewer: "auto_review" })).toBe(409)
   expect(await submit([png], { text: "", threadId: "t", expectedTurnId: "run" })).toBe(200)
   expect(content).toEqual([{ type: "image", url: inline(png) }])
   expect(JSON.stringify(db.prepare("SELECT * FROM operations").all())).not.toContain("base64")

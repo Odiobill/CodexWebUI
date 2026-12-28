@@ -21,7 +21,7 @@ type Work = Target & {
 }
 
 const config = z.object({ config: z.object({
-  model: id.nullish(), model_reasoning_effort: id.nullish(), model_provider: id.nullish(),
+  approvals_reviewer: z.unknown().optional(), model: id.nullish(), model_reasoning_effort: id.nullish(), model_provider: id.nullish(),
 }) })
 const modelPage = z.object({
   data: z.array(z.object({
@@ -63,7 +63,10 @@ async function catalog(rpc: Rpc, cwd?: string, thread?: NativeSettings, saved?: 
       .find((e): e is string => !!e && model.efforts.includes(e)) ?? model.defaultEffort
     const requested = saved ?? { model: thread?.model ?? settings.model, effort: thread?.reasoningEffort ?? defaultEffort }
     const fallback = (!!requested.model && requested.model !== model.model) || (!!requested.effort && requested.effort !== effort)
-    return { models, effective: { model: model.model, effort }, fallback }
+    const routing = observedReviewer(settings.approvals_reviewer)
+    return { models, ...(!thread && settings.approvals_reviewer != null && {
+      defaultReviewer: routing.observed, unsupportedReviewer: routing.availability === "unsupported",
+    }), effective: { model: model.model, effort }, fallback }
   } catch {
     throw new HistoryError(503, "Model list unavailable. Try again shortly.", true)
   }
@@ -111,7 +114,7 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
     app.live.publish({ type: "reviewer", target: { projectId: target.projectId, threadId: target.threadId }, value })
     return value
   }
-  async function setReviewer(target: Target, input: Preference, valid: () => boolean) {
+  async function setReviewer(target: Target, input: Preference | null, valid: () => boolean) {
     const rpc = app.runtime.current
     if (!rpc) throw new HistoryError(503, "Codex is offline.")
     const registration = await app.projects.requireRegistration(target.projectId)
@@ -119,6 +122,7 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
     else await app.history.check(target, rpc, registration)
     verify(rpc)
     if (!valid()) throw new HistoryError(401, "Session expired")
+    if (!input) return reviewer(target)
     const availability = reviewer(target).availability
     if (input.choice && (availability === "unsupported" || availability === "restricted")) {
       throw new HistoryError(409, "Reviewer selection is unavailable.")

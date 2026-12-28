@@ -91,6 +91,11 @@ export function installHistory(app: FastifyInstance, db: DatabaseSync, origin: s
       }
       throw error
     })
+    routes.post("/api/reviewer/read", async request => {
+      const input = targetSchema.safeParse(request.body)
+      if (!input.success) throw new HistoryError(400, "Invalid conversation")
+      return turns.setReviewer(input.data, null, () => app.auth.valid(request.session!.id))
+    })
     routes.post("/api/reviewer", async request => {
       const input = targetSchema.extend(preferenceSchema.shape).safeParse(request.body)
       if (!input.success) throw new HistoryError(400, "Invalid reviewer choice")

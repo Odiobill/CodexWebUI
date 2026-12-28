@@ -3,6 +3,7 @@ import { ArrowUp, Info, Square } from "lucide-react"
 import { sameTarget, siblingWarning } from "../shared/events"
 import { createDrafts, type ComposerProps } from "./drafts"
 import { Attachments, Previews } from "./Attachments"
+import { ReviewerControl } from "./ReviewerControl"
 import { ModelPicker } from "./ModelPicker"
 
 export type { ComposerProps } from "./drafts"
@@ -14,13 +15,16 @@ export function Composer(props: ComposerProps) {
   useLayoutEffect(() => drafts.sync(props))
   useLayoutEffect(() => drafts.close, [drafts])
   const { draft, busy, pending, recoveryNotice, submit, stop, edit, recheck, dismiss, review, reviews, abandonRetry,
-    touch, select, saving, attach, needsReview, remoteMissing } = drafts.read(props)
+    routing, setRouting, defaultRouting, readRetry, touch, select, saving, attach, needsReview, remoteMissing } = drafts.read(props)
   const composing = useRef(false)
   const editor = useRef<HTMLTextAreaElement>(null)
   const project = snapshot?.projects.find(p => p.id === projectId)
   const visible = !!snapshot && !!project && (!threadId || sameTarget(snapshot.target, { projectId, threadId }))
   const ready = project?.available && connection === "connected" && !!snapshot?.runtime.generation
-  const canSend = ready && !busy && !needsReview && (!draft.saving || activeTurnId) && !draft.reviewThread && !draft.missingThread &&
+  useLayoutEffect(() => {
+    if (ready && draft.retryThread) void readRetry()
+  }, [ready, projectId, threadId, draft.retryThread, draft.retryEpoch])
+  const canSend = ready && !busy && !needsReview && (!(draft.saving || draft.routingBusy || (draft.retryThread && !draft.savedRouting)) || activeTurnId) && !draft.reviewThread && !draft.missingThread &&
     (!!draft.text.trim() || !!(threadId && draft.files.length))
   const warning = snapshot && siblingWarning(snapshot.summaries, { projectId, threadId: threadId ?? "" })
   const latest = snapshot?.turns.items[0]
@@ -92,7 +96,12 @@ export function Composer(props: ComposerProps) {
         <Attachments {...attachments} />
         <ModelPicker key={JSON.stringify([projectId, threadId])} projectId={projectId} threadId={threadId}
           update={snapshot?.choiceChange} local={threadId ? undefined : draft.choice} select={select} saving={saving}
-          ready={!!ready} busy={!!busy || !!draft.saving} />
+          onDefaultReviewer={defaultRouting} ready={!!ready} busy={!!busy || !!draft.saving} />
+        <ReviewerControl state={routing} ready={!!ready && !busy && (!draft.retryThread || !!draft.savedRouting)}
+          active={!!activeTurnId} saving={!!draft.routingBusy} onChange={setRouting} />
+        {draft.routingError && <div role="status" className="delivery">{draft.routingError}
+          {draft.retryThread && !draft.savedRouting && <button disabled={!ready || draft.routingBusy}
+            onClick={() => void readRetry()}>Check reviewer</button>}</div>}
         <span className="fill" />
         {activeTurnId && <button className="stop" disabled={!ready || busy} onClick={stop}>
           <Square size={13} fill="currentColor" />Stop</button>}

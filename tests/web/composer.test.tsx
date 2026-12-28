@@ -17,6 +17,9 @@ const posts: Send[] = []
 const stops: unknown[] = []
 const snapshots: string[] = []
 const lookups: string[] = []
+const preferences: unknown[] = []
+let savePreference: (body: object) => Promise<Response>
+let defaultReviewer: string | undefined
 let mobile: boolean
 let turns: LiveTurn[]
 let data: Snapshot
@@ -32,6 +35,9 @@ class Socket {
 }
 
 beforeEach(() => {
+  preferences.length = 0
+  defaultReviewer = undefined
+  savePreference = async body => Response.json({ ...body, observed: null, availability: "unknown" })
   turns = []
   mobile = false
   send = accepted
@@ -50,7 +56,7 @@ beforeEach(() => {
     if (url === "/api/logout") return new Response(null, { status: 204 })
     if (url.startsWith("/api/models?")) return Response.json({
       models: ["standard", "custom"].map(model => ({ model, name: model, efforts: ["medium"], defaultEffort: "medium" })),
-      effective: { model: "standard", effort: "medium" }, fallback: false,
+      defaultReviewer, effective: { model: "standard", effort: "medium" }, fallback: false,
     })
     if (url.startsWith("/api/snapshot")) {
       snapshots.push(url)
@@ -66,6 +72,10 @@ beforeEach(() => {
     if (url.includes("/threads/")) return Response.json({ items: turns, next: null })
     if (new Headers(init.headers).get("x-csrf-token") !== "secret") return fail(403)
     const body = JSON.parse(String(init.body))
+    if (url === "/api/reviewer/read") return Response.json(data.reviewer ?? {
+      choice: null, revision: 0, observed: null, availability: "unknown",
+    })
+    if (url === "/api/reviewer") { preferences.push(body); return savePreference(body) }
     if (url === "/api/turns") { posts.push(body); return send(body) }
     if (url === "/api/stop") { stops.push(body); return stop() }
     return fail(400)
@@ -635,4 +645,85 @@ it("does not retarget a new draft to an empty remote first thread", async () => 
   await click("Send message")
   await screen.findByLabelText("Copy thread ID")
   expect(posts).toEqual([{ projectId: "p", opId: expect.any(String), text: "unrelated" }])
+})
+
+const reviewer = () => screen.getByRole("checkbox", { name: "Approve for me" })
+it("keeps reviewer choices in the originating draft and uses a mixed state until known", async () => {
+  render(<App />)
+  await open()
+  expect(reviewer()).toBePartiallyChecked()
+  fireEvent.click(reviewer())
+  expect(reviewer()).toBeChecked()
+  await open("New chat in Other")
+  expect(reviewer()).toBePartiallyChecked()
+  await open()
+  type("start")
+  enter()
+  expect(posts[0].draftReviewer).toBe("auto_review")
+  expect(preferences).toEqual([])
+})
+
+it("lets the owner explicitly uncheck an automatic project default", async () => {
+  defaultReviewer = "auto_review"
+  render(<App />)
+  await open()
+  await waitFor(() => expect(reviewer()).toBeChecked())
+  fireEvent.click(reviewer())
+  type("manual")
+  enter()
+  expect(posts[0].draftReviewer).toBe("user")
+})
+
+it("fences normal sends while saving and reconciles a lost response without replay", async () => {
+  data.reviewer = { choice: "user", revision: 3, observed: null, availability: "unknown" }
+  const pending = Promise.withResolvers<Response>()
+  savePreference = () => pending.promise
+  render(<App />)
+  await open(/Existing/)
+  type("retain")
+  fireEvent.click(reviewer())
+  expect(button("Send message")).toBeDisabled()
+  enter()
+  expect(posts).toHaveLength(0)
+  data.reviewer = { ...data.reviewer, choice: "auto_review", revision: 4 }
+  pending.reject(new Error("lost"))
+  await waitFor(() => expect(reviewer()).toBeChecked())
+  expect(input()).toHaveValue("retain")
+  expect(preferences).toEqual([{ ...target, revision: 3, choice: "auto_review" }])
+  expect(posts).toHaveLength(0)
+  await click("Send message")
+  expect(posts[0].reviewerRevision).toBe(4)
+})
+
+it("leaves steering usable during reviewer save and omits preference fields", async () => {
+  turns = [active]
+  savePreference = () => new Promise(() => {})
+  render(<App />)
+  await open(/Existing/)
+  fireEvent.click(reviewer())
+  type("steer")
+  expect(button("Stop")).toBeEnabled()
+  await click("Steer")
+  expect(posts[0]).not.toHaveProperty("reviewerRevision")
+  expect(posts[0]).not.toHaveProperty("draftReviewer")
+})
+
+it("supports deliberate recovery for a restricted empty first turn", async () => {
+  data.reviewer = { choice: "auto_review", revision: 1, observed: null, availability: "restricted" }
+  send = ({ opId }) => Response.json({ opId, state: "rejected", threadId: "empty" })
+  render(<App />)
+  await open()
+  fireEvent.click(reviewer())
+  type("keep")
+  enter()
+  await screen.findByRole("button", { name: "Retry" })
+  await waitFor(() => expect(reviewer()).toBeDisabled())
+  savePreference = async () => Response.json({ ...data.reviewer, choice: null, revision: 2 })
+  await click("Use Codex default")
+  await waitFor(() => expect(button("Retry")).toBeEnabled())
+  expect(preferences).toEqual([{ projectId: "p", threadId: "empty", choice: null, revision: 1 }])
+  expect(posts).toHaveLength(1)
+  await click("Retry")
+  expect(posts[1]).toMatchObject({ threadId: "empty", reviewerRevision: 2 })
+  expect(posts[1]).not.toHaveProperty("draftReviewer")
 })

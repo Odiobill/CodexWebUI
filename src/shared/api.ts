@@ -47,6 +47,7 @@ export const modelQuerySchema = z.strictObject({ projectId: option.optional(), t
 export const setChoiceSchema = z.strictObject({ projectId: option, threadId: option, choice: choiceSchema })
 export const modelOptionsSchema = z.strictObject({
   models: z.array(z.strictObject({ model: option, name: option, efforts: z.array(option).min(1), defaultEffort: option })),
+  defaultReviewer: reviewerSchema.nullable().optional(), unsupportedReviewer: z.boolean().optional(),
   effective: choiceSchema, fallback: z.boolean(),
 })
 export type ModelOptions = z.infer<typeof modelOptionsSchema>

@@ -2,6 +2,7 @@ import {
   imageBytes, imageLimit, imageTypes, operationIdSchema, pageSchema, receiptSchema, turnSchema,
   type Choice, type Receipt, type Send, type Target,
 } from "../shared/api"
+import { reviewerState, type ReviewerState, type Reviewer } from "../shared/reviewer"
 import { ApiError, message, request } from "./client"
 import type { Workspace } from "./workspace"
 
@@ -19,6 +20,13 @@ type Draft = {
   files: File[]
   imageError?: string
   choice?: Choice
+  draftReviewer?: Reviewer
+  defaultReviewer?: Reviewer | null
+  unsupportedReviewer?: boolean
+  savedRouting?: ReviewerState
+  routingBusy?: boolean
+  routingError?: string
+  retryEpoch?: number
   saving?: boolean
   touched?: string
   notice?: string
@@ -144,6 +152,7 @@ export function createDrafts(render: () => void) {
       if (move) drafts.delete(key)
       drafts.set(move ? destination : key, { ...draft,
         missingThread,
+        retryEpoch: (draft.retryEpoch ?? 0) + 1,
         retryThread: first && !reviewThread && !missingThread ? threadId ?? draft.retryThread : undefined,
         reviewThread: move ? undefined : reviewThread, retry: true,
         notice: missingThread ? deliveryWarnings.missing
@@ -213,15 +222,27 @@ export function createDrafts(render: () => void) {
     } finally { op.checking = false }
   }
 
+  function routingFor(draft: Draft, threadId?: string, snapshot = view?.workspace.snapshot): ReviewerState {
+    const current = threadId ? snapshot?.reviewer : undefined
+    if (threadId || draft.retryThread) {
+      if (draft.savedRouting && draft.savedRouting.revision > (current?.revision ?? -1)) return draft.savedRouting
+      return current ?? { revision: 0, choice: null, observed: null, availability: "unknown" }
+    }
+    return { choice: draft.draftReviewer ?? null, revision: 0, observed: draft.defaultReviewer ?? null,
+      availability: draft.unsupportedReviewer ? "unsupported" : "unknown" }
+  }
+
   async function submit() {
     if (!view || !ready()) return
     const { projectId, threadId, activeTurnId } = view
     const key = keyOf(projectId, threadId)
     const draft = get(key)
     if ((!draft.text.trim() && !(threadId && draft.files.length)) || draft.reviewThread || draft.missingThread ||
-        busy(key) || (draft.saving && !activeTurnId)) return
+        busy(key) || ((draft.saving || draft.routingBusy || (draft.retryThread && !draft.savedRouting)) && !activeTurnId)) return
     const opId = crypto.randomUUID()
     const input = { opId, projectId, threadId: threadId ?? draft.retryThread, expectedTurnId: activeTurnId, text: draft.text,
+      ...(!activeTurnId && (threadId || draft.retryThread
+        ? { reviewerRevision: routingFor(draft, threadId).revision } : { draftReviewer: draft.draftReviewer })),
       choice: threadId || activeTurnId ? undefined : draft.choice }
     const op: Operation = { opId, key, input, posting: true }
     operations.push(op)
@@ -233,6 +254,11 @@ export function createDrafts(render: () => void) {
       if (result.state === "accepted" || result.state === "rejected") return finish(op, result)
     } catch (e) {
       if (e instanceof ApiError && e.status >= 400 && e.status < 500) {
+        // A pre-dispatch failure may have happened after creation of a verified native ID.
+        if (!input.threadId && e.status === 409) {
+          op.posting = false
+          return void check(op)
+        }
         return finish(op, { opId, state: "rejected" }, message(e), e.status === 404 ? "missing" : undefined)
       }
     }
@@ -277,6 +303,44 @@ export function createDrafts(render: () => void) {
     },
     read({ projectId, threadId, workspace: { snapshot } }: ComposerProps) {
       const key = keyOf(projectId, threadId)
+      const routing = routingFor(get(key), threadId, snapshot)
+      function patch(update: Partial<Draft>) {
+        drafts.set(key, { ...get(key), ...update })
+        render()
+      }
+      async function readRetry() {
+        const retry = get(key).retryThread
+        if (!retry || get(key).routingBusy || !ready()) return
+        patch({ routingBusy: true })
+        try {
+          const savedRouting = reviewerState.parse(await request("/api/reviewer/read", {
+            method: "POST", body: JSON.stringify({ projectId, threadId: retry }), signal: AbortSignal.timeout(15000),
+          }))
+          if (get(key).retryThread === retry) patch({ savedRouting, routingBusy: false, routingError: undefined })
+        } catch {
+          if (get(key).retryThread === retry) patch({ routingBusy: false, savedRouting: undefined,
+            routingError: "Could not check the reviewer. Check again before retrying." })
+        }
+      }
+      async function setRouting(choice: Reviewer | null) {
+        const draft = get(key)
+        if (!ready() || draft.routingBusy || busy(key)) return
+        const destination = threadId ?? draft.retryThread
+        if (!destination) return patch({ draftReviewer: choice ?? undefined })
+        patch({ routingBusy: true, routingError: undefined })
+        try {
+          const savedRouting = reviewerState.parse(await request("/api/reviewer", {
+            method: "POST", signal: AbortSignal.timeout(15000),
+            body: JSON.stringify({ projectId, threadId: destination, revision: routing.revision, choice }),
+          }))
+          patch({ savedRouting, routingBusy: false })
+        } catch {
+          patch({ routingBusy: false, savedRouting: undefined,
+            routingError: "Could not confirm the change. Review the current selection." })
+          if (draft.retryThread) await readRetry()
+          else view?.workspace.refresh()
+        }
+      }
       const pending = operations.find(op => !op.key || op.key === key || (!op.input && op.origin === key))
       const reviewed = reviewsByTarget.get(key)
       const needsReview = !!reviewed || snapshot?.unresolved?.some(row => row.projectId === projectId &&
@@ -296,6 +360,10 @@ export function createDrafts(render: () => void) {
         } }]
       })
       return {
+        routing, setRouting, readRetry,
+        defaultRouting(defaultReviewer?: Reviewer | null, unsupportedReviewer?: boolean) {
+          if (!threadId && !get(key).retryThread) patch({ defaultReviewer, unsupportedReviewer })
+        },
         draft: get(key), busy: busy(key), pending, submit, stop, reviews, needsReview,
         recoveryNotice: reviewed ? deliveryWarnings[reviewed] : recoveryNotice,
         remoteMissing: reviewed === "missing",

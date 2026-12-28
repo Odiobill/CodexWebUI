@@ -112,7 +112,7 @@ it("authenticates a deep link before displaying it, applies appearance locally a
   await click("Sign out")
   expect(await screen.findByLabelText("Owner password")).toBeVisible()
   expect(screen.queryByText("Backups")).toBeNull()
-  expect(sockets[0].readyState).toBe(3)
+  await waitFor(() => expect(sockets[0].readyState).toBe(3))
   expect(location.hash).toBe("")
   expect(localStorage.length).toBe(1)
 })

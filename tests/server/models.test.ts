@@ -63,7 +63,7 @@ beforeEach(async () => {
       if (method === "thread/unsubscribe") return { status: "unsubscribed" }
       if (method === "turn/start") return { turn: { id: "turn", status: "inProgress" } }
       if (method === "turn/steer") return { turnId: p.expectedTurnId }
-      if (method === "config/read") return { config: { model: "standard", model_reasoning_effort: "low", secret: "private" } }
+      if (method === "config/read") return { config: { model: "standard", model_reasoning_effort: "low", approvals_reviewer: "auto_review", secret: "private" } }
       if (method === "model/list") {
         const model = p.cursor ? "custom" : "standard"
         const efforts = p.cursor ? ["high"] : ["medium", "low"]
@@ -94,7 +94,7 @@ afterEach(async () => {
 
 it("pages through native models and uses project configuration then existing thread settings", async () => {
   const result = await models({ projectId: target.projectId })
-  expect(result.json()).toMatchObject({ effective: defaults,
+  expect(result.json()).toMatchObject({ defaultReviewer: "auto_review", effective: defaults,
     models: [{ model: "standard", efforts: ["medium", "low"] }, { model: "custom", efforts: ["high"] }] })
   expect(result.payload).not.toContain("private")
   expect(params("config/read")[0]).toMatchObject({ cwd: root })

@@ -967,3 +967,18 @@ it("never retries an uncertain delegated answer", async () => {
   expect(await answerWorker(original, approve, token)).toBe(409)
   expect(rpc.reply).toHaveBeenCalledOnce()
 })
+
+it("binds file summaries to the exact delegated turn and item", async () => {
+  workers("first", "second")
+  const worker = delegated("first")
+  for (const [threadId, turnId, itemId, path] of [
+    ["first", "worker-turn", "item", "verified.txt"], ["first", "old", "item", "old.txt"],
+    ["first", "worker-turn", "other", "other.txt"], ["second", "worker-turn", "item", "sibling.txt"],
+  ]) emit({ kind: "notification", method: "item/fileChange/patchUpdated", params: {
+    threadId, turnId, itemId, changes: [{ path, kind: { type: "add" }, diff: "private" }],
+  } })
+  ask("item/fileChange/requestApproval", { ...common, ...worker }, 1)
+  await settle()
+  expect(app.requests.pending()).toMatchObject([{ fileSummary: "Add verified.txt" }])
+  expect(JSON.stringify(app.requests.pending())).not.toContain("private")
+})

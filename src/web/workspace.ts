@@ -1,9 +1,14 @@
 import { useEffect, useRef, useState } from "react"
 import type { Page, Summary, Target, Turn } from "../shared/api"
 import {
-  applyEnvelope, envelopeSchema, sameTarget, siblingWarning, snapshotSchema, unreadTurnId, type Envelope, type Snapshot,
+  applyEnvelope, envelopeSchema, sameTarget, siblingWarning, snapshotSchema, unreadTurnId,
+  type Decision, type Envelope, type RequestKey, type Snapshot,
 } from "../shared/events"
 import { ApiError, message, request } from "./client"
+
+export function answerRequest(key: RequestKey, decision: Decision, agentToken?: string) {
+  return request<void>("/api/answers", { method: "POST", body: JSON.stringify({ key, decision, agentToken }) })
+}
 
 class Gap extends Error {}
 

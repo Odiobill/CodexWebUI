@@ -274,8 +274,9 @@ export function createRequests(app: FastifyInstance) {
       return reject(rpc, requestId, parsed ?? "unsupportedRequest", origin.target, origin.rootTurnId, cancelMcp)
     }
     const parent = { ...key, ...origin.target }
-    offer({ ...parsed, rpc, origin, key: parent,
-      pending: { ...parsed.pending, ...parent, turnId: origin.rootTurnId, source } })
+    const pending = { ...parsed.pending, ...parent, turnId: origin.rootTurnId, source }
+    if (pending.kind === "file") pending.fileSummary = app.agents.fileSummary(rpc, origin, pending.scope.itemId)
+    offer({ ...parsed, rpc, origin, key: parent, pending })
   }
 
   function reconcile(rpc: Rpc, recheck = false) {

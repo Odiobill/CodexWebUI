@@ -1,4 +1,4 @@
-import { Component, memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react"
+import { Component, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react"
 import { PreviewScope, usePreview } from "./Preview"
 import { AssistantMarkdown, CopyButton } from "./AssistantMarkdown"
 import { LoaderCircle, Terminal } from "lucide-react"
@@ -6,12 +6,14 @@ import { imageBytes, type Item, type Target } from "../shared/api"
 import { sameTarget, unreadTurnId, type LiveTurn, type Snapshot } from "../shared/events"
 import type { Notice } from "../shared/notices"
 import { WarningBanner, WarningDetail } from "./ApprovalWarnings"
-import { ApiError, message, request } from "./client"
+import { ApiError, message, request, stopAgent } from "./client"
 import { Logo } from "./Navigation"
-import { RequestForm, type RequestProps } from "./RequestForm"
-import type { Workspace } from "./workspace"
+import { AgentActivity } from "./AgentActivity"
+import { RequestGroup } from "./RequestGroup"
+import type { RequestProps } from "./RequestForm"
+import { answerRequest, type Workspace } from "./workspace"
 
-export type ConversationProps = { target: Target; workspace: Workspace; covered?: boolean }
+export type ConversationProps = { target: Target; workspace: Workspace; covered?: boolean; focusToken?: string }
 
 function activityLabel(value: string) {
   if (value === "commandExecution") return "Command"
@@ -103,21 +105,19 @@ class TranscriptAnchor extends Component<AnchorProps, {}, Anchor | null> {
   getSnapshotBeforeUpdate(previous: AnchorProps) {
     const article = this.props.article.current
     if (!article) return null
-    if (previous.notices === this.props.notices) {
-      if (!this.props.stream || previous.stream === this.props.stream) return null
-      const { top, bottom } = article.getBoundingClientRect()
-      for (const element of article.querySelectorAll<HTMLElement>(".inline-request")) {
-        const rect = element.getBoundingClientRect()
-        if (rect.bottom > top && rect.top < bottom) return { element, top: rect.top - top }
-      }
-      return null
-    }
+    const noticesChanged = previous.notices !== this.props.notices
+    if (!noticesChanged && (!this.props.stream || previous.stream === this.props.stream)) return null
     const { top, bottom } = article.getBoundingClientRect()
-    for (const element of article.querySelectorAll<HTMLElement>("section, .warning-detail, .inline-request")) {
+    for (const element of article.querySelectorAll<HTMLElement>(".inline-request")) {
+      const rect = element.getBoundingClientRect()
+      if (rect.bottom > top && rect.top < bottom) return { element, top: rect.top - top }
+    }
+    if (!noticesChanged) return null
+    for (const element of article.querySelectorAll<HTMLElement>("section, .warning-detail")) {
       const rect = element.getBoundingClientRect()
       if (rect.bottom <= top) continue
-      // An insertion inside a turn can move the prompt without moving its section.
-      for (const child of element.querySelectorAll<HTMLElement>(".warning-detail, .inline-request")) {
+      // An insertion inside a turn can move a warning without moving its section.
+      for (const child of element.querySelectorAll<HTMLElement>(".warning-detail")) {
         const bounds = child.getBoundingClientRect()
         if (bounds.bottom > top && bounds.top < bottom) return { element: child, top: bounds.top - top }
       }
@@ -137,12 +137,21 @@ class TranscriptAnchor extends Component<AnchorProps, {}, Anchor | null> {
   render() { return this.props.children }
 }
 
-function Transcript({ workspace, target, snapshot, covered }: ConversationProps & { snapshot: Snapshot }) {
+function Transcript({ workspace, target, snapshot, covered, focusToken }: ConversationProps & { snapshot: Snapshot }) {
   const { turns, runtime } = snapshot
   const online = workspace.connection === "connected"
   const preview = usePreview(!covered && online && !!runtime.generation &&
     snapshot.projects.some(p => p.id === target.projectId && p.available), runtime.generation)
+  const activity = (snapshot.activity ?? []).find(a => sameTarget(a.target, target))
+  const [review, setReview] = useState<string>()
   const pending = snapshot.pending.filter(p => sameTarget(p, target) && p.generation === runtime.generation)
+  const agents = useMemo(() => activity?.agents.map((agent, index, agents) => agents.some(other =>
+    other.label === agent.label && other.agentToken !== agent.agentToken) ? { ...agent, label: agent.label + " " + (index + 1) } : agent), [activity?.agents])
+  useLayoutEffect(() => { if (review) setReview(undefined) }, [review])
+  function displayLabel(p: RequestProps["request"]) {
+    const worker = agents?.find(agent => agent.agentToken === p.source?.agentToken)
+    return worker?.label ?? p.source?.label ?? "Main task"
+  }
   const notices = snapshot.notices.filter(n => sameTarget(n.target, target))
   const unread = unreadTurnId(snapshot, target)
   const marker = online && !covered && !preview.expanded && turns.items.some(t => t.id === unread && t.state === "completed") ? unread : undefined
@@ -157,11 +166,12 @@ function Transcript({ workspace, target, snapshot, covered }: ConversationProps 
   useLayoutEffect(() => {
     const el = article.current!
     const saved = anchor.current
+    if (focusToken) { following.current = false; return }
     if (saved && turns.next !== saved.cursor) {
       if (saved.element.isConnected) el.scrollTop += saved.element.getBoundingClientRect().top - saved.top
       anchor.current = null
     } else if (following.current) el.scrollTop = el.scrollHeight
-  }, [turns, snapshot.pending])
+  }, [turns, snapshot.pending, focusToken])
 
   async function older() {
     const first = article.current?.querySelector("section")
@@ -175,7 +185,7 @@ function Transcript({ workspace, target, snapshot, covered }: ConversationProps 
   }
   const answer: RequestProps["onAnswer"] = async (key, decision) => {
     setDelivery(undefined)
-    try { await request("/api/answers", { method: "POST", body: JSON.stringify({ key, decision }) }) }
+    try { await answerRequest(key, decision, pending.find(p => p.token === key.token)?.source?.agentToken) }
     catch (e) {
       if (!(e instanceof ApiError && e.status === 400)) {
         setDelivery({ token: key.token, message: e instanceof ApiError && e.status === 409
@@ -185,12 +195,11 @@ function Transcript({ workspace, target, snapshot, covered }: ConversationProps 
       throw e
     }
   }
-  function prompt(p: RequestProps["request"]) {
-    const fileSummary = p.kind === "file" ? turns.items.find(turn => turn.id === p.turnId)?.items
-      .find(item => item.type === "fileChange" && item.id === p.scope.itemId)?.text : undefined
-    return <fieldset key={p.token} id={"request-" + p.token} tabIndex={-1} className="inline-request" disabled={!online || covered}>
-      <RequestForm enabled={online && !covered && !preview.expanded} request={p} onAnswer={answer} fileSummary={fileSummary} />
-    </fieldset>
+  function summaryFor(p: RequestProps["request"]) {
+    if (p.kind !== "file") return
+    if (p.source) return p.fileSummary
+    return turns.items.find(turn => turn.id === p.turnId)?.items
+      .find(item => item.type === "fileChange" && item.id === p.scope.itemId)?.text
   }
 
   const detail = (notice: Notice) => <WarningDetail key={notice.id} notice={notice} workspace={workspace} />
@@ -206,15 +215,15 @@ function Transcript({ workspace, target, snapshot, covered }: ConversationProps 
       </div>
       {notices.filter(n => !turns.items.some(t => t.id === n.turnId)).map(detail)}
       {turns.items.toReversed().map(turn => {
-        const questions = pending.filter(p => p.turnId === turn.id)
+        const questions = pending.filter(p => !p.source && p.turnId === turn.id)
         return <section key={turn.id}>
           <TurnContent target={target} turn={turn} waiting={!!questions.length} refresh={workspace.refresh} />
           {turn.id === marker && <div ref={read} className="result-end" />}
           {notices.filter(n => n.turnId === turn.id).map(detail)}
-          {questions.map(prompt)}
         </section>
       })}
-      {pending.filter(p => !turns.items.some(t => t.id === p.turnId)).map(prompt)}
+      {!!pending.length && <RequestGroup requests={pending} displayLabel={displayLabel} focusToken={focusToken ?? review} summaryFor={summaryFor}
+        onAnswer={answer} enabled={online && !covered && !preview.expanded} />}
       {delivery && !pending.some(p => p.token === delivery.token) && <p role="status">{delivery.message}</p>}
       {error && <p role="alert">{error}</p>}
     </div>
@@ -223,5 +232,11 @@ function Transcript({ workspace, target, snapshot, covered }: ConversationProps 
     stream={pending.length && !following.current && !anchor.current ? turns.items : undefined}>
     <WarningBanner notices={notices} workspace={workspace} />
     <PreviewScope.Provider value={preview}>{transcript}</PreviewScope.Provider>
+    {activity && agents && <AgentActivity activity={{ ...activity, agents }} pending={pending}
+      generation={runtime.generation ?? ""} enabled={online && !covered && !preview.expanded}
+      stop={async input => {
+        try { await stopAgent(input) }
+        catch (error) { workspace.refresh(); throw error }
+      }} review={token => { following.current = false; setReview(token) }} />}
   </TranscriptAnchor>
 }

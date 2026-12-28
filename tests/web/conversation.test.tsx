@@ -373,6 +373,7 @@ it("shows file and permission scopes and disables disconnected or expired decisi
   const view = render(<Conversation target={target} workspace={{ ...ws, connection: "offline" }} />)
   expect(screen.getByText(/affected files/)).toBeVisible()
   expect(screen.getByText("Grant root · /tmp/files")).toBeVisible()
+  fireEvent.click(document.getElementById("request-" + permissions.token)!.querySelector("button")!)
   expect(screen.getAllByText(/\/tmp\/out/)[0]).toBeVisible()
   expect(screen.getByText("Accept for session")).toBeDisabled()
   expect(screen.getByText("Allow for this turn")).toBeDisabled()
@@ -509,4 +510,17 @@ it("keeps a visible approval steady as a table streams earlier in the same turn"
   ] }] } }
   view.rerender(<Conversation target={target} workspace={{ ...ws, snapshot }} />)
   expect(prompt.getBoundingClientRect().top).toBe(-100)
+})
+
+it("never displays a matching parent file item as worker evidence", () => {
+  const turn = { ...result, items: [{ type: "fileChange", id: "match", text: "Delete parent" }] }
+  const file: Pending = { ...base, kind: "file", source: { agentToken: "a", label: "Worker" },
+    scope: { itemId: "match", startedAtMs: 1 }, decisions: ["accept", "cancel"] }
+  const chat = (fileSummary?: string) => <Conversation target={target} workspace={workspace({
+    turns: { items: [turn], next: null }, pending: [{ ...file, fileSummary }],
+  })} />
+  const view = render(chat())
+  expect(screen.getByText("File details unavailable.")).toBeVisible()
+  view.rerender(chat("Add worker"))
+  expect(screen.getByText("Add worker")).toBeVisible()
 })

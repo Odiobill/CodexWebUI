@@ -347,3 +347,27 @@ dialog.preview-card.expanded { position: fixed; inset: 0; width: 100%; height: 1
   padding: max(10px, env(safe-area-inset-top)) 12px max(12px, env(safe-area-inset-bottom)) }
 .preview-card iframe { width: 100%; height: min(460px, 57dvh); border: 1px solid var(--line); border-radius: 9px; margin-top: 9px; background: white }
 .preview-card.expanded iframe { flex: 1; min-height: 0 }
+
+.request-group { border: 1px solid var(--line); border-radius: 14px; overflow: hidden; font-size: 14px }
+.request-group > strong { background: var(--warn); padding: 10px 13px }
+.inline-request { border-top: 1px solid var(--edge) }
+.request-toggle, .agent-summary {
+  width: 100%; padding: 9px 13px; gap: 10px; white-space: normal; text-align: left; border-radius: 0;
+}
+.request-toggle small, .agent-list small { display: block; color: var(--sub); font-size: 13px }
+.request-group .prompt { margin: 0; border: 0; padding: 0 13px 10px }
+.agent-activity {
+  margin: 0 auto; border: 1px solid var(--edge); border-radius: 13px; overflow: auto;
+  max-height: 32%; flex-shrink: 0; overflow-wrap: anywhere; font-size: 13px; line-height: 1.4;
+}
+.agent-summary { color: var(--sub); background: var(--rail) }
+.agent-summary strong { display: block; color: var(--ink) }
+.agent-summary svg:first-child { color: var(--a) }
+.agent-list { max-height: 21dvh; overflow-y: auto; overscroll-behavior: contain }
+.agent-list > small { padding: 6px 12px }
+.agent-list > .row { padding: 4px 10px; border-top: 1px solid var(--edge); gap: 4px; flex-wrap: wrap }
+.agent-list > .row > button { padding: 6px 8px; min-height: 38px; color: var(--a); font-weight: 600 }
+.agent-list [role=alert] { flex-basis: 100% }
+@media (max-width: 720px) {
+  .agent-list > .row > button, .request-toggle, .request-group .actions button { min-height: 42px }
+}

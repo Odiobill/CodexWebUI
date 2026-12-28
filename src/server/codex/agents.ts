@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto"
 import type { FastifyInstance } from "fastify"
 import { z } from "zod"
-import { HistoryError } from "./history.js"
+import { HistoryError, normalizedItem, patchUpdated } from "./history.js"
 import type { Activity, AgentStop } from "../../shared/agents.js"
 import type { Target } from "../../shared/api.js"
 import type { Registration } from "../projects.js"
@@ -19,6 +19,7 @@ export type AgentOrigin = {
 }
 
 const id = z.string().min(1).max(256)
+const fileEvent = z.object({ threadId: id, turnId: id, item: z.object({ type: z.literal("fileChange") }).passthrough().optional() })
 const closed = z.object({ threadId: id })
 const turn = z.object({ threadId: id, turn: z.object({ id, status: z.string().optional() }) })
 const spawn = z.object({ threadId: id, turnId: id, item: z.discriminatedUnion("type", [
@@ -44,7 +45,8 @@ type Link = {
 }
 
 function generation(rpc: Rpc) {
-  return { rpc, scheduled: false, scanning: false, sequence: 0, roots: new Map<string, Root>(), links: new Map<string, Link>(),
+  return { rpc, files: new Map<string, string>(), scheduled: false, scanning: false, sequence: 0,
+    roots: new Map<string, Root>(), links: new Map<string, Link>(),
     verified: new Map<string, { origin: AgentOrigin; turnToken: string }>(), published: new Map<string, Activity>(),
     completed: new Set<string>(), retained: new Map<string, number>(),
     active: new Map<string, Set<string>>(), reads: 0, waiting: new Map<() => void, string>() }
@@ -141,6 +143,21 @@ export function createAgents(app: FastifyInstance) {
     if (frame.kind !== "notification") return
     const g = state(rpc)
     if (!g) return
+    // Retain only normalized path summaries for matching callbacks. Never store diffs or child transcripts.
+    if (frame.method === "item/fileChange/patchUpdated" || frame.method === "item/started" || frame.method === "item/completed") {
+      const file = fileEvent.safeParse(frame.params).data
+      if (file && uniqueTurn(g, file.threadId) === file.turnId) {
+        const item = frame.method === "item/fileChange/patchUpdated" ? patchUpdated.safeParse(frame.params).data
+          : normalizedItem.safeParse(file.item).data
+        if (item && item.id.length <= 256) {
+          const key = JSON.stringify([file.threadId, file.turnId, item.id])
+          g.files.delete(key)
+          if (g.files.size >= 128) g.files.delete(g.files.keys().next().value!)
+          if (item.text && item.text.length <= 8192) g.files.set(key, item.text)
+        }
+        return
+      }
+    }
     if (frame.method === "thread/closed") {
       const threadId = closed.safeParse(frame.params).data?.threadId
       if (!threadId) return
@@ -394,6 +411,10 @@ export function createAgents(app: FastifyInstance) {
     return { agentToken: link.token, label: link.label, via: evidence.path.get(link.parentId)?.label }
   }
 
+  function fileSummary(rpc: Rpc, origin: AgentOrigin, itemId: string) {
+    return state(rpc)?.files.get(JSON.stringify([origin.threadId, origin.turnId, itemId]))
+  }
+
   function activeTurn(rpc: Rpc, threadId: string) {
     const g = state(rpc)
     return g && uniqueTurn(g, threadId)
@@ -522,5 +543,5 @@ export function createAgents(app: FastifyInstance) {
     return false
   }
 
-  return { root, observe, stopAgent, verify, source, activeTurn, activity, refresh, finishRoot, busy, projects }
+  return { root, observe, stopAgent, verify, source, fileSummary, activeTurn, activity, refresh, finishRoot, busy, projects }
 }

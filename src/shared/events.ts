@@ -58,7 +58,7 @@ const prompt = requestKeySchema.extend({
 const base = prompt.extend({ decisions: z.array(z.union([simple, z.literal("submit")])) })
 export const pendingSchema = z.discriminatedUnion("kind", [
   commandViewSchema.safeExtend({ ...prompt.shape, kind: z.literal("command") }),
-  base.extend({ kind: z.literal("file"), scope: z.strictObject({ ...approval, grantRoot: z.string().nullish() }) }),
+  base.extend({ kind: z.literal("file"), fileSummary: z.string().max(8192).optional(), scope: z.strictObject({ ...approval, grantRoot: z.string().nullish() }) }),
   base.extend({ kind: z.literal("permissions"), scope: z.strictObject({ ...approval, environmentId, cwd: id, permissions: permissionsSchema }) }),
   base.extend({ kind: z.literal("input"), scope: z.strictObject({ itemId: id, isBlocking: z.boolean(), autoResolutionMs: limit }),
     fields: questionsSchema }),

@@ -10,7 +10,7 @@ import type { NameState } from "../shared/names"
 import { Composer } from "./Composer"
 import { Conversation } from "./Conversation"
 import { saveOutstanding } from "./drafts"
-import { Logo, Navigation, SidebarToggle } from "./Navigation"
+import { Logo, Navigation, navigationRows, SidebarToggle } from "./Navigation"
 import { ProjectDialog } from "./ProjectDialog"
 import { lastSelection, storage, useSession } from "./session"
 import { useUsage } from "./useUsage"
@@ -225,6 +225,13 @@ function WorkspaceView({ theme, appearance, logout, error }: Props) {
     if (mobile) setVisible(false)
   }
 
+  function openFromSidebar(projectId: string, threadId?: string, title?: string) {
+    const prompt = threadId && snapshot?.pending.find(p => p.generation === snapshot.runtime.generation &&
+      sameTarget(p, { projectId, threadId }))
+    if (prompt) setReveal("request-" + prompt.token)
+    open(projectId, threadId, title)
+  }
+
   async function retry() {
     setRuntimeError("")
     try { await request("/api/runtime/retry", { method: "POST" }) }
@@ -234,12 +241,12 @@ function WorkspaceView({ theme, appearance, logout, error }: Props) {
 
   return <WarningScope>
     <div className="workspace-layer" inert={covered} aria-hidden={covered || undefined}>
-    {visible && <Navigation usage={usage} workspace={workspace} selected={selected} target={target} mobile={mobile} open={open}
+    {visible && <Navigation usage={usage} workspace={workspace} selected={selected} target={target} mobile={mobile} open={openFromSidebar}
       close={() => { restoreFocus.current = true; setVisible(false) }} options={p => setDialog(p ?? null)}
       settings={showSettings} logout={logout} />}
     <main ref={area} inert={mobile && visible}>
       <header className="row">
-        {!visible && <SidebarToggle mobile={mobile} rows={snapshot?.summaries ?? []} notices={snapshot?.notices ?? []}
+        {!visible && <SidebarToggle mobile={mobile} rows={navigationRows(snapshot)} notices={snapshot?.notices ?? []}
           unread={!!snapshot?.unread.length} show={() => setVisible(true)} />}
         {!mobile && project && <div className="row crumb">
           <Folder size={17} /><span className="cut">{project.name}</span><span className="slash">/</span>
@@ -271,7 +278,9 @@ function WorkspaceView({ theme, appearance, logout, error }: Props) {
         <span>{workspace.historyError}</span>
         <button onClick={workspace.refresh}>Retry history</button>
       </div>}
-      {verified && <Conversation workspace={workspace} target={target} covered={covered || !!renaming || (mobile && visible) || dialog !== undefined} />}
+      {verified && <Conversation workspace={workspace} target={target}
+        focusToken={reveal?.startsWith("request-") ? reveal.slice("request-".length) : undefined}
+        covered={covered || !!renaming || (mobile && visible) || dialog !== undefined} />}
       {!snapshot && connection === "connecting" && <div className="empty" role="status">Connecting…</div>}
       {snapshot && !target && (project ? <div className="empty">
         <Logo /><strong>New chat</strong><span>{project.name}</span>

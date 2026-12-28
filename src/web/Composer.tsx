@@ -27,6 +27,8 @@ export function Composer(props: ComposerProps) {
   const canSend = ready && !busy && !needsReview && (!(draft.saving || draft.routingBusy || (draft.retryThread && !draft.savedRouting)) || activeTurnId) && !draft.reviewThread && !draft.missingThread &&
     (!!draft.text.trim() || !!(threadId && draft.files.length))
   const warning = snapshot && siblingWarning(snapshot.summaries, { projectId, threadId: threadId ?? "" })
+  const workers = snapshot?.activity?.some(a => a.target.projectId === projectId && a.agents.length &&
+    (a.target.threadId !== threadId || (!activeTurnId && draft.text.trim())))
   const latest = snapshot?.turns.items[0]
   const prediction = snapshot?.prediction
   const suggestion = ready && !activeTurnId && !busy && !draft.text && !draft.files.length && prediction && threadId &&
@@ -64,7 +66,9 @@ export function Composer(props: ComposerProps) {
       <button disabled={connection !== "connected" || !snapshot?.runtime.generation || busy}
         onClick={row.checkDelivery}>Review delivery</button>
     </div>)}
-    {visible && warning && <div className="row warning" role="status"><Info size={16} />{warning}</div>}
+    {visible && (warning || workers) && <div className="row warning" role="status"><Info size={16} />
+      {warning || "Agents are still working in this directory. Wait before switching to the CLI."}
+    </div>}
     {status && <div className="row delivery" role="status">
       <span className="fill">{status}</span>
       {pending?.failed && <button disabled={connection !== "connected"} onClick={recheck}>Check delivery</button>}

@@ -29,8 +29,9 @@ function label(option: Option) {
   }
 }
 
-export function CommandApproval({ request, enabled, submit }: {
+export function CommandApproval({ request, enabled, submit, workerLabel }: {
   request: Command
+  workerLabel?: string
   enabled: boolean
   submit: (choice: CommandSelection) => void
 }): React.JSX.Element {
@@ -59,6 +60,7 @@ export function CommandApproval({ request, enabled, submit }: {
           setReview(undefined)
         }
       }}>
+        {workerLabel && <p>Requested by {workerLabel}</p>}
         {rule.kind === "exec" ? <>
           <strong>Save this command prefix?</strong>
           <pre>{escapeFormatting(JSON.stringify(rule.prefix))}</pre>
@@ -84,7 +86,7 @@ export function CommandApproval({ request, enabled, submit }: {
             className={option.kind === "accept" ? "primary" : ""} onClick={() => {
               if (option.kind === "exec" || option.kind === "network") setReview({ request, index })
               else submit({ action: "command", index })
-            }}>{label(option)}</button>)}
+            }}>{label(option)}{option.kind === "cancel" && workerLabel && " · " + workerLabel}</button>)}
         </div>
       </>}
   </>

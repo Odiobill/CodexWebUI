@@ -4,7 +4,7 @@ import {
   PanelLeft, Search, Server, SquarePen, Settings as Gear, X,
 } from "lucide-react"
 import type { Project, Summary, Target } from "../shared/api"
-import { sameTarget, type LiveSummary } from "../shared/events"
+import { sameTarget, type LiveSummary, type Snapshot } from "../shared/events"
 import type { Notice } from "../shared/notices"
 import { WarningMark } from "./ApprovalWarnings"
 import { message } from "./client"
@@ -20,6 +20,20 @@ export function Logo() {
       <path d="M15 3H8L2.8 12 8 21h7l5.8-9-3-5" /><path d="m9.5 8.6 3.6 3.4-3.6 3.4" />
     </svg>
   </span>
+}
+
+// A worker can wait after its parent finishes or falls outside the current page.
+// Keep this projection separate from the parent's persisted outcome and unread flag.
+export function navigationRows(snapshot?: Snapshot) {
+  if (!snapshot) return []
+  const rows = [...snapshot.summaries]
+  for (const p of snapshot.pending) {
+    if (p.generation !== snapshot.runtime.generation) continue
+    const index = rows.findIndex(row => sameTarget(row, p))
+    if (index >= 0) rows[index] = { ...rows[index], state: "waiting" }
+    else rows.push({ projectId: p.projectId, threadId: p.threadId, title: "", state: "waiting", updatedAt: 0, unread: false })
+  }
+  return rows
 }
 
 function attention(rows: LiveSummary[], unread = false) {
@@ -134,6 +148,7 @@ export function Navigation({ usage, workspace, selected, target, mobile, close, 
   const sidebar = useRef<HTMLElement>(null)
   const online = connection === "connected"
   const ready = online && !!snapshot?.runtime.generation
+  const threads = navigationRows(snapshot)
   const warnings = snapshot?.notices.filter(n => n.target && !n.dismissed) ?? []
 
   useEffect(() => {
@@ -173,7 +188,7 @@ export function Navigation({ usage, workspace, selected, target, mobile, close, 
       </div>
       <div className="projects">
         {snapshot?.projects.map(p => {
-          const rows = snapshot.summaries.filter(row => row.projectId === p.id).sort((a, b) => b.updatedAt - a.updatedAt)
+          const rows = threads.filter(row => row.projectId === p.id).sort((a, b) => b.updatedAt - a.updatedAt)
           const hidden = folded.includes(p.id)
           const affected = warnings.filter(n => n.target?.projectId === p.id)
           const warning = affected.some(n => hidden || !rows.some(row => sameTarget(n.target, row)))

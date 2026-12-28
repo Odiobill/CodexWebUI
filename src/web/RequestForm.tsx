@@ -7,6 +7,7 @@ import { ApiError, message } from "./client"
 export type RequestProps = {
   request: Pending
   fileSummary?: string
+  workerLabel?: string
   enabled?: boolean
   onAnswer(key: RequestKey, decision: Decision): Promise<void>
 }
@@ -108,7 +109,7 @@ export function RequestForm(props: RequestProps) {
   return <Prompt key={props.request.token} {...props} />
 }
 
-function Prompt({ request: p, onAnswer, fileSummary, enabled = true }: RequestProps) {
+function Prompt({ request: p, onAnswer, fileSummary, workerLabel, enabled = true }: RequestProps) {
   const [values, setValues] = useState(() => defaults(p))
   const [busy, setBusy] = useState(false)
   const [outcome, setOutcome] = useState("")
@@ -165,7 +166,7 @@ function Prompt({ request: p, onAnswer, fileSummary, enabled = true }: RequestPr
   const ready = enabled && !busy && uncertain !== p
   return <fieldset className="prompt" disabled={!ready}>
     <legend className="row waiting"><MessageCircleQuestionMark size={17} />{kinds[p.kind]}</legend>
-    {p.kind === "command" ? <CommandApproval request={p} enabled={ready} submit={send} /> : <>
+    {p.kind === "command" ? <CommandApproval request={p} workerLabel={workerLabel} enabled={ready} submit={send} /> : <>
       <p>{p.text}</p>
       {p.kind === "file" && <pre>{fileSummary || "File details unavailable."}</pre>}
       <Scope request={p} />
@@ -180,7 +181,7 @@ function Prompt({ request: p, onAnswer, fileSummary, enabled = true }: RequestPr
     {p.kind !== "command" && <div className="row actions">
       {p.decisions.map(action =>
         <button type="button" key={action} className={action === "submit" || action === "accept" ? "primary" : ""}
-          onClick={() => void choose(action)}>{labels[action]}</button>)}
+          onClick={() => void choose(action)}>{labels[action]}{action === "cancel" && workerLabel && " · " + workerLabel}</button>)}
     </div>}
   </fieldset>
 }

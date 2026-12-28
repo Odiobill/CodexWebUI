@@ -35,9 +35,15 @@ type Link = { parentId: string; parentTurn: string; token: string; root?: Root; 
 function generation(rpc: Rpc) {
   return { rpc, roots: new Map<string, Root>(), links: new Map<string, Link>(),
     completed: new Set<string>(), retained: new Map<string, number>(),
-    active: new Map<string, string | null>(), reads: 0, waiting: new Set<() => void>() }
+    active: new Map<string, Set<string>>(), reads: 0, waiting: new Map<() => void, string>() }
 }
 type Generation = ReturnType<typeof generation>
+
+function uniqueTurn(g: Generation, threadId: string) {
+  const turns = g.active.get(threadId)
+  if (!turns) return undefined
+  return turns.size === 1 ? turns.values().next().value! : null
+}
 
 export function createAgents(app: FastifyInstance) {
   let current: Generation | undefined
@@ -46,7 +52,7 @@ export function createAgents(app: FastifyInstance) {
     if (current?.rpc !== rpc) {
       const previous = current
       current = generation(rpc)
-      previous?.waiting.forEach(check => check())
+      previous?.waiting.forEach((_, check) => check())
     }
     return current
   }
@@ -61,10 +67,11 @@ export function createAgents(app: FastifyInstance) {
   function retain(g: Generation, threadId: string) {
     if (g.retained.has(threadId)) return true
     if (g.retained.size >= 128) {
-      const parents = new Set(Array.from(g.links.values(), link => link.parentId))
+      const pinned = new Set(g.waiting.values())
+      for (const link of g.links.values()) pinned.add(link.parentId)
       for (const [id, since] of g.retained) {
-        if (parents.has(id)) continue
-        if (g.active.has(id) && g.links.has(id)) continue
+        if (pinned.has(id)) continue
+        if (g.active.get(id)?.size && g.links.has(id)) continue
         if (g.active.has(id) && Date.now() - since < 3000) continue
         g.retained.delete(id)
         g.links.delete(id)
@@ -83,7 +90,7 @@ export function createAgents(app: FastifyInstance) {
   function witness(g: Generation, link: Link) {
     const owner = g.roots.get(link.parentId)
     if (owner?.turnId === link.parentTurn) link.root = owner
-    if (g.active.get(link.parentId) === link.parentTurn) link.witnessed = true
+    if (uniqueTurn(g, link.parentId) === link.parentTurn) link.witnessed = true
   }
 
   function root(rpc: Rpc, target: Target, turnId: string) {
@@ -102,7 +109,7 @@ export function createAgents(app: FastifyInstance) {
     g.roots.set(target.threadId, { target, turnId,
       registration: app.projects.requireRegistration(target.projectId).catch(() => null) })
     for (const link of g.links.values()) if (link.parentId === target.threadId) witness(g, link)
-    g.waiting.forEach(check => check())
+    g.waiting.forEach((_, check) => check())
   }
 
   function observe(rpc: Rpc, frame: Frame) {
@@ -110,7 +117,7 @@ export function createAgents(app: FastifyInstance) {
       if (current?.rpc === rpc) {
         const previous = current
         current = undefined
-        previous.waiting.forEach(check => check())
+        previous.waiting.forEach((_, check) => check())
       }
       return
     }
@@ -125,13 +132,21 @@ export function createAgents(app: FastifyInstance) {
       const key = JSON.stringify([threadId, value.id])
       if (frame.method === "turn/started" && value.status === "inProgress") {
         if (g.completed.has(key) || !retain(g, threadId)) return
-        const previous = g.active.get(threadId)
-        g.active.set(threadId, previous === undefined || previous === value.id ? value.id : null)
+        const turns = g.active.get(threadId)
+        if (!turns) g.active.set(threadId, new Set([value.id]))
+        else if (turns.size && !turns.has(value.id)) {
+          if (turns.size >= 8) {
+            // An empty set quarantines an untrackable overlap until eviction.
+            turns.clear()
+            overflow()
+          } else turns.add(value.id)
+        }
         for (const link of g.links.values()) if (link.parentId === threadId) witness(g, link)
       } else if (frame.method === "turn/completed") {
         if (g.completed.size >= 256) g.completed.delete(g.completed.values().next().value!)
         g.completed.add(key)
-        if (g.active.get(threadId) === value.id) g.active.delete(threadId)
+        const turns = g.active.get(threadId)
+        if (turns?.delete(value.id) && !turns.size) g.active.delete(threadId)
       }
     } else if (frame.method === "item/completed" || frame.method === "item/started") {
       const event = spawn.safeParse(frame.params).data
@@ -150,7 +165,7 @@ export function createAgents(app: FastifyInstance) {
         g.links.set(child, link)
       }
     } else return
-    g.waiting.forEach(check => check())
+    g.waiting.forEach((_, check) => check())
   }
 
   function chain(g: Generation, threadId: string) {
@@ -206,7 +221,7 @@ export function createAgents(app: FastifyInstance) {
     const g = state(rpc)
     if (!g) return null
     // A nullable MCP callback belongs only to the unique turn live at arrival.
-    const expected = turnId ?? g.active.get(threadId)
+    const expected = turnId ?? uniqueTurn(g, threadId)
     if (!expected) return null
     if (g.waiting.size >= 128) {
       overflow()
@@ -225,7 +240,7 @@ export function createAgents(app: FastifyInstance) {
       const check = () => {
         if (current !== g || rpc !== app.runtime.current) return finish(null)
         if (g.completed.has(JSON.stringify([threadId, expected]))) return finish(null)
-        const active = g.active.get(threadId)
+        const active = uniqueTurn(g, threadId)
         if (active === null || (active && active !== expected)) return finish(null)
         if (!active || checking) return
         const evidence = chain(g, threadId)
@@ -234,13 +249,13 @@ export function createAgents(app: FastifyInstance) {
         const { path, owner } = evidence
         const link = path.get(threadId)!
         const live = () => !done && current === g && rpc === app.runtime.current &&
-          g.active.get(threadId) === active && chain(g, threadId)?.owner === owner
+          uniqueTurn(g, threadId) === active && chain(g, threadId)?.owner === owner
         void validate(g, evidence, live).then(valid => finish(valid && live() ? {
           target: owner.target, rootTurnId: owner.turnId, threadId, turnId: active, depth: path.size,
           parentId: link.parentId, agentToken: link.token,
         } : null), () => finish(null))
       }
-      g.waiting.add(check)
+      g.waiting.set(check, threadId)
       check()
     })
   }

@@ -272,3 +272,39 @@ it("never reassigns an early nullable request after its worker turn finishes", a
   await vi.advanceTimersByTimeAsync(3000)
   expect(await result).toBeNull()
 })
+
+it.each(["spawn", "start"])("pins %s evidence while a worker awaits its other event at capacity", async first => {
+  vi.useFakeTimers()
+  const { agents, rpc, worker, spawn, start } = fixture()
+  agents.root(rpc, root, "main-turn")
+  worker("pending")
+  if (first === "spawn") spawn("pending")
+  else {
+    start("pending")
+    await vi.advanceTimersByTimeAsync(2900)
+  }
+  const pending = agents.verify(rpc, "pending", "pending-turn")
+  await vi.advanceTimersByTimeAsync(200)
+  for (let i = 0; i < 128; i++) {
+    spawn(String(i))
+    start(String(i))
+  }
+  if (first === "spawn") start("pending")
+  else spawn("pending")
+  await vi.advanceTimersByTimeAsync(2800)
+  expect(await pending).toMatchObject({ target: root, threadId: "pending" })
+})
+
+it("recovers a reused worker after overlapping turns complete", async () => {
+  const { agents, rpc, worker, spawn, start, notify } = fixture()
+  agents.root(rpc, root, "main-turn")
+  worker("a")
+  spawn("a")
+  start("a", "one")
+  start("a", "two")
+  expect(await agents.verify(rpc, "a", null)).toBeNull()
+  for (const id of ["two", "one"]) notify("turn/completed", { threadId: "a", turn: { id } })
+  expect(await agents.verify(rpc, "a", null)).toBeNull()
+  start("a", "fresh")
+  expect(await agents.verify(rpc, "a", null)).toMatchObject({ turnId: "fresh", target: root })
+})

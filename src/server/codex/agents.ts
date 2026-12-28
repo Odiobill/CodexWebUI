@@ -71,8 +71,9 @@ export function createAgents(app: FastifyInstance) {
       for (const link of g.links.values()) pinned.add(link.parentId)
       for (const [id, since] of g.retained) {
         if (pinned.has(id)) continue
-        if (g.active.get(id)?.size && g.links.has(id)) continue
-        if (g.active.has(id) && Date.now() - since < 3000) continue
+        const active = g.active.get(id)
+        if (active && (active.size !== 1 || g.links.has(id))) continue
+        if (active && Date.now() - since < 3000) continue
         g.retained.delete(id)
         g.links.delete(id)
         g.active.delete(id)
@@ -136,7 +137,7 @@ export function createAgents(app: FastifyInstance) {
         if (!turns) g.active.set(threadId, new Set([value.id]))
         else if (turns.size && !turns.has(value.id)) {
           if (turns.size >= 8) {
-            // An empty set quarantines an untrackable overlap until eviction.
+            // An empty set quarantines an untrackable overlap until runtime replacement.
             turns.clear()
             overflow()
           } else turns.add(value.id)

@@ -308,3 +308,18 @@ it("recovers a reused worker after overlapping turns complete", async () => {
   start("a", "fresh")
   expect(await agents.verify(rpc, "a", null)).toMatchObject({ turnId: "fresh", target: root })
 })
+
+it.each([true, false])("preserves overlap quarantine under eviction pressure (linked=%s)", async linked => {
+  vi.useFakeTimers()
+  const { agents, rpc, worker, spawn, start, publish } = fixture()
+  agents.root(rpc, root, "main-turn")
+  worker("a")
+  if (linked) spawn("a")
+  for (let i = 0; i < 9; i++) start("a", "turn-" + i)
+  expect(publish).toHaveBeenCalledWith(expect.objectContaining({ type: "unsupported" }))
+  await vi.advanceTimersByTimeAsync(3100)
+  for (let i = 0; i < 128; i++) spawn("other-" + i)
+  spawn("a")
+  start("a", "turn-0")
+  expect(await agents.verify(rpc, "a", null)).toBeNull()
+})

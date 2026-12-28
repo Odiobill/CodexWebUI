@@ -4,6 +4,7 @@ import { createInterface } from "node:readline"
 
 if (process.argv[2] !== "app-server") process.exit(1)
 let initializations = 0
+let clientVersion
 let initialized = false
 let first
 const send = frame => process.stdout.write(JSON.stringify(frame) + "\n")
@@ -32,6 +33,7 @@ for await (const line of input) {
   const respond = value => send({ id, result: value })
   if (method === "initialize") {
     if (!params.clientInfo.name || !params.clientInfo.version) process.exit(1)
+    clientVersion = params.clientInfo.version
     initializations++
     respond({ codexHome: "/fake", platformFamily: "unix", platformOs: "linux", userAgent: "fake" })
   } else if (method === "initialized") {
@@ -188,6 +190,8 @@ for await (const line of input) {
     await new Promise(resolve => setTimeout(resolve, 10))
     process.stdout.write(line.slice(5) + "\n")
     send({ id: first, result: "first" })
+  } else if (method === "fixture/clientVersion") {
+    respond(clientVersion)
   } else if (method === "initializations") {
     respond(initializations)
   } else if (method === "status") {

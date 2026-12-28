@@ -50,3 +50,17 @@ it("keeps the chooser live and never answers from Settings", () => {
   fireEvent.click(screen.getByText(/Conversation B/))
   expect(review).toHaveBeenCalledWith({ projectId: "p", threadId: "B" }, b.token)
 })
+
+it("distinguishes browser disconnection from a connected server without Codex", async () => {
+  vi.stubGlobal("fetch", async () => Response.json({ webVersion: "0.2.0", cliVersion: null }))
+  const about = settings("about")
+  const workspace = about.props.workspace as Workspace
+  const view = render(<Settings {...about.props} workspace={{ ...workspace, connection: "offline" }} />)
+  expect(screen.getByText("Disconnected")).toBeVisible()
+  expect(screen.getByText("Last known · Connected")).toBeVisible()
+  view.rerender(<Settings {...about.props} workspace={{ ...workspace, snapshot: undefined }} />)
+  expect(await screen.findByText("0.2.0")).toBeVisible()
+  expect(screen.getByText("Connected")).toBeVisible()
+  expect(screen.getByText("Offline")).toBeVisible()
+  expect(screen.getByText("Unavailable")).toBeVisible()
+})

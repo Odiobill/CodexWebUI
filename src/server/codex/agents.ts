@@ -542,12 +542,13 @@ export function createAgents(app: FastifyInstance) {
     g.published = next
   }
 
-  function busy(projectId: string) {
+  function busy(projectId: string, threadId?: string) {
     const g = current
     if (!g || g.rpc !== app.runtime.current) return false
     for (const [id, link] of g.links) {
-      if ((g.verified.has(id) || link.holdBusy) && uniqueTurn(g, id) &&
-        chain(g, id)?.owner.target.projectId === projectId) return true
+      if ((!g.verified.has(id) && !link.holdBusy) || !uniqueTurn(g, id)) continue
+      const target = chain(g, id)?.owner.target
+      if (target?.projectId === projectId && (threadId === undefined || target.threadId === threadId)) return true
     }
     return false
   }

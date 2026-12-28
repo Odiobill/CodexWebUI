@@ -493,3 +493,18 @@ it.each(["Native", null])("uses loaded turns for off-page title %s without anoth
     expect(resumedIds).toEqual([hidden.id])
   } finally { blocked.resolve(); await pending }
 })
+
+it("hands post-turn release to a sample until a new turn takes the subscription", async () => {
+  const target = { projectId, threadId: "pwa" }
+  await app.history.resume(target)
+  const acquiring = app.history.sampleSource(target, rpc, null, () => true)
+  await app.history.release(target)
+  const lease = await acquiring
+  expect(lease).toBeDefined()
+  expect(released).toEqual([])
+  await app.history.resume(target)
+  await lease!.release()
+  expect(released).toEqual([])
+  await app.history.release(target)
+  expect(released).toEqual(["pwa"])
+})

@@ -13,7 +13,8 @@ import { preferenceSchema } from "../shared/reviewer.js"
 import { targetSchema } from "../shared/api.js"
 import type { DatabaseSync } from "node:sqlite"
 import { createNames } from "./codex/names.js"
-import { renameInput } from "../shared/names.js"
+import { createTitles } from "./codex/titles.js"
+import { cancelTitleInput, suggestTitleInput, renameInput } from "../shared/names.js"
 import { createOperations } from "./operations.js"
 import { answerSchema, readSchema, snapshotQuerySchema } from "../shared/events.js"
 import { dismissSchema } from "../shared/notices.js"
@@ -31,6 +32,8 @@ import { createHistory, HistoryError } from "./codex/history.js"
 
 declare module "fastify" {
   interface FastifyInstance {
+    titles: ReturnType<typeof createTitles>
+    names: ReturnType<typeof createNames>
     preferences: ReturnType<typeof createPreferences>
     agents: ReturnType<typeof createAgents>
     live: ReturnType<typeof createLive>
@@ -89,6 +92,8 @@ export function installHistory(app: FastifyInstance, db: DatabaseSync, origin: s
   app.decorate("agents", createAgents(app))
   app.runtime.onFrame((frame, rpc) => app.agents.observe(rpc, frame))
   const names = createNames(app)
+  app.decorate("names", names)
+  app.decorate("titles", createTitles(app))
   const operations = createOperations(db)
   const turns = createTurns(app, operations, db, verifiedPredictions)
   app.decorate("turns", turns)
@@ -157,6 +162,23 @@ export function installHistory(app: FastifyInstance, db: DatabaseSync, origin: s
       if (!input.success) throw new HistoryError(400, "Invalid reviewer choice")
       const { projectId, threadId, ...preference } = input.data
       return turns.setReviewer({ projectId, threadId }, preference, () => app.auth.valid(request.session!.id))
+    })
+    routes.post("/api/threads/suggest-title", async request => {
+      const input = suggestTitleInput.safeParse(request.body)
+      if (!input.success) throw new HistoryError(400, "Invalid title request")
+      const { expectedName, requestId, ...target } = input.data
+      const session = request.session!.id
+      const valid = () => app.auth.valid(session)
+      const result = await app.titles.suggest(target, expectedName, requestId, valid, session)
+      if (!valid()) throw new HistoryError(401, "Session expired")
+      return result
+    })
+    routes.post("/api/threads/cancel-title", async (request, reply) => {
+      const input = cancelTitleInput.safeParse(request.body)
+      if (!input.success) throw new HistoryError(400, "Invalid title request")
+      const { requestId, ...target } = input.data
+      app.titles.cancel(target, requestId, request.session!.id)
+      return reply.code(204).send()
     })
     routes.post("/api/threads/rename", async request => {
       const input = renameInput.safeParse(request.body)

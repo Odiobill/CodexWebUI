@@ -46,6 +46,7 @@ export function createNames(app: FastifyInstance) {
     if (frame.kind !== "notification" || frame.method !== "thread/name/updated" || rpc !== app.runtime.current) return
     const parsed = z.object({ threadId: z.string().min(1) }).safeParse(frame.params)
     if (!parsed.success) return
+    app.titles.invalidateThread(rpc, parsed.data.threadId)
     const queue = queues.get(rpc.generation + ":" + parsed.data.threadId)
     if (queue) queue.revision++
     void refresh(rpc, parsed.data.threadId)
@@ -56,6 +57,7 @@ export function createNames(app: FastifyInstance) {
     if (!rpc) throw new HistoryError(503, "Codex is offline.")
     const { projectId, threadId, name, expectedName } = input
     const target = { projectId, threadId }
+    app.titles.invalidate(target)
     const key = rpc.generation + ":" + threadId
     const queue = queues.get(key) ?? { tail: Promise.resolve(), count: 0, revision: 0 }
     if (queue.count >= 8 || queues.size >= 32) throw new HistoryError(409, "Rename busy. Check the title.")
@@ -97,5 +99,8 @@ export function createNames(app: FastifyInstance) {
       })])
     } finally { clearTimeout(timer) }
   }
-  return { read: (target: Target) => app.history.readName(target), save }
+  return {
+    read: (target: Target) => app.history.readName(target), save,
+    writing: (rpc: Rpc, threadId: string) => queues.has(rpc.generation + ":" + threadId),
+  }
 }

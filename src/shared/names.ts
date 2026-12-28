@@ -11,3 +11,11 @@ export const renameResult = z.discriminatedUnion("status", [
 export type RenameInput = z.infer<typeof renameInput>
 export type NameState = z.infer<typeof nameState>
 export type RenameResult = z.infer<typeof renameResult>
+
+export const cancelTitleInput = targetSchema.extend({ requestId: z.uuid() })
+export const suggestTitleInput = cancelTitleInput.extend({ expectedName: z.string().nullable() })
+export const titleResult = z.discriminatedUnion("status", [
+  z.strictObject({ status: z.literal("suggested"), title: z.string() }),
+  z.strictObject({ status: z.enum(["abstained", "unavailable", "stale", "busy"]) }),
+])
+export type TitleResult = z.infer<typeof titleResult>

@@ -247,6 +247,7 @@ export function createHistory(current: () => Rpc | null, requireRegistration: (i
   const cursors = new Map<string, { scope: string; value: string }>()
   const pending = new Map<string, Promise<void>>()
   type Reservations = Map<string, "held" | "releasing">
+  const sampling = new WeakMap<Rpc, Map<string, { owns: boolean }>>()
   const held = new WeakMap<Rpc, Reservations>()
 
   async function recheck(initial: Registration) {
@@ -359,6 +360,48 @@ export function createHistory(current: () => Rpc | null, requireRegistration: (i
   }
 
   return {
+    // Serialize subscription changes with snapshots and sends, never inference.
+    async sampleSource(target: Target, runtime: Rpc, expectedName: string | null, valid: () => boolean) {
+      return serialized(target, async (rpc, reserved) => {
+        const { threadId } = target
+        const leases = sampling.get(rpc) ?? new Map<string, { owns: boolean }>()
+        sampling.set(rpc, leases)
+        if (runtime !== rpc || !valid() || leases.has(threadId) || reserved.get(threadId) === "releasing") return
+        const project = await requireRegistration(target.projectId)
+        const candidate = await check(target, rpc, project)
+        if (candidate.name !== expectedName || !valid()) return
+        const lease = { owns: false }
+        if (candidate.status.type === "notLoaded") {
+          if (reserved.has(threadId)) return
+          const { thread: resumed } = await call(rpc, "thread/resume", { threadId, excludeTurns: true }, metadata)
+          if (resumed.id !== threadId || !belongs(resumed, project.path) || resumed.status.type !== "idle") return
+          lease.owns = true
+        } else if (candidate.status.type !== "idle") return
+        leases.set(threadId, lease)
+        return {
+          async latest() {
+            if (!valid() || leases.get(threadId) !== lease) return
+            const latest = await page(rpc, "thread/turns/list",
+              { threadId, sortDirection: "desc", itemsView: "notLoaded", limit: 1 }, nativeTurn)
+            const source = await check(target, rpc, project)
+            if (source.status.type !== "idle" || source.name !== expectedName || !valid() ||
+              leases.get(threadId) !== lease || latest.data.length !== 1) return
+            const turn = latest.data[0]
+            if (turn.status === "completed") return turn.id
+          },
+          async release() {
+            if (current() !== rpc) return
+            await serialized(target, async (_, reservations) => {
+              if (leases.get(threadId) !== lease) return
+              leases.delete(threadId)
+              if (!lease.owns || reservations.has(threadId)) return
+              const latest = await check(target, rpc, project)
+              if (latest.status.type === "idle" && current() === rpc) await unsubscribe(rpc, threadId)
+            })
+          },
+        }
+      })
+    },
     finalMessage,
     check,
     checkStarted,
@@ -417,7 +460,7 @@ export function createHistory(current: () => Rpc | null, requireRegistration: (i
           }
           return pageSchema(turnSchema).parse({ items: result.items, next: save(scope, result.next) })
         } finally {
-          if (candidate.status.type === "idle" && reserved.get(threadId) !== "held") {
+          if (candidate.status.type === "idle" && reserved.get(threadId) !== "held" && !sampling.get(rpc)?.has(threadId)) {
             const latest = await checkStarted(target, rpc, project)
             if (latest.status.type === "idle") {
               await unsubscribe(rpc, threadId)
@@ -450,6 +493,7 @@ export function createHistory(current: () => Rpc | null, requireRegistration: (i
         await recheck(project)
         if (resumed.id !== threadId || !belongs(resumed, project.path)) throw unknown()
         if (resumed.status.type === "active") throw new HistoryError(409, "Thread has active work")
+        sampling.get(rpc)?.delete(threadId)
         reserved.set(threadId, "held")
         return { ...candidate, approvalsReviewer }
       })
@@ -458,6 +502,12 @@ export function createHistory(current: () => Rpc | null, requireRegistration: (i
     async release(target: Target): Promise<void> {
       return serialized(target, async (rpc, reserved) => {
         const { threadId } = target
+        const lease = sampling.get(rpc)?.get(threadId)
+        if (lease) {
+          reserved.delete(threadId)
+          lease.owns = true
+          return
+        }
         // An active status may lag the completion event. Retry cleanup on the next read or resume.
         if (reserved.has(threadId)) reserved.set(threadId, "releasing")
         const candidate = await check(target, rpc)

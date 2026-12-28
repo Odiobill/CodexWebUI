@@ -333,6 +333,7 @@ export function createRequests(app: FastifyInstance) {
       if (existing) withdraw(existing)
       return reject(rpc, frame.id, "ambiguousId")
     }
+    if (threadId && app.titles.invalidateThread(rpc, threadId)) return reject(rpc, frame.id, null)
     const target = threadId ? availableTarget(threadId) : undefined
     if (!target && (!params || app.turns.target(params.threadId))) return reject(rpc, frame.id, approval ? "unassigned" : null)
     if (claim === "ambiguousId" || ((approval || !target) && claim === "trackingFull")) {
@@ -414,7 +415,8 @@ export function createRequests(app: FastifyInstance) {
   return {
     assertPending, answer, release, reconcile, confirmStart, rejectStart,
     pending: () => Array.from(waiting.values(), e => e.pending),
-    busy: (id: string) => entries().some(e => e.key.projectId === id),
+    busy: (id: string, threadId?: string) => entries().some(e => e.key.projectId === id &&
+      (threadId === undefined || e.key.threadId === threadId)),
     subscribe(fn: (event: RequestEvent) => void) {
       listeners.add(fn)
       return () => listeners.delete(fn)

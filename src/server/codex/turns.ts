@@ -328,6 +328,7 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
         authorize()
         if (input.draftReviewer) revision = preferences.set(target, 0, input.draftReviewer).revision
       }
+      app.titles.invalidate(target)
       predictions.cancel(threadId)
       let native: NativeSettings | undefined
       if (input.threadId) {
@@ -456,6 +457,8 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
 
   return {
     submit, stop, lookup, choices, choose, reviewer, setReviewer,
+    mutating: (threadId: string) => locks.has(threadId) || work.has(threadId) ||
+      operations.unresolved().some(entry => entry.threadId === threadId),
     active: (threadId: string) => work.get(threadId)?.turnId,
     approvalStart(threadId: string): Start | undefined {
       const current = work.get(threadId)

@@ -102,3 +102,56 @@ it("places Permissions after Appearance and disables offline edits", () => {
   expect(screen.getByRole("radio", { checked: true })).toBeDisabled()
   expect(screen.getByText(/offline/i)).toBeVisible()
 })
+
+it("validates device sounds and stays usable when local storage is blocked", async () => {
+  const { readSounds, saveSounds, closeSounds } = await import("../../src/web/sounds")
+  const silent = { sound: "none", volume: 40, done: true, attention: true, worker: false, awayOnly: false } as const
+  expect(readSounds()).toEqual(silent)
+  const chosen = { ...silent, sound: "default", volume: 100 } as const
+  saveSounds(chosen)
+  expect(readSounds()).toEqual(chosen)
+  const key = localStorage.key(0)!
+  for (const raw of ["{", JSON.stringify({ ...chosen, volume: -1 }), JSON.stringify({ ...chosen, done: "yes" }),
+    JSON.stringify({ ...chosen, volume: 101 }), JSON.stringify({ ...silent, sound: "boop" })]) {
+    localStorage.setItem(key, raw)
+    expect(readSounds()).toEqual(silent)
+  }
+  localStorage.clear()
+  vi.stubGlobal("localStorage", undefined)
+  saveSounds(chosen)
+  expect(readSounds()).toEqual(chosen)
+  closeSounds()
+})
+
+it("keeps muted controls, unavailable Boop and tab sync silent until explicit Preview", async () => {
+  const { closeSounds } = await import("../../src/web/sounds")
+  const attempt = vi.fn()
+  vi.stubGlobal("AudioContext", class { constructor() { attempt(); throw new Error() } })
+  render(settings("notifications"))
+  const sound = screen.getByRole("combobox", { name: "Sound" })
+  expect(screen.getByRole("option", { name: "Boop" })).toBeDisabled()
+  expect(screen.getByText(/Boop.*unavailable/i)).toBeVisible()
+  const volume = screen.getByRole("slider", { name: "Volume" })
+  const preview = screen.getByRole("button", { name: "Preview" })
+  const worker = screen.getByLabelText("A delegated agent finishes")
+  const away = screen.getByLabelText("Only when I’m away from the chat")
+  for (const control of [volume, preview, worker, away]) expect(control).toBeDisabled()
+  fireEvent.change(sound, { target: { value: "default" } })
+  fireEvent.click(worker)
+  fireEvent.click(away)
+  fireEvent.change(volume, { target: { value: "75" } })
+  fireEvent.change(sound, { target: { value: "none" } })
+  expect(worker).toBeChecked()
+  expect(away).toBeChecked()
+  expect(volume).toHaveValue("75")
+  const key = localStorage.key(0)!
+  localStorage.setItem(key, JSON.stringify({ ...JSON.parse(localStorage.getItem(key)!), sound: "default", volume: 90 }))
+  fireEvent(window, new StorageEvent("storage", { key }))
+  expect(volume).toHaveValue("90")
+  expect(attempt).not.toHaveBeenCalled()
+  fireEvent.click(preview)
+  expect(await screen.findByText(/couldn’t play.*Preview/)).toBeVisible()
+  localStorage.clear()
+  cleanup()
+  closeSounds()
+})

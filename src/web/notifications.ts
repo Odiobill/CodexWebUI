@@ -1,3 +1,4 @@
+import { audioReady, closeSounds, playAlert, readSounds, soundKey, stopSounds } from "./sounds"
 import type { Target } from "../shared/api"
 import { sameTarget, type Cue } from "../shared/events"
 
@@ -127,5 +128,30 @@ export function createNotifier(play: () => Promise<void>, preferences: () => Fil
       }
     },
     close,
+  }
+}
+
+export function createSoundNotifier() {
+  function filters() {
+    const prefs = readSounds()
+    return prefs.sound === "none" || !prefs.volume
+      ? { done: false, worker: false, attention: false, awayOnly: false }
+      : prefs
+  }
+  const notifier = createNotifier(() => playAlert(readSounds()), filters, () => {
+    const prefs = readSounds()
+    return prefs.sound !== "none" && prefs.volume > 0 && audioReady()
+  })
+  function sync(event: StorageEvent) {
+    if (!event.key || event.key === soundKey) stopSounds()
+  }
+  globalThis.addEventListener?.("storage", sync)
+  return {
+    ...notifier,
+    close() {
+      globalThis.removeEventListener?.("storage", sync)
+      notifier.close()
+      closeSounds()
+    },
   }
 }

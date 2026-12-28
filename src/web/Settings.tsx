@@ -1,8 +1,9 @@
+import { NotificationSettings } from "./NotificationSettings"
 import { ownerSettingsSchema, type OwnerSettings, type PreferenceEdit } from "../shared/preferences"
 import { resolveReviewer, type Reviewer, type ReviewerState } from "../shared/reviewer"
 import { reviewerLabel } from "./ReviewerControl"
 import { useEffect, useLayoutEffect, useRef, useState } from "react"
-import { ArrowLeft, ShieldCheck, ChevronRight, CircleHelp, Info, Package, Palette, RefreshCw, ChartNoAxesColumn } from "lucide-react"
+import { ArrowLeft, Bell, ShieldCheck, ChevronRight, CircleHelp, Info, Package, Palette, RefreshCw, ChartNoAxesColumn } from "lucide-react"
 import type { Target } from "../shared/api"
 import { sameTarget } from "../shared/events"
 import { inventorySchema, aboutSchema, type Inventory, type About } from "../shared/installation"
@@ -13,6 +14,7 @@ import type { UsageController } from "./useUsage"
 
 const sections = {
   appearance: ["Appearance", Palette], permissions: ["Permissions", ShieldCheck],
+  notifications: ["Notifications", Bell],
   subscription: ["Subscription", ChartNoAxesColumn],
   plugins: ["Installed plugins", Package], about: ["About", Info],
 } as const
@@ -202,6 +204,7 @@ export function Settings(props: Props) {
                 }
               }} />
           : <p role="status">Approval preferences unavailable. Reconnect to refresh.</p>)}
+        {detail === "notifications" && <NotificationSettings />}
         {detail === "subscription" && <>
           <UsageDetails controller={usage} />
           {usage.view.usage?.readAt != null && <p>Last updated {new Date(usage.view.usage.readAt).toLocaleString()}</p>}

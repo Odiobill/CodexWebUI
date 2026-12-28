@@ -392,3 +392,10 @@ dialog.preview-card.expanded { position: fixed; inset: 0; width: 100%; height: 1
 @media (max-width: 720px) {
   .agent-list > .row > button, .request-toggle, .request-group .actions button { min-height: 42px }
 }
+
+.notification-settings fieldset { border: 0; border-top: 1px solid var(--edge); min-width: 0; margin: 20px 0 0; padding: 8px 0 0 }
+.notification-settings legend { font-weight: 600; padding: 0 10px 0 0 }
+.notification-settings label, .notification-settings .row { display: flex; align-items: center; gap: 10px; min-height: 44px }
+.notification-settings input { accent-color: var(--a); width: 18px; height: 18px; flex-shrink: 0 }
+.notification-settings input[type=range] { flex: 1; min-width: 0; height: 42px }
+.notification-settings fieldset:disabled label { color: var(--sub) }

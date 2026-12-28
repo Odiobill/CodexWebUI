@@ -1,5 +1,6 @@
+import { closeSounds, playAlert, playSound, readSounds, saveSounds, soundStatus } from "../../src/web/sounds"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
-import { createNotifier } from "../../src/web/notifications"
+import { createNotifier, createSoundNotifier } from "../../src/web/notifications"
 import { subscribe } from "../../src/web/workspace"
 import type { Cue } from "../../src/shared/events"
 
@@ -206,4 +207,100 @@ it("cancels a rapidly answered request across tabs while retaining an unrelated 
   a.cancel(another.id)
   await vi.advanceTimersByTimeAsync(1000)
   expect(play).toHaveBeenCalledTimes(1)
+})
+
+function audio() {
+  const sources: { start: ReturnType<typeof vi.fn>; stop: ReturnType<typeof vi.fn> }[] = []
+  const gains: number[] = []
+  const context = {
+    state: "running", onstatechange: null as (() => void) | null, destination: {}, close: vi.fn(async () => {}), resume: vi.fn(async () => {}),
+    decodeAudioData: vi.fn(async (bytes: ArrayBuffer) => {
+      expect(new TextDecoder().decode(bytes.slice(0, 4))).toBe("RIFF")
+      return {}
+    }),
+    createBufferSource() {
+      const source = { start: vi.fn(), stop: vi.fn(), connect: vi.fn() }
+      sources.push(source)
+      return source
+    },
+    createGain: () => ({ gain: { set value(volume: number) { gains.push(volume) } }, connect: vi.fn() }),
+  }
+  vi.stubGlobal("AudioContext", class { constructor() { return context } })
+  return { sources, gains, context }
+}
+
+it("starts silent and replaces an explicit preview at the selected volume", async () => {
+  const { sources, gains, context } = audio()
+  expect(readSounds()).toEqual({ sound: "none", volume: 40, done: true, attention: true, worker: false, awayOnly: false })
+  const value = { ...readSounds(), sound: "default" as const, attention: false, done: false, awayOnly: true }
+  await playSound(readSounds())
+  await playSound({ ...value, volume: 0 })
+  expect(sources).toHaveLength(0)
+  await playSound(value)
+  const previous = sources[0]
+  expect(previous.start).toHaveBeenCalledOnce()
+  await playSound({ ...value, volume: 100 })
+  expect(previous.stop).toHaveBeenCalledTimes(1)
+  expect(gains).toEqual([0.4, 1])
+  expect(context.decodeAudioData).toHaveBeenCalledOnce()
+  closeSounds()
+  expect(sources[1].stop).toHaveBeenCalledOnce()
+  expect(context.close).toHaveBeenCalledOnce()
+})
+
+it("drops suspended alerts and retries only a deliberate preview after rejection", async () => {
+  const { context, sources } = audio()
+  context.state = "suspended"
+  const prefs = { ...readSounds(), sound: "default" as const }
+  await playAlert(prefs)
+  expect(context.resume).not.toHaveBeenCalled()
+  expect(soundStatus()).toMatch(/Preview/)
+  context.resume.mockRejectedValueOnce(new Error())
+  await playSound(prefs)
+  expect(sources).toHaveLength(0)
+  expect(soundStatus()).toMatch(/Preview/)
+  context.resume.mockImplementationOnce(async () => { context.state = "running" })
+  await playSound(prefs)
+  expect(sources).toHaveLength(1)
+  expect(soundStatus()).toBe("")
+  closeSounds()
+})
+
+it("routes live events through device preferences and cancels pending decoding on logout", async () => {
+  const { context, sources } = audio()
+  const notifier = createSoundNotifier()
+  notifier.live(cue())
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(context.decodeAudioData).not.toHaveBeenCalled()
+  saveSounds({ ...readSounds(), sound: "default" })
+  notifier.live(cue("worker"))
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(sources).toHaveLength(0)
+  notifier.live(cue())
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(sources).toHaveLength(1)
+  notifier.close()
+  expect(context.close).toHaveBeenCalledOnce()
+  const pending = Promise.withResolvers<object>()
+  context.decodeAudioData.mockReturnValueOnce(pending.promise)
+  const preview = playSound({ ...readSounds(), sound: "default" })
+  closeSounds()
+  pending.resolve({})
+  await preview
+  expect(sources).toHaveLength(1)
+})
+
+it("retires interrupted playback and recovers a closed device on Preview", async () => {
+  const { context, sources } = audio()
+  const value = { ...readSounds(), sound: "default" as const }
+  await playAlert(value)
+  context.state = "suspended"
+  context.onstatechange?.()
+  expect(sources[0].stop).toHaveBeenCalledOnce()
+  expect(soundStatus()).toMatch(/Preview/)
+  context.state = "closed"
+  const replacement = audio()
+  await playSound(value)
+  expect(replacement.sources).toHaveLength(1)
+  closeSounds()
 })

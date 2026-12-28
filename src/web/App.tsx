@@ -15,7 +15,7 @@ import { Logo, Navigation, navigationRows, SidebarToggle } from "./Navigation"
 import { ProjectDialog } from "./ProjectDialog"
 import { lastSelection, storage, useSession } from "./session"
 import { useUsage } from "./useUsage"
-import { createNotifier } from "./notifications"
+import { createSoundNotifier } from "./notifications"
 import { useWorkspace } from "./workspace"
 import "./theme.css"
 
@@ -93,10 +93,9 @@ function WorkspaceView({ theme, appearance, logout, error }: Props) {
     }
   }, [])
   const restoreFocus = useRef(false)
-  const notifier = useRef<ReturnType<typeof createNotifier>>(undefined)
+  const notifier = useRef<ReturnType<typeof createSoundNotifier>>(undefined)
   useEffect(() => {
-    const current = notifier.current = createNotifier(async () => {}, () =>
-      ({ done: false, attention: false, worker: false, awayOnly: false }))
+    const current = notifier.current = createSoundNotifier()
     return current.close
   }, [])
   const workspace = useWorkspace(target, cue => notifier.current?.live(cue), id => notifier.current?.cancel(id))

@@ -201,6 +201,7 @@ it("copies long fenced code and thread ID and shows tool output as plain text", 
   const turn = { ...result, items: [
     { type: "agentMessage", id: "a", text: "~~~ts\n" + code + "\n~~~" },
     { type: "commandExecution", id: "b", text: "test", output: "[x](https://bad)" },
+    { type: "userMessage", id: "user", text: "| User |\n| --- |\n| ~~literal~~ |" },
   ] }
   render(<Conversation target={target} workspace={workspace({ turns: { items: [turn], next: null } })} />)
   click("Copy code")
@@ -209,6 +210,8 @@ it("copies long fenced code and thread ID and shows tool output as plain text", 
   expect(writeText.mock.calls).toEqual([[code + "\n"], ["t"]])
   fireEvent.click(screen.getByText(/test/))
   expect(screen.getByText("[x](https://bad)")).toBeVisible()
+  expect(screen.getByText(/~~literal~~/)).toBeVisible()
+  expect(screen.queryByRole("table")).toBeNull()
   expect(screen.queryByRole("link")).toBeNull()
 })
 
@@ -484,4 +487,26 @@ it("requires a fresh visible intersection after Settings covers a completion", (
   expect(calls).not.toHaveBeenCalled()
   intersect([{ isIntersecting: true }])
   expect(calls).toHaveBeenCalledOnce()
+})
+
+it("keeps a visible approval steady as a table streams earlier in the same turn", () => {
+  const ws = workspace({ pending: [command] })
+  const view = render(<Conversation target={target} workspace={ws} />)
+  const article = screen.getByRole("article")
+  Object.defineProperties(article, { scrollHeight: { value: 1300 }, clientHeight: { value: 300 } })
+  const section = article.querySelector("section")!
+  const prompt = screen.getByText("Allow once").closest(".inline-request")!
+  vi.spyOn(article, "getBoundingClientRect").mockReturnValue({ top: 0, bottom: 300 } as DOMRect)
+  vi.spyOn(section, "getBoundingClientRect").mockReturnValue({ top: -500, bottom: 800 } as DOMRect)
+  vi.spyOn(prompt, "getBoundingClientRect").mockImplementation(() => {
+    const top = (section.querySelector("table") ? 520 : 400) - article.scrollTop
+    return { top, bottom: top + 900 } as DOMRect
+  })
+  article.scrollTop = 500
+  fireEvent.scroll(article)
+  const snapshot: Snapshot = { ...ws.snapshot!, turns: { next: null, items: [{ ...result, items: [
+    { type: "agentMessage", id: "msg", text: "| A | B |\n| --- | --- |\n| a | b |" },
+  ] }] } }
+  view.rerender(<Conversation target={target} workspace={{ ...ws, snapshot }} />)
+  expect(prompt.getBoundingClientRect().top).toBe(-100)
 })

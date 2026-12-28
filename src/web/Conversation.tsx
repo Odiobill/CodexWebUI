@@ -93,15 +93,24 @@ export function Conversation(props: ConversationProps) {
   return <Transcript key={JSON.stringify([target.projectId, target.threadId])} {...props} snapshot={snapshot} />
 }
 
-type AnchorProps = { article: RefObject<HTMLElement | null>; notices: Notice[]; children: ReactNode }
+type AnchorProps = { article: RefObject<HTMLElement | null>; notices: Notice[]; stream?: LiveTurn[]; children: ReactNode }
 type Anchor = { element: HTMLElement; top: number }
 
 // Measure before React inserts the banner or changes earlier turns. Doing this
 // at commit time avoids scanning the transcript on every scroll or live delta.
-class WarningAnchor extends Component<AnchorProps, {}, Anchor | null> {
+class TranscriptAnchor extends Component<AnchorProps, {}, Anchor | null> {
   getSnapshotBeforeUpdate(previous: AnchorProps) {
     const article = this.props.article.current
-    if (!article || previous.notices === this.props.notices) return null
+    if (!article) return null
+    if (previous.notices === this.props.notices) {
+      if (!this.props.stream || previous.stream === this.props.stream) return null
+      const { top, bottom } = article.getBoundingClientRect()
+      for (const element of article.querySelectorAll<HTMLElement>(".inline-request")) {
+        const rect = element.getBoundingClientRect()
+        if (rect.bottom > top && rect.top < bottom) return { element, top: rect.top - top }
+      }
+      return null
+    }
     const { top, bottom } = article.getBoundingClientRect()
     for (const element of article.querySelectorAll<HTMLElement>("section, .warning-detail, .inline-request")) {
       const rect = element.getBoundingClientRect()
@@ -207,8 +216,9 @@ function Transcript({ workspace, target, snapshot, covered }: ConversationProps 
       {error && <p role="alert">{error}</p>}
     </div>
   </article>
-  return <WarningAnchor article={article} notices={snapshot.notices}>
+  return <TranscriptAnchor article={article} notices={snapshot.notices}
+    stream={pending.length && !following.current && !anchor.current ? turns.items : undefined}>
     <WarningBanner notices={notices} workspace={workspace} />
     {transcript}
-  </WarningAnchor>
+  </TranscriptAnchor>
 }

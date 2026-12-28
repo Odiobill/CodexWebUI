@@ -7,6 +7,7 @@
   <meta name="description" content="A self-hosted web app for Codex. Start work on your Linux server, close every browser and continue the same conversation on your phone.">
   <link rel="icon" href="icon-192.png">
   <link rel="stylesheet" href="site.css">
+  <script src="site.js" defer></script>
 </head>
 <body>
   <header>
@@ -27,6 +28,7 @@
         <a class="primary" href="https://github.com/Odiobill/CodexWebUI/blob/main/docs/operations.md">Get started →</a>
         <button class="play" hidden>Hear the Boop</button>
       </div>
+      <div role="status"></div>
       <div class="devices">
         <div class="desktop"><img src="workspace.png" alt="Desktop workspace with a backup script dry run"></div>
         <div class="phone"><img src="workspace.png" alt="The same conversation on a phone"></div>
@@ -94,6 +96,7 @@
       <h2>One syllable.<br>Years of human evolution.</h2>
       <p>Boop. A soft spoken notification for when Codex needs you.</p>
       <button class="play" hidden>Boop!</button>
+      <div role="status"></div>
       <small>Sounds start muted. Keep the app open to hear them.<br>Background playback depends on your browser.</small>
     </section>
     <section>

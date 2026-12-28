@@ -6,7 +6,7 @@ import { join, resolve } from "node:path"
 
 const base = "https://pages.test/CodexWebUI/"
 const repo = "https://github.com/Odiobill/CodexWebUI"
-const files = ["icon-192.png", "index.html", "landscape.svg", "site.css", "waves.svg", "workspace.png"]
+const files = ["boop.wav", "icon-192.png", "index.html", "landscape.svg", "site.css", "site.js", "waves.svg", "workspace.png"]
 let temp: string
 let output: string
 
@@ -43,4 +43,52 @@ test("project page loads locally and fits narrow screens", async ({ page }) => {
     await page.setViewportSize({ width, height: 814 })
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   }
+})
+
+test("keyboard users can choose how to open the workspace", async ({ page }) => {
+  await page.goto(base)
+  for (const [name, hint] of [["Android", "menu"], ["Desktop", "own window"], ["Browser", "HTTPS"], ["iPhone", "Safari"]]) {
+    const button = page.getByRole("button", { name, exact: true })
+    await button.press("Enter")
+    await expect(button).toHaveAttribute("aria-pressed", "true")
+    await expect(page.locator(".guide [aria-pressed=true]")).toHaveCount(1)
+    await expect(page.locator(".guide p:visible")).toContainText(hint)
+  }
+})
+
+test("Boop only plays on request and recovers after a failed load", async ({ page }) => {
+  let loads = 0
+  await page.route(base + "boop.wav", route => ++loads === 1 ? route.abort() : route.fallback())
+  await page.addInitScript(() => {
+    const prototype = AudioBufferSourceNode.prototype
+    const { start, stop } = prototype
+    prototype.start = function () {
+      start.call(this)
+      console.log("started", this.buffer?.duration, this.context.state)
+    }
+    prototype.stop = function () {
+      stop.call(this)
+      console.log("stopped")
+    }
+  })
+  const events: string[] = []
+  page.on("console", message => {
+    if (/^(started|stopped)/.test(message.text())) events.push(message.text())
+  })
+  await page.goto(base)
+  expect(loads).toBe(0)
+  const hero = page.getByRole("button", { name: "Hear the Boop" })
+  const panel = page.getByRole("button", { name: "Boop!", exact: true })
+  await hero.click()
+  await expect(page.locator(".hero [role=status]")).toContainText("try again")
+  await hero.click()
+  await expect.poll(() => events[0]).toMatch(/^started 0\.45 running/)
+  await expect(page.locator(".hero [role=status]")).toBeEmpty()
+  await panel.click()
+  await expect.poll(() => events.filter(event => event.startsWith("started")).length).toBe(2)
+  await hero.click()
+  await expect.poll(() => events.slice(-3)).toEqual(["started 0.45 running", "stopped", "started 0.45 running"])
+  expect(loads).toBe(2)
+  expect(await hero.evaluate(button => button.getAnimations().length)).toBe(0)
+  await expect.poll(() => events.length).toBe(5)
 })

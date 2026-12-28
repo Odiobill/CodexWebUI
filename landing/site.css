@@ -128,3 +128,20 @@ footer { flex-wrap: wrap; padding: 24px 0; border-top: 1px solid var(--line); fo
   .label { font-size: 10px }
   #sound { padding: 44px 15px }
 }
+
+.choices { display: flex; justify-content: center; flex-wrap: wrap; gap: 3px; margin: 22px auto 16px }
+.choices button { padding: 11px 9px; font-size: 14px; font-weight: bold; border-radius: 9px; color: #b2c4c0 }
+.choices [aria-pressed=true] { background: var(--mint); color: var(--ink) }
+.choices ~ p { color: #eff8f5; text-wrap: balance; min-height: 5em }
+.play::before {
+  content: "";
+  display: inline-block;
+  vertical-align: middle;
+  width: 18px;
+  height: 18px;
+  margin-right: 9px;
+  background: repeating-linear-gradient(90deg, currentColor 0 2px, transparent 2px 4px);
+  clip-path: polygon(0 35%, 12% 35%, 25% 15%, 34% 15%, 44% 0, 56% 0, 66% 20%, 78% 20%, 89% 35%, 100% 35%, 100% 65%, 89% 65%, 78% 80%, 66% 80%, 56% 100%, 44% 100%, 34% 85%, 25% 85%, 12% 65%, 0 65%);
+}
+.play:hover, .choices button:hover { text-decoration: underline }
+[role=status]:not(:empty) { margin-top: 16px }

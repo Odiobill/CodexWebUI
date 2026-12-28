@@ -5,6 +5,8 @@ const output = "dist/pages"
 const files = [
   "landing/index.html",
   "landing/site.css",
+  "landing/site.js",
+  "src/web/sounds/boop.wav",
   "landing/landscape.svg",
   "landing/waves.svg",
   "public/icon-192.png",

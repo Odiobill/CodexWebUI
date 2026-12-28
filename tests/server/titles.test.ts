@@ -567,3 +567,21 @@ it("ignores conversational pleasantries even when they contain multiple words", 
   await complete("c", "Review database backups", "Sure, I'll do that.")
   expect(sampled()).toEqual([])
 })
+
+it.each([
+  ["Good afternoon!", "How can I help?"],
+  ["Good afternoon!", "We retain daily backups for thirty days."],
+  ["Review database backups", "How can I help?"],
+  ["Review database backups", "Hello there! How may I assist you today?"],
+  ["Can you help me?", "We retain daily backups for thirty days."],
+  ["Guten Tag!", "Die Sicherungen bleiben dreißig Tage erhalten."],
+  ["Controlla i backup", "Come posso aiutarti?"],
+  ["检查备份保留策略", "有什么可以帮您的吗？"],
+])("skips generic greetings or assistance without subject evidence (%#)", async (text, reply) => {
+  app.titles.enroll(target, rpc, enable())
+  await complete("weak", text, reply)
+  expect(sampled()).toEqual([])
+  sample.resolve({ ...response('{"title":null}'), sourceTurnId: "topic" })
+  await complete("topic", "Buon pomeriggio, controlla i backup", "Le copie durano trenta giorni")
+  expect(sampled()).toEqual(["topic"])
+})

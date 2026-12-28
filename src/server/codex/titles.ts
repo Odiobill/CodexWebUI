@@ -23,19 +23,26 @@ function parseTitle(text: string | null): TitleResult {
 }
 
 const pleasantries = new Set([
-  "hi", "hello", "hey", "greetings", "hi there", "hello there", "good morning", "good evening",
+  "how is it going", "how s it going", "how are you doing", "how are you today", "nice to meet you",
+  "i need help", "please help me", "happy to help", "i m here to help", "what do you need help with",
+  "come posso aiutarti", "come posso aiutarti oggi", "wie kann ich dir helfen", "wie kann ich ihnen helfen",
+  "en qué puedo ayudarte", "cómo puedo ayudarte", "comment puis je vous aider", "有什么可以帮您的吗", "有什么可以帮你的吗",
   "how are you", "i am well thanks", "ok", "okay", "sure", "thanks", "thank you", "thanks a lot",
   "thank you very much", "you are welcome", "sounds good", "got it", "i ll do that", "will do",
   "ciao", "grazie", "grazie mille", "hola", "gracias", "muchas gracias", "bonjour", "merci",
   "hallo", "danke", "vielen dank", "你好", "谢谢", "好的", "こんにちは", "ありがとう",
 ])
 
+// Strip social openings while retaining any topic that follows them.
+const opening = /^(?:(?:hi|hello|hey)(?: there)?|greetings|good (?:morning|afternoon|evening|night|day)|guten (?:tag|morgen|abend)|buon pomeriggio|buongiorno|buonasera|buenos días|buenas tardes|sure|ok|okay)(?: |$)/u
+const assistance = /^(?:(?:how|what) (?:can|may|could) i (?:help|assist)(?: you)?(?: with)?|(?:can|could|would) you (?:please )?(?:help|assist)(?: me)?)(?: today| please)?$/u
+
 function subject(items: Item[]) {
   function meaningful(text: string) {
     const words = text.slice(0, 2048).toLowerCase().match(/[\p{L}\p{N}]+/gu)
     if (!words) return false
-    const phrase = words.join(" ").replace(/^(?:hi|hello|hey|sure|ok|okay) /u, "")
-    if (pleasantries.has(phrase)) return false
+    const phrase = words.join(" ").replace(opening, "")
+    if (pleasantries.has(phrase) || assistance.test(phrase)) return false
     return phrase.includes(" ") || /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]{3}/u.test(phrase)
   }
   return ["userMessage", "agentMessage"].every(type =>

@@ -69,7 +69,7 @@ export const pendingSchema = z.discriminatedUnion("kind", [
 export type Pending = z.infer<typeof pendingSchema>
 export const requestEventSchema = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("pending"), pending: pendingSchema }),
-  z.strictObject({ type: z.literal("resolved"), key: requestKeySchema }),
+  z.strictObject({ type: z.literal("resolved"), key: requestKeySchema, cueId: z.uuid().optional() }),
   z.strictObject({ type: z.literal("unsupported"), notice: noticeSchema, summaryId: z.uuid() }),
 ])
 export type RequestEvent = z.infer<typeof requestEventSchema>

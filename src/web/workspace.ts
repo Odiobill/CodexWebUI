@@ -44,7 +44,7 @@ export type Workspace = State & {
 
 // One subscription survives selection changes. Only the current snapshot request
 // can publish data, and its watermark covers all events received before it began.
-export function subscribe(render: (state: State) => void, live?: (cue: Cue) => void) {
+export function subscribe(render: (state: State) => void, live?: (cue: Cue) => void, cancel?: (id: string) => void) {
   let socket: WebSocket | undefined
   let target: Target | undefined
   let state: State = { connection: "connecting" }
@@ -141,6 +141,8 @@ export function subscribe(render: (state: State) => void, live?: (cue: Cue) => v
       if (socket !== ws) return
       try {
         const frame = envelopeSchema.parse(JSON.parse(event.data))
+        // Resolution can invalidate a pending election even during a refresh.
+        if (frame.change.type === "resolved" && frame.change.cueId) cancel?.(frame.change.cueId)
         if (frame.change.type === "resyncNames") { void refresh(); return }
         if (buffer) {
           if (buffer.length >= 512) void refresh()
@@ -227,11 +229,11 @@ export function subscribe(render: (state: State) => void, live?: (cue: Cue) => v
   }
 }
 
-export function useWorkspace(target?: Target, live?: (cue: Cue) => void): Workspace {
+export function useWorkspace(target?: Target, live?: (cue: Cue) => void, cancel?: (id: string) => void): Workspace {
   const [state, setState] = useState<State>({ connection: "connecting" })
   const stream = useRef<ReturnType<typeof subscribe>>(undefined)
   useEffect(() => {
-    const current = stream.current = subscribe(setState, live)
+    const current = stream.current = subscribe(setState, live, cancel)
     return current.close
   }, [])
   useEffect(() => stream.current?.select(target), [target?.projectId, target?.threadId])

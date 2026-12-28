@@ -1021,3 +1021,16 @@ it("cues global warnings and terminal failure, ignoring retry, interruption and 
     { kind: "attention", target: null, alias: null }, { kind: "attention", target: a },
   ])
 })
+
+it("carries the opaque cue ID through a fast resolution without broadcasting the answer token as cue ID", async () => {
+  const device = await connect()
+  await submit()
+  ask()
+  const pending = app.requests.pending()[0]
+  notify("serverRequest/resolved", { threadId: a.threadId, requestId: 1 })
+  const events = await cues(device)
+  expect(events).toHaveLength(1)
+  expect(events[0].id).not.toBe(pending.token)
+  expect(device.frames.find(frame => frame.change.type === "resolved")?.change)
+    .toMatchObject({ cueId: events[0].id })
+})

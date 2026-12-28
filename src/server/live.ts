@@ -117,11 +117,11 @@ export function createLive(app: FastifyInstance, db: DatabaseSync, origin: strin
   const recent = new Set<string>()
   // Rechecking a suspended callback replaces the browser token and source,
   // but keeps the original normalized offer's scope object.
-  const offered = new WeakSet<object>()
+  const offered = new WeakMap<object, string>()
   function aliasFor({ projectId, threadId }: Target) {
     return createHmac("sha256", aliasKey).update(JSON.stringify([state.generation, projectId, threadId])).digest("base64url")
   }
-  function cue(kind: Cue["kind"], owner: Target | null, occurrence: unknown) {
+  function cue(kind: Cue["kind"], owner: Target | null, occurrence: unknown, cueId = randomUUID()) {
     sync()
     const target = owner && { projectId: owner.projectId, threadId: owner.threadId }
     const key = JSON.stringify([state.generation, target, occurrence])
@@ -129,7 +129,7 @@ export function createLive(app: FastifyInstance, db: DatabaseSync, origin: strin
     if (recent.size >= 1024) recent.delete(recent.values().next().value!)
     recent.add(key)
     const alias = target && aliasFor(target)
-    emit({ type: "cue", value: { id: randomUUID(), kind, target, alias } })
+    emit({ type: "cue", value: { id: cueId, kind, target, alias } })
   }
 
   function publish(change: Change) {
@@ -141,10 +141,16 @@ export function createLive(app: FastifyInstance, db: DatabaseSync, origin: strin
     if (change.type === "turn" && change.turn.state === "completed") {
       completion.run(change.target.projectId, change.target.threadId, change.turn.id)
     }
+    if (change.type === "resolved") {
+      const { token } = change.key
+      const request = state.pending.find(p => p.token === token)
+      if (request) change = { ...change, cueId: offered.get(request.scope) }
+    }
     emit(change)
     if (change.type === "pending" && !offered.has(change.pending.scope)) {
-      offered.add(change.pending.scope)
-      cue("attention", change.pending, ["request", change.pending.token])
+      const cueId = randomUUID()
+      offered.set(change.pending.scope, cueId)
+      cue("attention", change.pending, ["request", change.pending.token], cueId)
     } else if (change.type === "unsupported") {
       cue("attention", change.notice.target, ["warning", change.notice.id])
     }

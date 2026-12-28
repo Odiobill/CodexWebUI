@@ -99,7 +99,7 @@ function WorkspaceView({ theme, appearance, logout, error }: Props) {
       ({ done: false, attention: false, worker: false, awayOnly: false }))
     return current.close
   }, [])
-  const workspace = useWorkspace(target, cue => notifier.current?.live(cue))
+  const workspace = useWorkspace(target, cue => notifier.current?.live(cue), id => notifier.current?.cancel(id))
   const usage = useUsage(workspace)
   const { snapshot, connection, invalid } = workspace
   const online = connection === "connected"

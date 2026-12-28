@@ -34,6 +34,15 @@ export function createNotifier(play: () => Promise<void>, preferences: () => Fil
     channel?.close()
     channel = undefined
   }
+  function retire(id: string) {
+    // The batch may already be awaiting a peer vote or a lock.
+    remember(claimed, id)
+    pending = pending.filter(event => event.id !== id)
+    if (!pending.length) {
+      clearTimeout(timer)
+      timer = undefined
+    }
+  }
   function send(message: Vote | Claim) {
     try { channel?.postMessage(message) } catch { close() }
   }
@@ -51,7 +60,7 @@ export function createNotifier(play: () => Promise<void>, preferences: () => Fil
       channel.onmessage = ({ data }: MessageEvent<Vote | Claim>) => {
         if (!data || typeof data.id !== "string") return
         if ("claimed" in data) {
-          remember(claimed, data.id)
+          retire(data.id)
         } else if (recent(claimed, data.id)) {
           // A newly opened tab may have missed the original claim.
           send({ id: data.id, claimed: true })
@@ -73,8 +82,8 @@ export function createNotifier(play: () => Promise<void>, preferences: () => Fil
     const deadline = started + 1500
     if (!channel || Date.now() > deadline) return
     if (!ready() && batch.some(event => recent(readyPeers, event.id))) {
-      // Give a ready player first refusal without waiting on a closing peer.
-      await new Promise(resolve => setTimeout(resolve, 75))
+      // A peer may have just started its own coalescing window.
+      await new Promise(resolve => setTimeout(resolve, windowMs))
     }
     await navigator.locks.request("codex-live-player", { ifAvailable: true }, async lock => {
       if (!channel || !lock || Date.now() > deadline) return
@@ -98,6 +107,10 @@ export function createNotifier(play: () => Promise<void>, preferences: () => Fil
     viewing(target: Target | null, selectedAlias: string | null = null) {
       viewing = target
       alias = target && selectedAlias
+    },
+    cancel(id: string) {
+      retire(id)
+      send({ id, claimed: true })
     },
     live(event: Cue) {
       if (!channel || recent(seen, event.id) || recent(claimed, event.id)) return

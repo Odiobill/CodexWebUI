@@ -4,7 +4,7 @@ This service runs as the ordinary Linux user who runs Codex over SSH. Anyone sig
 
 ## Release identity and compatibility
 
-The original release is **0.1.0**. Its package, root lockfile entries and App Server client incorrectly reported `1.0.0`. The **0.1.1** patch corrected those identifiers. Check the installed CLI with `codex --version`. **Codex Web UI 0.2.0** targets **Codex CLI 0.172.0** with standard App Server initialization. Verify approval compatibility on staging before changing CLI versions.
+The original release is **0.1.0**. Its package, root lockfile entries and App Server client incorrectly reported `1.0.0`. The **0.1.1** patch corrected those identifiers. Check the installed CLI with `codex --version`. **Codex Web UI 0.3.0** targets **Codex CLI 0.172.0** with standard App Server initialization. Verify approval compatibility on staging before changing CLI versions.
 
 Every command approval must include an explicit, nonempty `availableDecisions` list. The web UI rejects the whole request if the list is missing or any choice or scope is unsupported. Terminal input (`writeStdin`) is unsupported because the callback cannot reliably identify the exact input and destination. Check CLI compatibility when a warning appears. The standard generated 0.172.0 types omit the decision list. Experimental types include it and the standard runtime has supplied it. Keep experimental initialization disabled. An unmatched request, including one from an untracked child thread, cannot be assigned safely. Inspect the work before any retry. Dismissing a warning never grants permission.
 
@@ -12,7 +12,9 @@ Every command approval must include an explicit, nonempty `availableDecisions` l
 
 **Approve for me** requests native automatic review on the next normal web turn. Unchecking requests user review. The web service never answers a callback automatically or grants full access. CLI sandbox, trust and approval policy still apply. An active turn, steering and pending approvals keep their existing behavior. A saved choice follows the conversation across devices and restarts. A draft choice stays local until first send. Removing the project or changing directory identity invalidates the saved override.
 
-A native reviewer override may carry into later turns in the same CLI session. **Use Codex default** stops supplying an override. Check the selection after a CLI handoff. On conflicting saves, review the refreshed choice before sending. On rejection or uncertain delivery, inspect the current state before deciding what to do. Never retry under a different policy automatically.
+**Settings → Permissions** sets the owner-wide default across projects and devices. Changing it affects the next normal send for inheriting conversations. Explicit per-conversation choices survive global edits. Select **Use Settings default** in the composer to restore inheritance. Review a refreshed default before sending after a conflict.
+
+A native reviewer override may carry into later turns in the same CLI session. **Use Codex default** in Permissions omits the web override on inheriting sends. Check the selection after a CLI handoff. On conflicting saves, review the refreshed choice before sending. On rejection or uncertain delivery, inspect the current state before deciding what to do. Never retry under a different policy automatically.
 
 Native renames preserve history and IDs. Web saves check membership and the previous name. An outside writer can still race the final write because Codex offers no atomic name precondition. Use sequential handoff. After uncertain delivery check the native title before editing again.
 
@@ -110,9 +112,9 @@ Sessions expire 30 days after login. Revocation or expiry closes the affected li
 
 ## Upgrade and rollback
 
-Use an independent SSH session for a separately approved rollout. Opening schema 6 with 0.2.0 upgrades it to schema 7 for per-conversation reviewer choices. The 0.1.1 binary rejects schema 7. Before running any new command that opens application state, keep an integrity-checked schema 6 backup and matching build for rollback.
+Use an independent SSH session for a separately approved rollout. Opening 0.2.0 state with 0.3.0 migrates schema 7 to schema 8. This adds owner preferences while preserving explicit per-conversation reviewer choices. Before running any new command that opens application state, retain the matching 0.2.0 build and an integrity-checked schema 7 backup. Use that pair for rollback.
 
-Prepare and test the new revision in a separate checkout. Record the current revision, unit and environment. Finish active turns, then stop the service before changing code or data. Run each step individually and stop on any error or integrity result other than `ok`. The example uses the default state directory and the SQLite CLI. Adjust both backup and restore paths for a custom `STATE_DIR`.
+Prepare and test the new revision in a separate checkout. Record the current revision, unit and environment. Finish active turns and wait for delegated workers to settle, then stop the service before changing code or data. Run each step individually and stop on any error or integrity result other than `ok`. The example uses the default state directory and the SQLite CLI. Adjust both backup and restore paths for a custom `STATE_DIR`.
 
 ```sh
 umask 077
@@ -122,13 +124,13 @@ systemctl --user stop codex-web-ui.service
 git rev-parse HEAD > "$backup/revision"
 cp ~/.config/systemd/user/codex-web-ui.service ~/.config/codex-web-ui/environment "$backup/"
 sqlite3 "$db" ".backup '$backup/state.sqlite'"
-sqlite3 "$backup/state.sqlite" 'PRAGMA integrity_check'
+sqlite3 "$backup/state.sqlite" 'PRAGMA integrity_check; PRAGMA user_version'
 printf '%s\n' "$backup"
 ```
 
-Require a successful backup and `ok` from the integrity check. Keep the backup private and record its location. Retain the old checkout for rollback. Put the new build at the unit's working directory, reload systemd if the unit changed, start with `systemctl --user start codex-web-ui.service` and repeat the health and sign-in checks. Opening the database applies migrations.
+Require a successful backup and results of `ok` and `7` for a 0.2.0 backup. Keep the backup private and record its location. Retain the old checkout for rollback. Put the new build at the unit's working directory, reload systemd if the unit changed, start with `systemctl --user start codex-web-ui.service` and repeat the health and sign-in checks. Opening the database applies migrations.
 
-After upgrading, refresh each open browser tab and installed app before sending messages or answering approvals. Check that About shows 0.2.0. An old client cannot send a normal turn against a newer saved reviewer revision. An old page may still show obsolete controls. Reopen the conversation and check the current pending request before deciding.
+After upgrading, refresh each open browser tab and installed app before sending messages or answering approvals. Check that About shows 0.3.0. An old client cannot send a normal turn against a newer saved reviewer revision. An old page may still show obsolete controls. Reopen the conversation and check the current pending request before deciding.
 
 To roll back, stop the service again. Preserve the failed state separately, restore the previous checkout, unit and environment, then restore the matching SQLite backup. This reverts application metadata, including password and session records. Reset the password **before** restarting to invalidate any restored sessions. Do not copy or edit private Codex storage.
 
@@ -136,7 +138,8 @@ To roll back, stop the service again. Preserve the failed state separately, rest
 # Set backup and db to the recorded paths if reconnecting over SSH.
 cd "$HOME/CodexWebUI"
 sqlite3 "$db" ".restore '$backup/state.sqlite'"
-sqlite3 "$db" 'PRAGMA integrity_check'
+sqlite3 "$db" 'PRAGMA integrity_check; PRAGMA user_version'
+# Continue only after verifying ok and schema 7 for the restored 0.2.0 build.
 node --env-file="$HOME/.config/codex-web-ui/environment" dist/server/owner.js password
 systemctl --user daemon-reload
 systemctl --user start codex-web-ui.service
@@ -170,7 +173,7 @@ After automated tests pass, use an authorized staging host, disposable directori
    Start on desktop, close every browser with the request pending and reopen the same thread on a phone. Verify exactly three choices in order, **Allow once**, **Allow and save a rule for commands starting with “pwd”** and **Cancel and stop this turn**. Open the rule review, check the exact prefix `["pwd"]` and use **Back**. Verify the child received no answer. In separate fresh runs, select each choice once. Only the rule requires a second click on **Allow and save**. Verify one corresponding reply per run with `accept`, the exact prefix amendment or `cancel`, and check that the controls disappear on both devices.
 4. **Devices.** Install and launch on a phone and desktop. Check long output, touch navigation, keyboard focus, Enter, Shift+Enter, composition input, camera, paste, image upload and narrow-screen layout. Confirm reconnect preserves an open draft and offline reload exposes no conversation.
 5. **Access and recovery.** Verify proxy-only reachability, a failed cross-origin write and WebSocket upgrade, harmless rendering of hostile Markdown, and a 429 after five failed login attempts in a minute. Check sign-out, expiry, SSH revocation and password reset with two open devices. Confirm work continues after SSH logout. Reboot the idle staging host, confirm startup before SSH login and rehearse rollback.
-6. **Optional integrations.** Predictions remain disabled in production. Check that absent suggestions never block typing. Inspect the installed CLI's experimental prediction schema and test a real request with an eligible account. Enable predictions only if the schema is supported and you observe an editable suggestion that can be inserted without sending. Otherwise retain the plain composer and record the omission. Check real third-party plugin handoffs separately. Keep plugin upgrades and external assignments outside this procedure.
+6. **Optional integrations.** Predictions remain disabled in production. Check that absent suggestions never block typing. Inspect the installed CLI's experimental prediction schema and test a real request with an eligible account. Record whether an editable suggestion can be inserted without sending. A future change to enable predictions requires separate verification and approval. Check real third-party plugin handoffs separately. Keep plugin upgrades and external assignments outside this procedure.
 
 ### Additional 0.2.0 staging checks
 
@@ -180,6 +183,16 @@ Record these results before rollout. Synthetic browser tests and earlier 0.1.1 c
 - Exercise inherited, manual, automatic and policy-restricted reviewer choices with a disposable profile. Check the effective routing on the next turn and after CLI handoff. Repeat the ordered command checks while Settings is open. Verify exactly one reply and one completed command for **Allow once**.
 - With authorization, compare usage windows, reset refresh, account changes and installed plugin versions against the staging profile. Test missing optional data, narrow tables, hidden unread work, draft attachments and return focus. Avoid saving private responses.
 - Verify preview identity on fresh and resumed turns in the staging project. Check isolation, file replacement, revocation and offline reload. Rehearse a schema 6 backup, upgrade and rollback on temporary state.
+
+### Additional 0.3.0 release evidence
+
+Record the build revision, CLI version, date, results and any outstanding checks. Keep the earlier manual checks above open until exercised on authorized staging.
+
+- [ ] **Automation.** On Node.js 24, run `npm run check`, `npm test`, `npm run build` and `npm run test:e2e` in order. Record type-check status, unit counts and skips, build status and results for Chromium and mobile WebKit. Confirm the synthetic handshake and About identify Web UI 0.3.0, including About while disconnected. Rehearse restoring a schema 7 backup in a disposable directory with its matching 0.2.0 build before migrating a separate copy to schema 8.
+- [ ] **Native delegation and permissions.** On disposable staging verify both delegation modes, nested workers, siblings answered independently, parent interruption and follow-up, and actual ancestor closure behavior. Check one native reply per decision and one interruption for the selected worker. Verify native command menus, rule and permission scopes, and reviewer inheritance and restrictions across two devices. Finish parent and worker activity before sequential CLI handoff.
+- [ ] **Devices and sound.** On a physical phone and desktop, close all browsers during a pending worker request, reopen and answer once. Test the default chime with Preview, browser background restrictions, two open tabs and reconnect silence. Sounds start muted and require an open app. Boop remains unavailable pending recording transfer, listening checks on both devices and owner approval.
+- [ ] **Optional features.** Confirm standard initialization and disabled predictions and AI titles in production configuration. Synthetic sampling coverage exercises a gated path. Enabling it requires separate provider and runtime evidence covering entitlement, context disclosure, cancellation, history integrity and exclusion of local tools, hosted actions, approvals and hooks.
+- [ ] **Operator rollout.** Verify staging proxy behavior, service recovery and rollback using disposable state. Record separate rollout authorization before using the independent SSH procedure above. Refresh every open client and check About, server connectivity and Codex availability following upgrade.
 
 ## Interactive previews
 

@@ -14,16 +14,19 @@ A single systemd user service serves the app and runs Codex App Server over stdi
 
 **Access grants the ability to direct Codex with the permissions of your Linux account.** Use a private listener behind one HTTPS origin. Set the owner password and manage device sessions over SSH. Configure Codex sign-in, project trust, plugins and permissions in the CLI.
 
-## Using 0.2.0
+## Using 0.3.0
 
 - Choose **New chat** beside a project. After the first send, the header pencil renames that native conversation. Enter saves and Escape cancels. If another device changed the title, review both versions before saving yours.
 - Expand **Usage** above the connection indicator for remaining limits and local reset times. **Settings → Subscription** shows the same data in detail. A reset triggers a check. Wait for fresh usage before assuming the limit has renewed.
 - Open the **Settings** gear from the sidebar or phone drawer. Appearance stays on this device. Installed plugins shows the service profile’s inventory. About separates server connectivity from Codex availability. **Review** returns to pending work without answering it.
 - Scroll wide assistant tables sideways and use **Copy table** for the Markdown source.
 - Open trusted [interactive previews](#optional-interactive-previews) explicitly. Older path-based references remain unavailable.
-- Use **Approve for me** per conversation to ask Codex to review eligible actions automatically. Uncheck for manual review or select **Use Codex default** to remove the web override. A mixed checkbox means the default is unknown. Changes apply to the next normal send. Codex may still ask you, and pending approvals stay yours to answer.
+- Review delegated agents and their pending requests in the parent conversation, including after switching devices. Review each decision individually. **Stop agent** interrupts the selected worker’s current turn. Wait for all workers to settle before handing the thread to the CLI.
+- Choose an owner-wide default in **Settings → Permissions**. The composer checkbox sets an explicit per-conversation choice. Its menu offers **Use Settings default** to inherit again. A mixed checkbox means native routing is unknown. Changes apply on the next normal send. Codex may still ask for approval.
+- In **Settings → Notifications**, select the default chime and use **Preview** to check playback. Sounds start muted, apply to this browser and require the app to stay open. Background playback depends on the browser. Boop awaits recording transfer and listening approval.
+- Prompt predictions and AI title generation are unavailable in production. Rename conversations with the header pencil.
 
-See the [0.2.0 design](docs/superpowers/specs/2026-12-27-codex-web-ui-0.2.0-design.md) and [upgrade instructions](docs/operations.md#upgrade-and-rollback) before upgrading an existing installation.
+Read the [0.3.0 design](docs/superpowers/specs/2026-12-28-codex-web-ui-0.3.0-design.md) and [upgrade instructions](docs/operations.md#upgrade-and-rollback) before upgrading an existing installation.
 
 ## Build and test
 

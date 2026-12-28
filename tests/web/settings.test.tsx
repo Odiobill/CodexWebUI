@@ -30,12 +30,12 @@ it.each([
 })
 it("shows only installed metadata and separate version and connection details", async () => {
   vi.stubGlobal("fetch", async (url: string) => Response.json(url === "/api/about" ?
-    { webVersion: "0.2.0", cliVersion: null } : { status: "complete", rows: [{ name: "Tool", localVersion: null, enabled: false }] }))
+    { webVersion: "0.3.0", cliVersion: null } : { status: "complete", rows: [{ name: "Tool", localVersion: null, enabled: false }] }))
   const view = render(settings("plugins"))
   expect(await screen.findByText("Tool")).toBeVisible()
   expect(screen.getByText(/Version unknown/)).toBeVisible()
   view.rerender(settings("about"))
-  expect(await screen.findByText("0.2.0")).toBeVisible()
+  expect(await screen.findByText("0.3.0")).toBeVisible()
   expect(screen.getByText("Web UI server")).toBeVisible()
   expect(screen.getByText("Codex connection")).toBeVisible()
 })
@@ -52,14 +52,14 @@ it("keeps the chooser live and never answers from Settings", () => {
 })
 
 it("distinguishes browser disconnection from a connected server without Codex", async () => {
-  vi.stubGlobal("fetch", async () => Response.json({ webVersion: "0.2.0", cliVersion: null }))
+  vi.stubGlobal("fetch", async () => Response.json({ webVersion: "0.3.0", cliVersion: null }))
   const about = settings("about")
   const workspace = about.props.workspace as Workspace
   const view = render(<Settings {...about.props} workspace={{ ...workspace, connection: "offline" }} />)
   expect(screen.getByText("Disconnected")).toBeVisible()
   expect(screen.getByText("Last known · Connected")).toBeVisible()
   view.rerender(<Settings {...about.props} workspace={{ ...workspace, snapshot: { ...workspace.snapshot!, runtime: { generation: null, message: "Offline" } } }} />)
-  expect(await screen.findByText("0.2.0")).toBeVisible()
+  expect(await screen.findByText("0.3.0")).toBeVisible()
   expect(screen.getByText("Connected")).toBeVisible()
   expect(screen.getByText("Offline")).toBeVisible()
   expect(screen.getByText("Unavailable")).toBeVisible()

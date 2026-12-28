@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { backup, DatabaseSync } from "node:sqlite"
@@ -10,23 +10,29 @@ import { readConfig } from "../../src/server/config.js"
 import { createPreferences } from "../../src/server/preferences.js"
 import { openStore } from "../../src/server/store.js"
 
-it("reports one release identity even without a connected CLI", async () => {
+it("reports one 0.3.0 identity with and without Codex", async () => {
   const root = mkdtempSync(join(tmpdir(), "web-release-"))
-  const config = readConfig({ STATE_DIR: root, ORIGIN: "https://example.test" })
+  const codexPath = join(root, "fixture.mjs")
+  copyFileSync(new URL("../fixtures/fake-codex.mjs", import.meta.url), codexPath)
+  const config = readConfig({ CODEX_PATH: codexPath, STATE_DIR: root, ORIGIN: "https://example.test" })
   const db = openStore(root)
   const app = buildApp(config, db)
   try {
     const token = randomBytes(32).toString("base64url")
     const digest = createHash("sha256").update(token).digest("base64url")
     db.prepare("INSERT INTO sessions VALUES (?, ?, ?)").run(randomUUID(), digest, Date.now() + 60000)
-    const result = await app.inject({ url: "/api/about", headers: { cookie: "__Host-session=" + token } })
+    const readAbout = () => app.inject({ url: "/api/about", headers: { cookie: "__Host-session=" + token } })
+    const result = await readAbout()
     expect(result.statusCode).toBe(200)
     const about = result.json()
     expect(about.cliVersion).toBeNull()
     const pkg = JSON.parse(readFileSync("package.json", "utf8"))
     const lock = JSON.parse(readFileSync("package-lock.json", "utf8"))
     expect([pkg.version, lock.version, lock.packages[""].version, clientInfo.version, about.webVersion])
-      .toEqual(Array(5).fill("0.2.0"))
+      .toEqual(Array(5).fill("0.3.0"))
+    await app.runtime.retry()
+    expect(await app.runtime.current?.call("fixture/clientVersion", {})).toBe("0.3.0")
+    expect((await readAbout()).json().webVersion).toBe("0.3.0")
   } finally {
     await app.close()
     db.close()
@@ -70,7 +76,7 @@ it("upgrades schema 7 without changing explicit reviewer choices", async () => {
       INSERT INTO projects VALUES('p','project','source','/example','1','2');
       INSERT INTO reviewer_choices VALUES('p','a','auto_review',2),('p','b','user',3),('p','c',NULL,4);`)
     const original = choices()
-    const saved = join(restore, "state.sqlite")
+    const saved = join(root, "backup.sqlite")
     await backup(db, saved)
     db.close()
     db = openStore(root)
@@ -85,12 +91,15 @@ it("upgrades schema 7 without changing explicit reviewer choices", async () => {
     db = openStore(root)
     expect(choices()[0]).toEqual({ choice: null, revision: 3 })
     db.close()
-    db = new DatabaseSync(saved, { readOnly: true })
+    copyFileSync(saved, join(restore, "state.sqlite"))
+    db = new DatabaseSync(join(restore, "state.sqlite"), { readOnly: true })
+    expect(db.prepare("PRAGMA integrity_check").get()?.integrity_check).toBe("ok")
     expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(7)
     expect(db.prepare("SELECT name FROM sqlite_schema WHERE name='owner_settings'").get()).toBeUndefined()
     expect(choices()).toEqual(original)
     db.close()
     db = openStore(restore)
+    expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(8)
     expect(choices()).toEqual(original)
   } finally {
     if (db.isOpen) db.close()

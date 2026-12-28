@@ -20,3 +20,8 @@ export const networkScope = {
     { applyNetworkPolicyAmendment: { network_policy_amendment: { host, action: "allow" } } },
   ],
 }
+
+export const sessionScope = {
+  ...pwdScope, proposedExecpolicyAmendment: undefined,
+  availableDecisions: ["decline", "acceptForSession", "accept"],
+}

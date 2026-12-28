@@ -17,6 +17,10 @@ const threads = new Map()
 const turns = new Map()
 const receivedDecisions = []
 const approvals = new Map()
+let extra = []
+let pluginFailure = false
+let usageReads = 0
+const completedCommands = []
 let approvalId = 0
 let starts = 0
 let waiting
@@ -46,6 +50,35 @@ for await (const line of input) {
     } else {
       respond(result)
     }
+  } else if (thread && method === "fixture/pages") {
+    extra = Array.from({ length: 20 }, (_, i) => ({ ...thread, id: "extra-" + i, name: "Other " + i, preview: "Other" }))
+    respond(true)
+  } else if (thread && method === "thread/name/set") {
+    const found = params.threadId === thread.id ? thread : threads.get(params.threadId)
+    found.name = params.name
+    respond({})
+    send({ method: "thread/name/updated", params: { threadId: found.id, threadName: found.name } })
+  } else if (thread && method === "thread/resume") {
+    respond({ thread: params.threadId === thread.id ? thread : threads.get(params.threadId) })
+  } else if (thread && method === "fixture/activity") {
+    respond({ usageReads, completedCommands })
+  } else if (thread && method === "fixture/stream") {
+    const { threadId, delta } = params
+    send({ method: "item/agentMessage/delta", params: { threadId, turnId: turns.get(threadId).id, itemId: "table", delta } })
+    respond(true)
+  } else if (thread && method === "fixture/pluginsFail") {
+    pluginFailure = true
+    respond(true)
+  } else if (thread && method === "plugin/installed") {
+    if (pluginFailure) send({ id, error: { code: -32603, message: "Synthetic failure" } })
+    else respond({ marketplaces: [], marketplaceLoadErrors: [] })
+  } else if (thread && method === "account/rateLimits/read") {
+    usageReads++
+    respond({ rateLimits: { limitId: "codex", limitName: "Standard", planType: "plus",
+      primary: { usedPercent: 70, windowDurationMins: 300, resetsAt: Math.floor(Date.now() / 1000) + 3600 } } })
+  } else if (thread && method === "fixture/usage") {
+    send({ method: "account/rateLimits/updated", params: { rateLimits: { limitId: "codex", primary: params } } })
+    respond(true)
   } else if (thread && method === "thread/start") {
     const id = "chat-" + (threads.size + 1)
     const created = { ...thread, id, cwd: params.cwd, source: "appServer", name: null, preview: "" }
@@ -68,7 +101,7 @@ for await (const line of input) {
       continue
     }
     const requestId = "approval-" + ++approvalId
-    approvals.set(requestId, { threadId, turn })
+    approvals.set(requestId, { threadId, turn, command: scope.command, simulate: params.simulate })
     send({ id: requestId, method: "item/commandExecution/requestApproval", trace: { private: "trace" },
       params: { ...scope, threadId, turnId: turn.id } })
     respond(true)
@@ -81,6 +114,11 @@ for await (const line of input) {
     const { threadId, turn } = pending
     send({ method: "serverRequest/resolved", params: { threadId, requestId: id } })
     if (turns.get(threadId) !== turn || turn.status !== "inProgress") continue
+    if (pending.simulate && result?.decision === "accept" && pending.command === "pwd") {
+      completedCommands.push(pending.command)
+      turn.items.push({ type: "commandExecution", id: "item", status: "completed", command: pending.command,
+        aggregatedOutput: "/synthetic", exitCode: 0 })
+    }
     turn.status = result?.decision === "cancel" ? "interrupted" : "completed"
     threads.get(threadId).status = { type: "idle" }
     send({ method: "turn/completed", params: { threadId, turn } })
@@ -110,8 +148,12 @@ for await (const line of input) {
     const active = [...threads.values()].filter(t => t.status.type === "active").map(t => t.preview)
     respond({ receivedDecisions, active, starts, threads: threads.size })
   } else if (thread && method === "thread/list") {
-    const all = [thread, ...threads.values()]
-    respond({ data: all.filter(t => t.preview && (!params.includedThreadIds || params.includedThreadIds.includes(t.id))) })
+    const all = [...extra, thread, ...threads.values()].filter(t => t.preview &&
+      (!params.includedThreadIds || params.includedThreadIds.includes(t.id)) &&
+      (!params.searchTerm || (t.name || t.preview).includes(params.searchTerm)))
+    const offset = Number(params.cursor || 0)
+    const end = offset + (params.limit ?? all.length)
+    respond({ data: all.slice(offset, end), nextCursor: end < all.length ? String(end) : null })
   } else if (thread && method === "thread/read") {
     const found = params.threadId === thread.id ? thread : threads.get(params.threadId)
     if (found) respond({ thread: found })

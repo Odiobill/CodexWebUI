@@ -5,7 +5,7 @@ import { connect, type AddressInfo, type Socket } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createServer } from "node:tls"
-import { test as base, type Page } from "@playwright/test"
+import { test as base, expect, type Browser, type Page } from "@playwright/test"
 import { hash } from "argon2"
 import { buildApp } from "../../src/server/app.js"
 import { readConfig } from "../../src/server/config.js"
@@ -110,4 +110,24 @@ export async function signIn(page: Page, fixture: Fixture) {
   await password.fill(fixture.password)
   await password.press("Enter")
   await page.getByRole("heading", { name: "Choose a project" }).waitFor()
+}
+
+export async function device(browser: Browser, fixture: Fixture, width: number) {
+  // Let Playwright intercept acknowledgements and delayed replies in both engines.
+  const page = await browser.newPage({ serviceWorkers: "block", viewport: { width, height: 814 }, hasTouch: width < 720 })
+  await signIn(page, fixture)
+  return page
+}
+
+export async function select(page: Page, name: RegExp) {
+  if (page.viewportSize()!.width < 720) await page.getByRole("button", { name: "Projects and chats" }).click()
+  await page.getByRole("complementary").getByRole("button", { name }).click()
+}
+
+export async function start(page: Page, project: string, text: string) {
+  await select(page, new RegExp("^New chat in " + project))
+  await page.getByLabel("Message Codex").fill(text)
+  await page.getByRole("button", { name: "Send message" }).click()
+  await expect(page.getByRole("article").getByText(text, { exact: true })).toBeVisible()
+  await expect(page.getByRole("button", { name: "Steer" })).toBeVisible()
 }

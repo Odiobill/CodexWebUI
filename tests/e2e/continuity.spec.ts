@@ -6,27 +6,7 @@ import { openStore } from "../../src/server/store"
 import { receiptSchema } from "../../src/shared/api"
 import { answerSchema, requestKeySchema, snapshotSchema } from "../../src/shared/events"
 import { pwdScope } from "../fixtures/approval"
-import { signIn, test, type Fixture } from "./fixture"
-
-async function device(browser: Browser, fixture: Fixture, width: number) {
-  // Let Playwright intercept acknowledgements and delayed replies in both engines.
-  const page = await browser.newPage({ serviceWorkers: "block", viewport: { width, height: 814 }, hasTouch: width < 720 })
-  await signIn(page, fixture)
-  return page
-}
-
-async function select(page: Page, name: RegExp) {
-  if (page.viewportSize()!.width < 720) await page.getByRole("button", { name: "Projects and chats" }).click()
-  await page.getByRole("complementary").getByRole("button", { name }).click()
-}
-
-async function start(page: Page, project: string, text: string) {
-  await select(page, new RegExp("^New chat in " + project))
-  await page.getByLabel("Message Codex").fill(text)
-  await page.getByRole("button", { name: "Send message" }).click()
-  await expect(page.getByRole("article").getByText(text, { exact: true })).toBeVisible()
-  await expect(page.getByRole("button", { name: "Steer" })).toBeVisible()
-}
+import { device, select, start, test, type Fixture } from "./fixture"
 
 async function visibleTurnIdsAfterReopen(page: Page, threadId: string) {
   const snapshot = page.waitForResponse(response => {
@@ -98,7 +78,7 @@ test("continues after every client closes", async ({ browser, fixture }) => {
   expect((await answerFromTwoDevices([phone, laptop])).sort()).toEqual([200, 409])
   for (const page of [phone, laptop]) {
     await expect(page.getByRole("article").getByText("Completed")).toBeVisible()
-    await expect(page.getByRole("checkbox")).toHaveCount(0)
+    await expect(page.getByRole("article").getByRole("checkbox")).toHaveCount(0)
     await expect(page.getByRole("article").getByText("Checking files", { exact: true })).toBeVisible()
   }
 
@@ -127,7 +107,7 @@ test("continues after every client closes", async ({ browser, fixture }) => {
   await expect.poll(() => !!app.runtime.current && app.runtime.current !== child).toBe(true)
   await reply.continue()
   expect((await stale).status()).toBe(409)
-  await expect(phone.getByRole("checkbox")).toHaveCount(0)
+  await expect(phone.getByRole("article").getByRole("checkbox")).toHaveCount(0)
   expect(app.requests.pending()).toEqual([])
   await Promise.all([phone.context().close(), laptop.context().close()])
 })

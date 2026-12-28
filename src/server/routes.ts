@@ -1,3 +1,5 @@
+import { readInstalled } from "./codex/plugins.js"
+import { webVersion } from "./version.js"
 import { usageRequest } from "../shared/usage.js"
 import { preferenceSchema } from "../shared/reviewer.js"
 import { targetSchema } from "../shared/api.js"
@@ -91,6 +93,18 @@ export function installHistory(app: FastifyInstance, db: DatabaseSync, origin: s
         return reply.code(error.statusCode).send({ code: "project", message: error.message, retryable: false })
       }
       throw error
+    })
+    routes.get("/api/about", async () => ({ webVersion, cliVersion: app.runtime.current?.cliVersion ?? null }))
+    routes.post("/api/plugins/installed", async request => {
+      if (request.body !== undefined && (request.body === null || typeof request.body !== "object" ||
+        Array.isArray(request.body) || Object.keys(request.body).length)) throw new HistoryError(400, "Invalid plugin request")
+      const rpc = app.runtime.current
+      if (!rpc) return { status: "unavailable", rows: [] }
+      const epoch = app.live.usage.current().epoch
+      const result = await readInstalled(rpc, epoch)
+      if (!app.auth.valid(request.session!.id)) throw new HistoryError(401, "Session expired")
+      if (rpc !== app.runtime.current || epoch !== app.live.usage.current().epoch) return { status: "failed", rows: [] }
+      return result
     })
     routes.post("/api/usage", async request => {
       const input = usageRequest.safeParse(request.body)

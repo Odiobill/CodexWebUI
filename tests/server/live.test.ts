@@ -722,3 +722,22 @@ it("keeps snapshots and answers independent of an authenticated usage read", asy
   gate.resolve({})
   expect(await pending).toBe(401)
 })
+
+it("guards installation endpoints and discards plugin data on account cutover", async () => {
+  const url = "/api/plugins/installed"
+  expect((await app.inject({ url: "/api/about" })).statusCode).toBe(401)
+  const about = await app.inject({ url: "/api/about", headers })
+  expect(about.json()).toEqual({ webVersion: expect.any(String), cliVersion: null })
+  expect((await app.inject({ method: "POST", url, headers, payload: { cwds: ["/private"] } })).statusCode).toBe(400)
+  const gate = Promise.withResolvers<unknown>()
+  const started = Promise.withResolvers<void>()
+  vi.spyOn(child, "call").mockImplementation(async m => {
+    if (m === "plugin/installed") started.resolve()
+    return gate.promise
+  })
+  const pending = app.inject({ method: "POST", url, headers, payload: {} }).then(r => r.json())
+  await started.promise
+  notify("account/updated", {})
+  gate.resolve({ marketplaces: [{ name: "market", plugins: [{ id: "p", installed: true, name: "secret" }] }] })
+  expect(await pending).toEqual({ status: "failed", rows: [] })
+})

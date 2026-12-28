@@ -1,3 +1,4 @@
+import { webVersion } from "../version.js"
 import { z } from "zod"
 
 const id = z.union([z.string(), z.int()])
@@ -16,7 +17,7 @@ export function decode(line: Buffer) {
   return envelope.parse(JSON.parse(text))
 }
 
-export const clientInfo = { name: "codex_web_ui", title: "Codex Web UI", version: "0.1.1" }
+export const clientInfo = { name: "codex_web_ui", title: "Codex Web UI", version: webVersion }
 
 export const initialized = z.object({
   codexHome: z.string(),

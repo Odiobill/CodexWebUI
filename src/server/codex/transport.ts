@@ -1,3 +1,4 @@
+import { parseCliVersion } from "../version.js"
 import { spawn } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import type { Config } from "../config.js"
@@ -10,6 +11,7 @@ export type Frame =
   | { kind: "exit" }
 
 export interface Rpc {
+  readonly cliVersion?: string | null
   readonly generation: string
   call(method: string, params: unknown): Promise<unknown>
   forget?(id: Id): void
@@ -40,6 +42,7 @@ function notify<T extends unknown[]>(listeners: Set<(...args: T) => void>, ...ar
 
 class Connection implements Rpc {
   readonly generation = randomUUID()
+  cliVersion: string | null = null
   private readonly child
   private readonly closed: Promise<void>
   private readonly listeners = new Set<(frame: Frame) => void>()
@@ -85,7 +88,8 @@ class Connection implements Rpc {
   async initialize() {
     const timeout = setTimeout(() => this.stop(), 15000)
     try {
-      initialized.parse(await this.call("initialize", { clientInfo }))
+      const hello = initialized.parse(await this.call("initialize", { clientInfo }))
+      this.cliVersion = parseCliVersion(hello.userAgent)
       this.send({ method: "initialized" })
       const state = account.parse(await this.call("account/read", { refreshToken: false }))
       if (state.requiresOpenaiAuth && !state.account) throw new Error(login)

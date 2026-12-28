@@ -152,7 +152,7 @@ export function installHistory(app: FastifyInstance, db: DatabaseSync, origin: s
       uploads.post("/api/turns", { bodyLimit: fieldBytes }, async request => {
         const input = await submission(request)
         if (!app.auth.valid(request.session!.id)) throw new HistoryError(401, "Sign in required")
-        return turns.submit(input)
+        return turns.submit(input, () => app.auth.valid(request.session!.id))
       })
     })
     routes.get<{ Params: { id: string } }>("/api/operations/:id", async request => {

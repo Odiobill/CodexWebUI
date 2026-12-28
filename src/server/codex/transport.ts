@@ -143,6 +143,8 @@ class Connection implements Rpc {
       const { code, message } = frame.error
       // Keep only a fixed classification. Remote errors can include paths and conversation text.
       const category = /already has an active writer/i.test(message) ? "active_writer"
+        : /^(?:approvalsReviewer|approvals_reviewer) (?:is )?(?:forbidden|disabled|not allowed) by (?:managed )?policy\.?$/i.test(message)
+          ? "reviewer_restricted"
         : /invalid thread id:|thread (?:not loaded|not found|\S+ (?:not found|does not exist))|no rollout found for thread/i.test(message)
           ? "unknown_thread" : undefined
       pending.reject(Object.assign(new Error("Codex rejected the request"), { code, category }))

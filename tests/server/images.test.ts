@@ -141,7 +141,7 @@ it("detects formats from bytes and binds the images to the operation, including 
   const jpeg = await sharp(png).jpeg().toBuffer()
   const webp = await sharp(png).webp().toBuffer()
   const opId = randomUUID()
-  expect(await submit([jpeg, webp], { opId })).toBe(200)
+  expect(await submit([jpeg, webp], { opId, draftReviewer: "user" })).toBe(200)
   expect(content).toEqual([{ type: "text", text: "Look" }, { type: "image", url: inline(jpeg, "jpeg") },
     { type: "image", url: inline(webp, "webp") }])
   expect(await submit([png], { opId })).toBe(409)

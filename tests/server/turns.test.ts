@@ -320,3 +320,49 @@ it("omits inherited reviewer and accepts only known routing overrides", async ()
   emit({kind:"notification", method:"thread/settings/updated", params:{threadId:"t",threadSettings:{approvalsReviewer:"user"}}})
   expect((await app.live.snapshot({projectId,threadId:"t"})).reviewer).toMatchObject({choice:null,revision:0,observed:"user"})
 })
+
+it("keeps an incompatible reviewer blocked on a rejected empty retry until reset", async () => {
+  const rpc = app.runtime.current!
+  const call = rpc.call.bind(rpc)
+  vi.spyOn(rpc, "call").mockImplementation(async (m, p) => m === "thread/start"
+    ? { thread: { id: "created", cwd: root }, approvalsReviewer: "guardian_subagent" } : call(m, p))
+  const first = { ...send(), draftReviewer: "auto_review" }
+  await post(first)
+  expect((await lookup(first.opId)).json()).toMatchObject({ state: "rejected", threadId: "created" })
+  const target = { projectId, threadId: "created" }
+  expect(app.turns.reviewer(target).availability).toBe("unsupported")
+  expect((await post({ ...send("created"), reviewerRevision: 1 })).statusCode).toBe(409)
+  expect(count("turn/start")).toBe(0)
+  expect((await post({ ...target, revision: 1, choice: null }, "/api/reviewer")).statusCode).toBe(200)
+  expect((await post({ ...send("created"), reviewerRevision: 2 })).json().state).toBe("accepted")
+})
+
+it.each(["revoked", "changed"])("checks again before dispatch when the session or reviewer is %s", async reason => {
+  const rpc = app.runtime.current!
+  const call = rpc.call.bind(rpc)
+  const gate = Promise.withResolvers<void>()
+  const entered = Promise.withResolvers<void>()
+  vi.spyOn(rpc, "call").mockImplementation(async (m, p) => {
+    if (m === "config/read") { entered.resolve(); await gate.promise }
+    return call(m, p)
+  })
+  const pending = post(send("t")).then(r => r.statusCode)
+  await entered.promise
+  if (reason === "revoked") db.exec("DELETE FROM sessions")
+  else expect((await post({ projectId, threadId: "t", choice: "user", revision: 0 }, "/api/reviewer")).statusCode).toBe(200)
+  gate.resolve()
+  expect(await pending).toBe(reason === "revoked" ? 401 : 409)
+  expect(count("turn/start")).toBe(0)
+  expect(app.turns.target("t")).toBeUndefined()
+})
+
+it("retains explicit policy refusals without treating every invalid parameter as policy", async () => {
+  const rpc = app.runtime.current!
+  const call = rpc.call.bind(rpc)
+  vi.spyOn(rpc, "call").mockImplementation(async (m, p) => {
+    if (m === "turn/start") throw Object.assign(new Error(), { code: -32602, category: "reviewer_restricted" })
+    return call(m, p)
+  })
+  expect((await post({ ...send(), draftReviewer: "auto_review" })).json().state).toBe("rejected")
+  expect(app.turns.reviewer({ projectId, threadId: "created" }).availability).toBe("restricted")
+})

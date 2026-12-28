@@ -87,11 +87,24 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
     ON CONFLICT(projectId, threadId) DO UPDATE SET model=excluded.model, effort=excluded.effort`)
   const work = new Map<string, Work>()
   const preferences = createReviewers(db)
+  // Negative capability survives unsubscribe, but never a changed runtime or directory.
+  const identity = db.prepare("SELECT device,inode,path FROM projects WHERE id=?")
+  const blocked = new Map<string, { rpc: Rpc; reason: "unsupported" | "restricted" }>()
+  const scope = (t: Target) => JSON.stringify([t.projectId, t.threadId, identity.get(t.projectId)])
+  function observe(current: Work, raw: unknown) {
+    const observation = current.observation = observedReviewer(raw)
+    const key = scope(current)
+    if (observation.availability === "unsupported") blocked.set(key, { rpc: current.rpc, reason: "unsupported" })
+    if (observation.availability === "supported" && blocked.get(key)?.reason === "unsupported") blocked.delete(key)
+  }
   function reviewer(target: Target): ReviewerState {
     const current = work.get(target.threadId)
     const observed = current && current.projectId === target.projectId && current.rpc === app.runtime.current
       ? current.observation : undefined
-    return { ...preferences.get(target), ...observed ?? observedReviewer(null) }
+    const unavailable = blocked.get(scope(target))
+    const result = { ...preferences.get(target), ...observed ?? observedReviewer(null) }
+    if (unavailable && unavailable.rpc === app.runtime.current) result.availability = unavailable.reason
+    return result
   }
   function announce(target: Target) {
     const value = reviewer(target)
@@ -198,6 +211,7 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
 
   app.runtime.onFrame((frame, rpc) => {
     if (frame.kind === "exit") {
+      for (const [key, entry] of blocked) if (entry.rpc === rpc) blocked.delete(key)
       for (const [key, value] of work) if (value.rpc === rpc) work.delete(key)
       return
     }
@@ -205,7 +219,7 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
       const data = settingsUpdate.safeParse(frame.params).data
       const current = data && work.get(data.threadId)
       if (current?.rpc === rpc && data) {
-        current.observation = observedReviewer(data.threadSettings.approvalsReviewer)
+        observe(current, data.threadSettings.approvalsReviewer)
         announce(current)
       }
       return
@@ -229,7 +243,11 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
     } else if (current.turnId === event.data.turn.id) void release(current, event.data.turn.status)
   })
 
-  async function submit(raw: Send): Promise<Receipt> {
+  async function submit(raw: Send, valid = () => true): Promise<Receipt> {
+    function authorize() {
+      if (!valid()) throw new HistoryError(401, "Session expired")
+    }
+    authorize()
     const parsed = sendSchema.safeParse(raw)
     if (!parsed.success) throw new HistoryError(400, "Invalid submission")
     const input = parsed.data
@@ -244,6 +262,7 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
     let threadId = input.threadId
     let revision = input.reviewerRevision ?? 0
     let initialReviewer: unknown
+    let explicitReviewer = false
     let locked = false
     let current: Work | undefined
     let steering: Work | undefined
@@ -259,6 +278,7 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
       verify(rpc)
       if (!threadId && choice) validate(await catalog(rpc, project.path), choice)
       verify(rpc)
+      authorize()
       if (!threadId) {
         phase = "create"
         operations.save(opId, phase, "pending")
@@ -296,6 +316,7 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
         phase = "start"
         await app.projects.requireProject(projectId)
         verify(rpc)
+        authorize()
         if (input.draftReviewer) revision = preferences.set(target, 0, input.draftReviewer).revision
       }
       predictions.cancel(threadId)
@@ -304,13 +325,15 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
         if (operations.retryEmpty(target)) {
           if (!text.trim()) throw new HistoryError(400, "Enter a message to start a conversation")
           const thread = await app.history.checkStarted(target, rpc)
+          authorize()
           native = thread.status.type !== "idle" || thread.preview.trim() ? await app.history.resume(target) : thread
         } else {
           native = await app.history.resume(target, !text.trim())
         }
       }
       verify(rpc)
-      current = { ...target, rpc, imageSize, observation: observedReviewer(native?.approvalsReviewer ?? initialReviewer) }
+      current = { ...target, rpc, imageSize }
+      observe(current, native?.approvalsReviewer ?? initialReviewer)
       work.set(threadId, current)
       if (current.observation?.availability !== "unknown" || revision) announce(target)
       let override = choice
@@ -327,8 +350,11 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
       await app.projects.requireProject(projectId)
       verify(rpc)
       phase = "start"
+      authorize()
       const routing = preferences.check(target, revision)
-      if (routing.choice && current.observation?.availability === "unsupported") {
+      const availability = reviewer(target).availability
+      explicitReviewer = !!routing.choice
+      if (routing.choice && (availability === "unsupported" || availability === "restricted")) {
         throw new HistoryError(409, "Reviewer unavailable. Check your selection.")
       }
       if (choice) remember(target, choice)
@@ -358,6 +384,10 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
       const state = sent && !known ? "uncertain" : "rejected"
       const receipt = operations.save(opId, phase, state, threadId, sent ? expectedTurnId : undefined)
       if (current) {
+        if (sent && known && phase === "start" && error instanceof Error && "category" in error &&
+          error.category === "reviewer_restricted" && explicitReviewer) {
+          blocked.set(scope(current), { rpc, reason: "restricted" })
+        }
         invalidate(current)
         await release(current)
       }

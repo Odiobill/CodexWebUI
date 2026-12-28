@@ -80,6 +80,10 @@ test("off-page search follows native changes and concurrent title edits survive"
   const desktop = await device(browser, fixture, 1190)
   const child = fixture.app.runtime.current!
   await child.call("fixture/pages", {})
+  const extra = { threadId: "extra-0" }
+  expect(await child.call("thread/read", extra)).toMatchObject({ thread: { name: "Other 0" } })
+  await child.call("thread/name/set", { ...extra, name: "Updated" })
+  expect(await child.call("thread/resume", extra)).toMatchObject({ thread: { name: "Updated" } })
   await desktop.reload()
   const phone = await device(browser, fixture, 389)
   for (const page of [desktop, phone]) {

@@ -393,3 +393,15 @@ test("command approval controls and warnings expire on fixture restart", async (
   expect(stale.status()).toBe(409)
   await page.context().close()
 })
+
+test("one invalid option rejects the entire command menu", async ({ browser, fixture }) => {
+  const { child, threadId } = await disconnectedApproval(browser, fixture, {
+    ...pwdScope, availableDecisions: ["accept", "futureDecision"],
+  })
+  const phone = await reopenReview(browser, fixture, 389, threadId)
+  await expect(phone.getByRole("button", { name: "See details" })).toBeVisible()
+  await expect(commandGroup(phone)).toHaveCount(0)
+  await expect(phone.getByRole("button", { name: /^(Allow|Cancel|Decline)/ })).toHaveCount(0)
+  expect(await child.call("fixture/status", {})).toMatchObject({ receivedDecisions: [{ code: -32601 }], active: [] })
+  await phone.close()
+})

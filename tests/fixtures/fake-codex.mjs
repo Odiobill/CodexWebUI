@@ -18,6 +18,8 @@ const turns = new Map()
 const receivedDecisions = []
 const approvals = new Map()
 let extra = []
+const allThreads = () => [...extra, thread, ...threads.values()]
+const findThread = id => allThreads().find(t => t.id === id)
 let pluginFailure = false
 let usageReads = 0
 const completedCommands = []
@@ -50,16 +52,19 @@ for await (const line of input) {
     } else {
       respond(result)
     }
+  } else if (thread && ["thread/read", "thread/resume", "thread/name/set", "thread/turns/list", "turn/start"].includes(method)
+      && !findThread(params.threadId)) {
+    send({ id, error: { code: -32600, message: "thread not found: " + params.threadId } })
   } else if (thread && method === "fixture/pages") {
     extra = Array.from({ length: 20 }, (_, i) => ({ ...thread, id: "extra-" + i, name: "Other " + i, preview: "Other" }))
     respond(true)
   } else if (thread && method === "thread/name/set") {
-    const found = params.threadId === thread.id ? thread : threads.get(params.threadId)
+    const found = findThread(params.threadId)
     found.name = params.name
     respond({})
     send({ method: "thread/name/updated", params: { threadId: found.id, threadName: found.name } })
   } else if (thread && method === "thread/resume") {
-    respond({ thread: params.threadId === thread.id ? thread : threads.get(params.threadId) })
+    respond({ thread: findThread(params.threadId) })
   } else if (thread && method === "fixture/activity") {
     respond({ usageReads, completedCommands })
   } else if (thread && method === "fixture/stream") {
@@ -85,7 +90,7 @@ for await (const line of input) {
     threads.set(id, created)
     respond({ thread: created })
   } else if (thread && method === "turn/start") {
-    const chat = threads.get(params.threadId)
+    const chat = findThread(params.threadId)
     chat.preview = params.input[0].text
     chat.status = { type: "active" }
     const turn = { id: "turn-" + ++starts, status: "inProgress", items: [{
@@ -120,7 +125,7 @@ for await (const line of input) {
         aggregatedOutput: "/synthetic", exitCode: 0 })
     }
     turn.status = result?.decision === "cancel" ? "interrupted" : "completed"
-    threads.get(threadId).status = { type: "idle" }
+    findThread(threadId).status = { type: "idle" }
     send({ method: "turn/completed", params: { threadId, turn } })
   } else if (thread && method === "fixture/question") {
     // Keep the delta out of stored history until completion. Reopening the
@@ -141,27 +146,27 @@ for await (const line of input) {
     const turn = turns.get(waiting)
     turn.status = "completed"
     turn.items.push({ type: "agentMessage", id: "output", text: "Checking files" })
-    threads.get(waiting).status = { type: "idle" }
+    findThread(waiting).status = { type: "idle" }
     send({ method: "turn/completed", params: { threadId: waiting, turn } })
     waiting = undefined
   } else if (thread && method === "fixture/status") {
-    const active = [...threads.values()].filter(t => t.status.type === "active").map(t => t.preview)
+    const active = allThreads().filter(t => t.status.type === "active").map(t => t.preview)
     respond({ receivedDecisions, active, starts, threads: threads.size })
   } else if (thread && method === "thread/list") {
-    const all = [...extra, thread, ...threads.values()].filter(t => t.preview &&
+    const all = allThreads().filter(t => t.preview &&
       (!params.includedThreadIds || params.includedThreadIds.includes(t.id)) &&
       (!params.searchTerm || (t.name || t.preview).includes(params.searchTerm)))
     const offset = Number(params.cursor || 0)
     const end = offset + (params.limit ?? all.length)
     respond({ data: all.slice(offset, end), nextCursor: end < all.length ? String(end) : null })
   } else if (thread && method === "thread/read") {
-    const found = params.threadId === thread.id ? thread : threads.get(params.threadId)
-    if (found) respond({ thread: found })
-    else send({ id, error: { code: -32600, message: "thread not found: " + params.threadId } })
+    respond({ thread: findThread(params.threadId) })
   } else if (thread && method === "thread/unsubscribe") {
     respond({ status: "unsubscribed" })
   } else if (thread && method === "thread/turns/list" && turns.has(params.threadId)) {
     respond({ data: [turns.get(params.threadId)] })
+  } else if (thread && method === "thread/turns/list" && params.threadId !== thread.id) {
+    respond({ data: [] })
   } else if (thread && method === "thread/turns/list") {
     respond({ data: [{ id: "preview", status: "completed", items: [
       { type: "userMessage", id: "prompt", content: [{ type: "text", text: thread.preview }] },

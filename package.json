@@ -8,7 +8,8 @@
     "check": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit",
     "build": "vite build && tsc -p tsconfig.server.json",
     "start": "node dist/server/main.js",
-    "owner": "node dist/server/owner.js"
+    "owner": "node dist/server/owner.js",
+    "build:pages": "node scripts/build-pages.mjs"
   },
   "repository": {
     "type": "git",

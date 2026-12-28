@@ -1,0 +1,130 @@
+* { box-sizing: border-box }
+body {
+  --mint: #70efc5;
+  --ink: #0b1112;
+  --line: #ffffff28;
+  background: var(--ink);
+  color: #f5faf7;
+  margin: 0;
+  font: 16px Arial, sans-serif;
+}
+header, section, footer, .wrapper { width: min(1120px, 88%); margin: auto }
+header, footer, nav, .brand, .actions { display: flex; align-items: center; gap: 12px }
+header, footer { justify-content: space-between }
+header { min-height: 82px; border-bottom: 1px solid var(--line) }
+.brand { font-size: 20px; letter-spacing: -.8px; font-weight: bold }
+.brand img { border-radius: 9px }
+nav { gap: 30px; font-size: 14px; font-weight: bold }
+a, button { color: inherit; text-decoration: none }
+button { font: inherit; cursor: pointer; border: 0; background: none }
+a:hover { text-decoration: underline }
+:focus-visible { outline: 3px solid #e87743; outline-offset: 4px }
+.outline, .primary, .play {
+  display: inline-block;
+  padding: 14px 21px;
+  border-radius: 100px;
+  font-weight: bold;
+  border: 1px solid var(--line);
+}
+[hidden] { display: none }
+.outline { padding: 10px 17px }
+.primary { color: var(--ink); background: var(--mint); margin-top: 24px }
+.actions { justify-content: center; margin-top: 26px; flex-wrap: wrap }
+.actions .primary { margin: 0 }
+section { padding: 78px 0 }
+.label { font: bold 12px monospace; letter-spacing: .15em; color: var(--mint); text-transform: uppercase }
+h1, h2, h3, p { margin: 0 }
+h1 { font-size: clamp(48px, 7vw, 100px); letter-spacing: -.072em; line-height: .98; margin: 23px 0 }
+h2 { font-size: clamp(36px, 4.7vw, 64px); letter-spacing: -.06em; line-height: 1.04; margin: 17px 0 30px }
+h3 { font-size: 22px; letter-spacing: -.04em; margin: 18px 0 10px }
+em { display: block; color: var(--mint); font-style: normal }
+p, small { color: #b2c4c0; line-height: 1.55 }
+p + p { margin-top: 16px }
+small { display: block }
+.hero {
+  background: url(waves.svg) center / 100% 100% no-repeat,
+    radial-gradient(ellipse at 50% 77%, #165947, transparent 55%);
+  overflow: hidden;
+  text-align: center;
+  padding: 61px 12px 0;
+}
+.hero .label::before { content: "●"; margin-right: 10px; text-shadow: 0 0 12px }
+.hero p, .outside p { font-size: clamp(16px, 1.5vw, 20px); max-width: 570px; text-wrap: balance; margin: auto }
+
+/* Frame each device from its position in the 1440 × 930 workspace illustration. */
+.devices { position: relative; margin: 52px auto 0; width: min(78vw, 900px); aspect-ratio: 2.08 }
+.desktop, .phone { position: absolute; overflow: hidden; box-shadow: 0 0 0 1px #ffffff42, 0 16px 70px #0006 }
+.desktop { width: 88%; aspect-ratio: 942/804; border-radius: 2% / 2.4% }
+.desktop img { position: absolute; width: 152.87%; left: -4.46%; top: -11.82% }
+.phone { width: 27%; aspect-ratio: 385/804; right: 0; top: 13%; border-radius: 12.4% / 6% }
+.phone img { position: absolute; width: 374.03%; left: -263.1%; top: -11.94% }
+.devices img { filter: invert(.91) hue-rotate(166deg) saturate(.8) }
+#features { padding-top: 15px }
+#features small { text-align: center; margin-bottom: 62px }
+.grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 30px; counter-reset: item }
+article { border-top: 1px solid var(--line); padding: 22px 0; counter-increment: item }
+article::before { content: counter(item, decimal-leading-zero) " —→"; color: var(--mint); font: 16px monospace }
+
+.outside {
+  width: 100%;
+  color: #122f2b;
+  background: #fff7e6 url(landscape.svg) center bottom / cover no-repeat;
+  min-height: clamp(620px, 49vw, 740px);
+  display: flex;
+  overflow: hidden;
+}
+.wrapper { position: relative; padding-bottom: 60px }
+.outside .label { color: #17483d }
+.outside h2 { font: normal clamp(66px, 8.2vw, 118px)/.9 Georgia, serif; letter-spacing: -.075em; margin: 22px 0 }
+.outside em { color: #b74525; font-style: italic }
+.outside p { color: #354e48; margin: 0; max-width: min(43%, 455px); text-wrap: pretty }
+.outside .primary { background: #17483d; color: #fff7e6 }
+.outside .phone {
+  width: min(23vw, 268px);
+  top: 50%;
+  right: 12%;
+  transform: translateY(-50%) rotate(8deg);
+  box-shadow: 6px 12px #122f2b, 10px 26px 32px #26332340;
+}
+#pwa { display: grid; grid-template-columns: 1.12fr 1fr; gap: 6%; align-items: center; padding: 100px 0 }
+#pwa h2 { font-size: clamp(38px, 4vw, 58px) }
+.guide {
+  background: radial-gradient(ellipse at 50% 0%, #1d473b, transparent 65%), #121d1e;
+  border: 1px solid var(--line);
+  border-radius: 24px;
+  padding: 36px 24px;
+  text-align: center;
+}
+.guide img { border-radius: 20px; box-shadow: 0 12px 30px #0004 }
+.guide small { border-top: 1px solid var(--line); padding-top: 18px; margin-top: 16px }
+#sound { text-align: center; color: var(--ink); background: var(--mint); border-radius: 22px; padding: 54px 16px }
+#sound :is(.label, p, small) { color: inherit }
+#sound small { margin-top: 22px }
+#sound .play { color: var(--mint); background: var(--ink); font-size: 20px; margin-top: 22px }
+footer { flex-wrap: wrap; padding: 24px 0; border-top: 1px solid var(--line); font-size: 13px; color: #b2c4c0 }
+
+@media (max-width: 940px) {
+  #pwa { grid-template-columns: 1fr; gap: 30px; padding: 64px 0 }
+  .guide { padding: 26px 12px }
+}
+@media (max-width: 760px) {
+  header { min-height: 66px }
+  nav a:not(.outline) { display: none }
+  .brand { font-size: 17px; gap: 7px }
+  .brand img { width: 27px; height: 27px }
+  .hero { padding-top: 46px }
+  h1 { font-size: min(9.7vw, 66px) }
+  .actions { font-size: 14px; gap: 8px }
+  .actions > * { padding: 13px 15px }
+  .devices { width: 91vw; margin-top: 42px; aspect-ratio: 1.48 }
+  .phone { width: 35%; top: 10% }
+  .grid { grid-template-columns: 1fr; gap: 4px }
+  section { padding: 46px 0 }
+  .outside { display: block; min-height: 0; text-align: center; padding-bottom: 0; background-size: 140% 48% }
+  .outside h2 { font-size: clamp(61px, 15vw, 86px) }
+  .outside p { margin: auto; max-width: 390px }
+  .wrapper { padding-bottom: 0 }
+  .outside .phone { position: relative; width: 175px; right: auto; margin: 40px auto -72px; transform: rotate(8deg) }
+  .label { font-size: 10px }
+  #sound { padding: 44px 15px }
+}

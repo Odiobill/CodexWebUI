@@ -120,7 +120,7 @@ export function createRequests(app: FastifyInstance) {
   const reservations = new WeakMap<Rpc, ReturnType<typeof createApprovalIds>>()
   const waiting = new Map<RequestKey["requestId"], Entry>()
   const held = new Map<RequestKey["requestId"], Held>()
-  const admitting = new Map<RequestKey["requestId"], { rpc: Rpc; threadId: string; turnId: string }>()
+  const admitting = new Map<RequestKey["requestId"], { rpc: Rpc; threadId: string; turnId: string; suspended?: RequestKey }>()
   const listeners = new Set<(event: RequestEvent) => void>()
 
   function claimRequest(rpc: Rpc, threadId: string, requestId: RequestKey["requestId"]) {
@@ -192,13 +192,25 @@ export function createRequests(app: FastifyInstance) {
     held.delete(entry.key.requestId)
   }
 
-  function withdraw(entry: Entry) {
+  function refreshFile(rpc: Rpc, threadId: string, turnId: string, itemId: string) {
+    for (const entry of waiting.values()) {
+      const { pending, origin } = entry
+      if (entry.rpc !== rpc || origin?.threadId !== threadId || origin.turnId !== turnId ||
+        pending.kind !== "file" || pending.scope.itemId !== itemId || !app.agents.source(rpc, origin)) continue
+      const fileSummary = app.agents.fileSummary(rpc, origin, itemId)
+      if (fileSummary === pending.fileSummary) continue
+      const key = { ...entry.key, token: randomUUID() }
+      offer({ ...entry, key, pending: { ...pending, ...key, fileSummary } })
+    }
+  }
+
+  function withdraw(entry: Entry, type: "resolved" | "suspended" = "resolved") {
     const id = entry.key.requestId
     const early = held.get(id)
     if (early === entry) unhold(early)
     else if (waiting.get(id) === entry) {
       waiting.delete(id)
-      publish({ type: "resolved", key: entry.key })
+      publish({ type, key: entry.key })
     } else return false
     return true
   }
@@ -232,9 +244,11 @@ export function createRequests(app: FastifyInstance) {
     }
   }
 
-  function retireAdmission(rpc: Rpc, id: RequestKey["requestId"]) {
+  function retireAdmission(rpc: Rpc, id: RequestKey["requestId"], forget = true) {
+    const key = admitting.get(id)?.suspended
     admitting.delete(id)
-    rpc.forget?.(id)
+    if (key) publish({ type: "resolved", key })
+    if (forget) rpc.forget?.(id)
   }
 
   function release(rpc: Rpc, threadId: string, turnId?: string) {
@@ -260,16 +274,19 @@ export function createRequests(app: FastifyInstance) {
   }
 
   async function verifyOffer(rpc: Rpc, key: RequestKey, turnId: string,
-    parsed: ReturnType<typeof normalize>, cancelMcp = false) {
+    parsed: ReturnType<typeof normalize>, cancelMcp = false, suspended?: RequestKey) {
     const { requestId, threadId } = key
-    const request = { rpc, threadId, turnId }
+    const request = { rpc, threadId, turnId, suspended }
     admitting.set(requestId, request)
     const origin = await app.agents.verify(rpc, threadId, request.turnId)
     if (admitting.get(requestId) !== request) return
     admitting.delete(requestId)
     if (app.runtime.current !== rpc) return
     const source = origin && app.agents.source(rpc, origin)
-    if (!origin || !source) return reject(rpc, requestId, "unassigned")
+    if (!origin || !source) {
+      if (suspended) publish({ type: "resolved", key: suspended })
+      return reject(rpc, requestId, "unassigned")
+    }
     if (!parsed || typeof parsed === "string") {
       return reject(rpc, requestId, parsed ?? "unsupportedRequest", origin.target, origin.rootTurnId, cancelMcp)
     }
@@ -289,9 +306,9 @@ export function createRequests(app: FastifyInstance) {
       }
       // Withdraw before reading metadata. Reuse admission so resolution and duplicate IDs
       // fence this exact callback while the ancestor chain is being checked again.
-      withdraw(entry)
+      withdraw(entry, "suspended")
       void verifyOffer(rpc, { ...key, threadId: origin.threadId, token: randomUUID() },
-        origin.turnId, { pending, command })
+        origin.turnId, { pending, command }, false, key)
     }
   }
 
@@ -329,7 +346,7 @@ export function createRequests(app: FastifyInstance) {
     // Transport IDs are unique across all live callbacks, including siblings.
     const existing = held.get(frame.id) ?? waiting.get(frame.id)
     if (admitting.get(frame.id)?.rpc === rpc || existing?.rpc === rpc) {
-      admitting.delete(frame.id)
+      retireAdmission(rpc, frame.id, false)
       if (existing) withdraw(existing)
       return reject(rpc, frame.id, "ambiguousId")
     }
@@ -413,7 +430,7 @@ export function createRequests(app: FastifyInstance) {
   }
 
   return {
-    assertPending, answer, release, reconcile, confirmStart, rejectStart,
+    assertPending, answer, release, reconcile, refreshFile, confirmStart, rejectStart,
     pending: () => Array.from(waiting.values(), e => e.pending),
     busy: (id: string, threadId?: string) => entries().some(e => e.key.projectId === id &&
       (threadId === undefined || e.key.threadId === threadId)),

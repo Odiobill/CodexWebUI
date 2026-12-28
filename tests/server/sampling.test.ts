@@ -62,6 +62,16 @@ it("negotiates only at initialization and keeps cancelled IDs mapped through lat
   expect(await rpc.call("echo", "ordinary")).toBe("ordinary")
 })
 
+it("rejects cancellation for settled samples and ordinary RPC IDs before native dispatch", async () => {
+  const done = rpc.sample!({ ...input, threadId: "ok" })
+  await expect(done.result).resolves.toMatchObject({ text: "ok" })
+  const ordinary = rpc.call("echo", "ordinary")
+  await expect(cancelSample(rpc, done.id)).rejects.toThrow("Unknown sample")
+  await expect(cancelSample(rpc, done.id + 1)).rejects.toThrow("Unknown sample")
+  await expect(ordinary).resolves.toBe("ordinary")
+  expect(await rpc.call("fixture/optional", {})).toMatchObject({ optionalCalls: [{ method: "thread/sample" }] })
+})
+
 it("settles samples on exit and revokes availability", async () => {
   const sample = rpc.sample!(input)
   const settled = expect(sample.result).rejects.toMatchObject({ code: "runtime_lost" })

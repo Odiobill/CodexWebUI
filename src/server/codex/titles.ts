@@ -34,7 +34,7 @@ const pleasantries = new Set([
 ])
 
 // Strip social openings while retaining any topic that follows them.
-const opening = /^(?:(?:hi|hello|hey)(?: there)?|greetings|good (?:morning|afternoon|evening|night|day)|guten (?:tag|morgen|abend)|buon pomeriggio|buongiorno|buonasera|buenos días|buenas tardes|sure|ok|okay)(?: |$)/u
+const opening = /^(?:(?:(?:hi|hello|hey)(?: there)?|greetings|good (?:morning|afternoon|evening|night|day)|guten (?:tag|morgen|abend)|buon pomeriggio|buongiorno|buonasera|buenos días|buenas tardes|sure|ok|okay)(?: |$))+/u
 const assistance = /^(?:(?:how|what) (?:can|may|could) i (?:help|assist)(?: you)?(?: with)?|(?:can|could|would) you (?:please )?(?:help|assist)(?: me)?)(?: today| please)?$/u
 
 function subject(items: Item[]) {

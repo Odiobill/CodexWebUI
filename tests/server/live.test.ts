@@ -760,9 +760,10 @@ it("drops a prior child’s pending inventory and About version on replacement",
   expect(await about()).toBeNull()
 })
 
-function delegate() {
+function delegate(start?: () => unknown) {
   const call = child.call.bind(child)
   vi.spyOn(child, "call").mockImplementation(async (method, params) => {
+    if (method === "turn/start" && start) return start()
     if (method !== "thread/read") return call(method, params)
     const { threadId: id } = params as { threadId: string }
     const parent = id === "leaf" ? "branch" : id === "branch" ? a.threadId : null
@@ -770,6 +771,10 @@ function delegate() {
       source: parent ? { subAgent: { thread_spawn: { parent_thread_id: parent, depth: id === "leaf" ? 2 : 1 } } } : "cli",
       agentNickname: "Atlas", agentRole: "reviewer", ephemeral: false, status: { type: "idle" }, updatedAt: 1, preview: id } }
   })
+  if (!start) spawnWorkers()
+}
+
+function spawnWorkers() {
   for (const [threadId, id, parentTurn] of [[a.threadId, "branch", turnId], ["branch", "leaf", "branch-turn"]]) {
     notify("item/started", { threadId, turnId: parentTurn,
       item: { type: "subAgentActivity", kind: "started", agentThreadId: id } })
@@ -785,6 +790,39 @@ async function waitingLeaf() {
   await vi.waitFor(() => expect(app.requests.pending()).toHaveLength(1))
   return snapshot()
 }
+
+it("refreshes only matching worker file approvals on live devices and reconnect without another cue", async () => {
+  const device = await connect()
+  await submit()
+  delegate()
+  const scope = { threadId: "leaf", turnId: "leaf-turn", itemId: "file" }
+  const file = (path: string, type: string) => ({ path, kind: { type }, diff: "private diff" })
+  const add = file("one", "add")
+  notify("item/started", { ...scope, item: { id: "file", type: "fileChange", changes: [add] } })
+  emit({ kind: "request", method: "item/fileChange/requestApproval", id: 33, params: { ...scope, startedAtMs: 1 } })
+  await vi.waitFor(() => expect(app.requests.pending()).toMatchObject([{ fileSummary: "Add one" }]))
+  const initial = await snapshot()
+  const [first] = initial.pending
+  const patch = "item/fileChange/patchUpdated"
+  for (const other of [{ itemId: "another" }, { turnId: "old" }, { threadId: "other" }]) {
+    notify(patch, { ...scope, ...other, changes: [file("unrelated", "delete")] })
+  }
+  expect(app.requests.pending()[0].token).toBe(first.token)
+  notify(patch, { ...scope, changes: [add, file("two", "delete")] })
+  const fresh = await snapshot()
+  expect(fresh.pending).toMatchObject([{ fileSummary: "Add one\nDelete two" }])
+  expect(fresh.pending[0].token).not.toBe(first.token)
+  expect(() => app.requests.assertPending(first, first.source!.agentToken)).toThrow(/expired/)
+  expect(JSON.stringify(fresh)).not.toMatch(/unrelated|private diff/)
+  const { applyEnvelope } = await import("../../src/shared/events.js")
+  await vi.waitFor(() => expect(device.frames.at(-1)?.seq).toBe(fresh.seq))
+  expect(device.frames.filter(f => f.seq > initial.seq).reduce(applyEnvelope, initial).pending).toEqual(fresh.pending)
+  notify(patch, { ...scope, changes: [file("x".repeat(8192), "delete")] })
+  const [last] = (await snapshot()).pending
+  expect(last.token).not.toBe(fresh.pending[0].token)
+  expect(last).not.toHaveProperty("fileSummary")
+  expect(await cues(device)).toHaveLength(1)
+})
 
 it("retains a waiting grandchild across unsubscribe and a second parent turn", async () => {
   const before = await waitingLeaf()
@@ -802,6 +840,53 @@ it("retains a waiting grandchild across unsubscribe and a second parent turn", a
   expect(after.pending[0].source?.agentToken).toBe(after.activity![0].agents[0].agentToken)
   complete()
   expect((await snapshot()).activity![0].parent).toBe("completed")
+})
+
+it.each(["early completion", "terminal reply"])("retains a surviving child after %s without a parent start event", async order => {
+  delegate(() => {
+    spawnWorkers()
+    ask()
+    if (order === "early completion") complete()
+    return { turn: { id: turnId, status: order === "terminal reply" ? "completed" : "inProgress" } }
+  })
+  await submit()
+  expect(app.requests.pending()).toEqual([])
+  expect(app.turns.active(a.threadId)).toBeUndefined()
+  emit({ kind: "request", method: "item/fileChange/requestApproval", id: 33,
+    params: { threadId: "leaf", turnId: "leaf-turn", itemId: "file", startedAtMs: 1 } })
+  await vi.waitFor(() => expect(app.requests.pending()).toHaveLength(1))
+  const result = await snapshot()
+  expect(result.activity).toMatchObject([{ target: a, parent: "completed", agents: [{ state: "waiting" }] }])
+  expect(result.pending).toMatchObject([{ ...a, requestId: 33, turnId }])
+})
+
+it("reserves project and naming eligibility while the last worker is still being verified", async () => {
+  await submit()
+  delegate()
+  const gate = Promise.withResolvers<void>()
+  const entered = Promise.withResolvers<void>()
+  const read = vi.mocked(child.call).getMockImplementation()!
+  vi.mocked(child.call).mockImplementation(async (method, params) => {
+    if (method === "thread/read" && (params as Target).threadId === "leaf") {
+      entered.resolve()
+      await gate.promise
+    }
+    return read(method, params)
+  })
+  child.sample = vi.fn()
+  complete()
+  try {
+    expect(app.agents.busy(a.projectId, a.threadId)).toBe(true)
+    expect(app.agents.busy(a.projectId, b.threadId)).toBe(false)
+    await entered.promise
+    expect((await snapshot()).activity).toEqual([])
+    expect((await app.inject({ method: "DELETE", url: "/api/projects/" + a.projectId, headers })).statusCode).toBe(409)
+    await expect(app.titles.suggest(a, null, randomUUID(), () => true)).resolves.toEqual({ status: "busy" })
+    expect(child.sample).not.toHaveBeenCalled()
+  } finally { gate.resolve() }
+  await vi.waitFor(() => expect(app.agents.activity()[0]?.agents).toHaveLength(1))
+  notify("turn/completed", { threadId: "leaf", turn: { id: "leaf-turn", status: "completed" } })
+  expect(app.agents.busy(a.projectId)).toBe(false)
 })
 
 it("tracks workers without requests off-page and replays buffered closure without child history", async () => {
@@ -984,6 +1069,22 @@ async function cues(device: Awaited<ReturnType<typeof connect>>) {
   expect(state).not.toHaveProperty("cue")
   return device.frames.flatMap(({ change }) => change.type === "cue" ? [change.value] : [])
 }
+
+it.each([true, false])("preserves the first cue through ancestor suspension until resolution (during check=%s)", async during => {
+  const device = await connect()
+  const [original] = (await waitingLeaf()).pending
+  notify("thread/closed", { threadId: "branch" })
+  if (!during) await vi.waitFor(() => expect(app.requests.pending()[0]?.token).toEqual(expect.any(String)))
+  notify("serverRequest/resolved", { threadId: "leaf", requestId: 33 })
+  const events = await cues(device)
+  expect(events).toHaveLength(1)
+  expect(device.frames.map(f => f.change)).toContainEqual(expect.objectContaining({
+    type: "suspended", key: expect.objectContaining({ token: original.token }),
+  }))
+  const resolved = device.frames.map(f => f.change).filter(c => c.type === "resolved")
+  expect(resolved).toMatchObject([{ cueId: events[0].id }])
+  expect(app.requests.pending()).toEqual([])
+})
 
 it("cues a new request, parent completion and verified worker once despite token refresh and duplicate frames", async () => {
   const device = await connect()

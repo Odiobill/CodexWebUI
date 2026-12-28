@@ -69,6 +69,7 @@ export const pendingSchema = z.discriminatedUnion("kind", [
 export type Pending = z.infer<typeof pendingSchema>
 export const requestEventSchema = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("pending"), pending: pendingSchema }),
+  z.strictObject({ type: z.literal("suspended"), key: requestKeySchema }),
   z.strictObject({ type: z.literal("resolved"), key: requestKeySchema, cueId: z.uuid().optional() }),
   z.strictObject({ type: z.literal("unsupported"), notice: noticeSchema, summaryId: z.uuid() }),
 ])
@@ -256,10 +257,19 @@ function applyChange(state: Snapshot, change: Change): Snapshot {
     case "noticeDismissed":
       return { ...state, notices: state.notices.map(n => n.id === change.id ? { ...n, dismissed: true } : n) }
     case "pending":
+    case "suspended":
     case "resolved": {
       const key = change.type === "pending" ? change.pending : change.key
-      const pending = state.pending.filter(p => p.token !== key.token)
-      if (change.type === "pending") pending.push(change.pending)
+      // A replacement may rotate the browser token while the native callback stays open.
+      const pending = state.pending.slice()
+      if (change.type === "pending") {
+        const index = pending.findIndex(p => p.generation === key.generation && p.requestId === key.requestId)
+        if (index < 0) pending.push(change.pending)
+        else pending[index] = change.pending
+      } else {
+        const index = pending.findIndex(p => p.token === key.token)
+        if (index >= 0) pending.splice(index, 1)
+      }
       const waiting = pending.some(p => sameTarget(p, key))
       return { ...state, pending, summaries: state.summaries.map(s => sameTarget(s, key) &&
         (s.state === "active" || s.state === "waiting") ? { ...s, state: waiting ? "waiting" : "active" } : s) }

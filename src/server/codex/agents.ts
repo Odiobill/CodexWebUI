@@ -19,7 +19,8 @@ export type AgentOrigin = {
 }
 
 const id = z.string().min(1).max(256)
-const fileEvent = z.object({ threadId: id, turnId: id, item: z.object({ type: z.literal("fileChange") }).passthrough().optional() })
+const fileEvent = z.object({ threadId: id, turnId: id, itemId: id.optional(),
+  item: z.object({ type: z.literal("fileChange"), id }).passthrough().optional() })
 const closed = z.object({ threadId: id })
 const turn = z.object({ threadId: id, turn: z.object({ id, status: z.string().optional() }) })
 const spawn = z.object({ threadId: id, turnId: id, item: z.discriminatedUnion("type", [
@@ -39,7 +40,7 @@ type Root = { status: Activity["parent"]; target: Target; turnId: string; regist
 type Stop = { turnId: string; state: "stopping" | "unknown" }
 type Link = {
   label: string; parentId: string; parentTurn: string; token: string
-  checked?: string; root?: Root; witnessed?: boolean; conflict?: boolean; holdBusy?: boolean
+  checked?: string; root?: Root; witnessed?: boolean; conflict?: boolean
   stop?: Stop
   ancestorRevision: number; invalidation: number
 }
@@ -149,11 +150,13 @@ export function createAgents(app: FastifyInstance) {
       if (file && uniqueTurn(g, file.threadId) === file.turnId) {
         const item = frame.method === "item/fileChange/patchUpdated" ? patchUpdated.safeParse(frame.params).data
           : normalizedItem.safeParse(file.item).data
-        if (item && item.id.length <= 256) {
-          const key = JSON.stringify([file.threadId, file.turnId, item.id])
+        const itemId = frame.method === "item/fileChange/patchUpdated" ? file.itemId : file.item?.id
+        if (itemId) {
+          const key = JSON.stringify([file.threadId, file.turnId, itemId])
           g.files.delete(key)
           if (g.files.size >= 128) g.files.delete(g.files.keys().next().value!)
-          if (item.text && item.text.length <= 8192) g.files.set(key, item.text)
+          if (item?.text && item.text.length <= 8192) g.files.set(key, item.text)
+          app.requests?.refreshFile(rpc, file.threadId, file.turnId, itemId)
         }
         return
       }
@@ -165,7 +168,6 @@ export function createAgents(app: FastifyInstance) {
         const evidence = chain(g, id)
         if (!evidence || !(evidence.path.has(threadId) || evidence.owner.target.threadId === threadId)) continue
         // Keep the ancestry, but fence all previous checks and browser confirmations.
-        link.holdBusy = id !== threadId && (link.holdBusy || g.verified.has(id))
         if (id !== threadId) link.ancestorRevision++
         link.token = randomUUID()
         link.checked = undefined
@@ -345,7 +347,6 @@ export function createAgents(app: FastifyInstance) {
       const finish = (result: AgentOrigin | null) => {
         if (done) return
         if (checked && checked.token === checkedToken && current === g && rpc === app.runtime.current) {
-          checked.holdBusy = false
           if (!result && !busy && g.verified.get(threadId)?.origin.turnId === expected) {
             checked.invalidation++
             checked.token = randomUUID()
@@ -545,8 +546,12 @@ export function createAgents(app: FastifyInstance) {
   function busy(projectId: string, threadId?: string) {
     const g = current
     if (!g || g.rpc !== app.runtime.current) return false
+    // A complete spawn chain reserves its project before the background scan
+    // starts and throughout bounded verification. Only verified workers get controls.
+    const checking = new Set(g.waiting.values())
     for (const [id, link] of g.links) {
-      if ((!g.verified.has(id) && !link.holdBusy) || !uniqueTurn(g, id)) continue
+      const active = uniqueTurn(g, id)
+      if (!active || (link.checked === active && !checking.has(id) && !g.verified.has(id))) continue
       const target = chain(g, id)?.owner.target
       if (target?.projectId === projectId && (threadId === undefined || target.threadId === threadId)) return true
     }

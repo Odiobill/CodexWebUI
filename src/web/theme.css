@@ -216,12 +216,6 @@ footer .warning { margin: 0 0 12px }
 .compose .row { gap: 4px }
 .compose .stop { color: var(--sub); padding: 9px 13px }
 .compose .send { border-radius: 50%; width: 34px; height: 34px; padding: 0 }
-@media (max-width: 720px) {
-  footer.wrap { width: calc(100% - 24px); padding: 7px 0 max(12px, env(safe-area-inset-bottom)) }
-  .compose { padding: 10px 10px 9px }
-  .compose textarea { min-height: 45px; font-size: 16px }
-  .compose .send { width: 40px; height: 40px }
-}
 .composer-actions { flex-wrap: wrap }
 .composer-options { flex: 1 1 285px; min-width: 0; flex-wrap: wrap }
 .model-controls { min-width: 0; flex: 1 1 136px; max-width: max-content }
@@ -242,11 +236,6 @@ footer .warning { margin: 0 0 12px }
 }
 .tip kbd { font: inherit; font-size: 12px; border-radius: 5px; border: 1px solid var(--line); padding: 1px 5px }
 .tip kbd:last-child { display: none }
-@media (max-width: 720px), (pointer: coarse) {
-  .choose { padding: 10px 4px; gap: 3px }
-  .choose svg:first-child, .tip kbd:first-of-type { display: none }
-  .tip kbd:last-child { display: block; color: var(--a); background: var(--sel); border-color: transparent }
-}
 .previews { margin: 0 0 7px }
 .previews > div { position: relative; width: min(22%, 70px); aspect-ratio: 1 }
 .previews img { width: 100%; height: 100%; object-fit: cover; border-radius: 10px; background: var(--fog) }
@@ -256,10 +245,6 @@ footer .warning { margin: 0 0 12px }
 }
 .previews button:enabled:hover { background: var(--fog) }
 .camera { display: none }
-@media (max-width: 720px), (pointer: coarse) {
-  .camera { display: inline-flex }
-  .composer-actions .ico { width: 38px; height: 40px }
-}
 @container (max-width: 470px) {
   .composer-options { order: 1; flex-basis: 100% }
   .composer-actions > .stop, .composer-actions:not(:has(.stop)) > .primary { margin-left: auto }
@@ -267,6 +252,10 @@ footer .warning { margin: 0 0 12px }
   .choose svg:first-child { display: none }
 }
 @media (max-width: 720px) {
+  footer.wrap { width: calc(100% - 24px); padding: 7px 0 max(12px, env(safe-area-inset-bottom)) }
+  .compose { padding: 10px 10px 9px }
+  .compose textarea { min-height: 45px; font-size: 16px }
+  .compose .send { width: 40px; height: 40px }
   .composer-options { order: 1; flex-basis: 100% }
   .composer-actions > .stop, .composer-actions:not(:has(.stop)) > .primary { margin-left: auto }
 }
@@ -290,6 +279,11 @@ footer .warning { margin: 0 0 12px }
 .reviewer [aria-checked=true] { color: var(--a); background: var(--sel) }
 .reviewer small, .permissions small { display: block; color: var(--sub); margin-top: 3px; font-size: 12px }
 @media (max-width: 720px), (pointer: coarse) {
+  .choose { padding: 10px 4px; gap: 3px }
+  .choose svg:first-child, .tip kbd:first-of-type { display: none }
+  .tip kbd:last-child { display: block; color: var(--a); background: var(--sel); border-color: transparent }
+  .camera { display: inline-flex }
+  .composer-actions .ico { width: 38px; height: 40px }
   .reviewer label, .reviewer > button, .choose { min-height: 42px }
 }
 .permissions { border: 0; padding: 0; margin: 0; min-width: 0 }

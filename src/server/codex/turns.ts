@@ -386,8 +386,14 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
         ...(routing && { approvalsReviewer: routing }) })
       const response = z.object({ turn }).parse(result).turn
       current.turnId = response.id
-      confirm(current, response)
       const completed = current.completed?.get(response.id)
+      // A fast turn may finish without turn/started. Its start reply still
+      // identifies the spawning web turn, even though its approvals must expire.
+      if (current.approval && !current.approval.confirmedTurnId &&
+        (completed || ["completed", "interrupted", "failed"].includes(response.status ?? ""))) {
+        app.agents.root(rpc, target, response.id)
+      }
+      confirm(current, response)
       current.completed = undefined
       const receipt = operations.save(opId, phase, "accepted", threadId, response.id)
       if (!completed && app.runtime.current === rpc) {

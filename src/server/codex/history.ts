@@ -249,6 +249,7 @@ export function createHistory(current: () => Rpc | null, requireRegistration: (i
   type Reservations = Map<string, "held" | "releasing">
   type SamplingLease = { owns: boolean; registration: string; valid: () => boolean }
   const sampling = new WeakMap<Rpc, Map<string, SamplingLease>>()
+  const subscriptionChanges = new WeakMap<Rpc, Set<string>>()
   const held = new WeakMap<Rpc, Reservations>()
 
   async function recheck(initial: Registration) {
@@ -368,8 +369,17 @@ export function createHistory(current: () => Rpc | null, requireRegistration: (i
       const { threadId } = target
       const leases = sampling.get(rpc) ?? new Map<string, SamplingLease>()
       sampling.set(rpc, leases)
+      // Serialize dispatch on stdio, never the optional native reply. Keep a
+      // stalled change fenced against other samples until it actually settles.
+      const changing = subscriptionChanges.get(rpc) ?? new Set<string>()
+      subscriptionChanges.set(rpc, changing)
+      function dispatch<T>(operation: () => Promise<T>) {
+        changing.add(threadId)
+        return { result: operation().finally(() => changing.delete(threadId)) }
+      }
       const claim = await serialized(target, async (runtime, reserved) => {
-        if (runtime !== rpc || !valid() || reserved.get(threadId) === "releasing") return
+        if (runtime !== rpc || !valid() || reserved.get(threadId) === "releasing" ||
+          changing.has(threadId) || changing.size >= 2) return
         const registration = await requireRegistration(target.projectId)
         if (!valid()) return
         // A superseding manual request can inherit the cancelled job's lease.
@@ -386,13 +396,14 @@ export function createHistory(current: () => Rpc | null, requireRegistration: (i
       const release = async () => {
         if (!ownsLease()) return
         const latest = lease.owns ? await check(target, rpc, project).catch(() => undefined) : undefined
-        await serialized(target, async (_, reservations) => {
+        const cleanup = await serialized(target, async (_, reservations) => {
           if (!ownsLease()) return
           leases.delete(threadId)
           if (reservations.has(threadId) || latest?.status.type !== "idle") return
           await recheck(project)
-          if (current() === rpc) await unsubscribe(rpc, threadId)
+          if (current() === rpc) return dispatch(() => unsubscribe(rpc, threadId))
         })
+        await cleanup?.result
       }
       let acquired = false
       try {
@@ -406,12 +417,13 @@ export function createHistory(current: () => Rpc | null, requireRegistration: (i
           const loaded = await serialized(target, async (_, reserved) => {
             await recheck(project)
             if (!ownsLease() || !valid() || reserved.has(threadId)) return
-            const { thread: resumed } = await call(rpc, "thread/resume", { threadId, excludeTurns: true }, metadata)
-            if (resumed.id !== threadId || !belongs(resumed, project.path) || resumed.status.type !== "idle") return
-            lease.owns = true
-            return true
+            return dispatch(() => call(rpc, "thread/resume", { threadId, excludeTurns: true }, metadata))
           })
           if (!loaded) return
+          const { thread: resumed } = await loaded.result
+          if (!ownsLease() || resumed.id !== threadId || !belongs(resumed, project.path) || resumed.status.type !== "idle") return
+          lease.owns = true
+          if (!valid()) return
         } else if (candidate.status.type !== "idle") return
         acquired = true
         return {
@@ -496,7 +508,8 @@ export function createHistory(current: () => Rpc | null, requireRegistration: (i
           }
           return pageSchema(turnSchema).parse({ items: result.items, next: save(scope, result.next) })
         } finally {
-          const samplingHere = sampling.get(rpc)?.get(threadId)?.registration === identity(project)
+          const samplingHere = sampling.get(rpc)?.get(threadId)?.registration === identity(project) ||
+            subscriptionChanges.get(rpc)?.has(threadId)
           if (candidate.status.type === "idle" && reserved.get(threadId) !== "held" && !samplingHere) {
             const latest = await checkStarted(target, rpc, project)
             if (latest.status.type === "idle") {

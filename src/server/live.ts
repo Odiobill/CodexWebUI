@@ -144,10 +144,13 @@ export function createLive(app: FastifyInstance, db: DatabaseSync, origin: strin
     if (change.type === "turn" && change.turn.state === "completed") {
       completion.run(change.target.projectId, change.target.threadId, change.turn.id)
     }
-    if (change.type === "resolved") {
+    if (change.type === "resolved" || change.type === "suspended") {
       const { token } = change.key
       const request = state.pending.find(p => p.token === token)
-      if (request) change = { ...change, cueId: offered.get(request.scope) }
+      // During revalidation the former key survives in admission, outside the snapshot.
+      const cueId = offered.get(request?.scope ?? change.key)
+      if (change.type === "resolved") change = { ...change, cueId }
+      else if (cueId) offered.set(change.key, cueId)
     }
     emit(change)
     if (change.type === "pending" && !offered.has(change.pending.scope)) {

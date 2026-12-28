@@ -261,6 +261,43 @@ it("allows a suggestion alongside another parent's worker and pending request in
   expect(app.requests.pending()).toHaveLength(1)
 })
 
+it.each(["thread/resume", "thread/unsubscribe"])("preempts a title job with a stalled %s reply", async stall => {
+  const blocked = Promise.withResolvers<void>()
+  const entered = Promise.withResolvers<void>()
+  const call = rpc.call
+  let subscribed = false
+  let stalled = false
+  rpc.call = async (method, params) => {
+    const result = await call(method, params)
+    if (method === "thread/resume") subscribed = true
+    if (method === "thread/unsubscribe") subscribed = false
+    if (!stalled && method === stall) {
+      stalled = true
+      entered.resolve()
+      await blocked.promise
+    }
+    return result
+  }
+  sample.resolve(response())
+  const pending = post(input())
+  await entered.promise
+  const send = post({ ...target, opId: randomUUID(), text: "Continue" }, "/api/turns")
+  try {
+    await vi.waitFor(() => expect(app.turns.active(target.threadId)).toBe("new"))
+    expect((await send).json().state).toBe("accepted")
+    expect(subscribed).toBe(true)
+  } finally {
+    blocked.resolve()
+    await send
+  }
+  expect((await pending).json().status).toBe(stall === "thread/resume" ? "stale" : "suggested")
+  await tick()
+  await app.history.read(target)
+  expect(subscribed).toBe(true)
+  expect(methods().slice(methods().indexOf("turn/start"))).not.toContain("thread/unsubscribe")
+  if (stall === "thread/resume") expect(methods()).not.toContain("thread/sample")
+})
+
 it.each(["acquisition", "cleanup"])("sends through a stalled title %s read and ignores its late result", async phase => {
   const blocked = Promise.withResolvers<void>()
   const entered = Promise.withResolvers<void>()
@@ -570,6 +607,7 @@ it("ignores conversational pleasantries even when they contain multiple words", 
 
 it.each([
   ["Good afternoon!", "How can I help?"],
+  ["Hello, good morning!", "We retain daily backups for thirty days."],
   ["Good afternoon!", "We retain daily backups for thirty days."],
   ["Review database backups", "How can I help?"],
   ["Review database backups", "Hello there! How may I assist you today?"],

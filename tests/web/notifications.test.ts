@@ -86,6 +86,36 @@ it("plays once across two tabs and stays silent for catch-up", async () => {
   stream.close()
 })
 
+it.each([false, true])("keeps an attention cue during brief suspension unless resolved=%s", async resolved => {
+  const play = player()
+  const notifier = createNotifier(play, prefs)
+  const socket = { readyState: 1, onopen() {}, onmessage(_event: { data: string }) {}, close() {} }
+  vi.stubGlobal("WebSocket", class { constructor() { return socket } })
+  vi.stubGlobal("window", Object.assign(new EventTarget(), { clearTimeout }))
+  vi.stubGlobal("location", { href: "https://example.test/" })
+  vi.stubGlobal("fetch", async () => Response.json({
+    generation: "g", seq: 0, target: null, projects: [], summaries: [], unread: [], next: {},
+    turns: { items: [], next: null }, partials: [], pending: [], notices: [], runtime: { generation: "g", message: "" }, warning: null,
+  }))
+  const render = vi.fn()
+  const stream = subscribe(render, notifier.live, notifier.cancel)
+  stream.select()
+  socket.onopen()
+  await vi.advanceTimersByTimeAsync(1)
+  const event = cue("attention")
+  const key = { ...target, token: crypto.randomUUID(), generation: "g", requestId: 1 }
+  const frame = (seq: number, change: object) => socket.onmessage({ data: JSON.stringify({ generation: "g", seq, change }) })
+  frame(1, { type: "cue", value: event })
+  await vi.advanceTimersByTimeAsync(100)
+  frame(2, { type: "suspended", key })
+  expect(render.mock.calls.at(-1)?.[0].snapshot.seq).toBe(2)
+  if (resolved) frame(3, { type: "resolved", key, cueId: event.id })
+  await vi.advanceTimersByTimeAsync(500)
+  expect(play).toHaveBeenCalledTimes(resolved ? 0 : 1)
+  stream.close()
+  notifier.close()
+})
+
 it("suppresses a viewed parent across tabs, but Settings, hidden pages and global warnings count as away", async () => {
   const play = player()
   const a = createNotifier(play, prefs), b = createNotifier(play, prefs)

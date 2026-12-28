@@ -117,6 +117,26 @@ it("retains sibling identity and the original root on later worker turns", async
   expect(await agents.verify(rpc, "one", "one-turn")).toBeNull()
 })
 
+it("releases provisional busy status on timeout without publishing controls from a late read", async () => {
+  vi.useFakeTimers()
+  const { agents, rpc, worker, spawn, start, call } = fixture()
+  agents.root(rpc, root, "main-turn")
+  worker("a")
+  const read = call.getMockImplementation()!
+  const gate = Promise.withResolvers<void>()
+  call.mockImplementation(async (...args) => { await gate.promise; return read(...args) })
+  spawn("a")
+  start("a")
+  expect(agents.busy(root.projectId)).toBe(true)
+  await vi.advanceTimersByTimeAsync(2999)
+  expect(agents.busy(root.projectId)).toBe(true)
+  await vi.advanceTimersByTimeAsync(1)
+  expect(agents.busy(root.projectId)).toBe(false)
+  gate.resolve()
+  await vi.advanceTimersByTimeAsync(1)
+  expect(agents.activity()).toEqual([])
+})
+
 it("holds eight read slots after timeout and discards stale work on exit", async () => {
   vi.useFakeTimers()
   const { agents, rpc, runtime, call, worker, start, spawn, publish } = fixture()
@@ -456,6 +476,23 @@ it("reconciles an uncertain stop before accepting a new confirmation", async () 
   expect(interrupts()).toHaveLength(2)
   expect(publish.mock.calls.map(([change]) => change.value.agents[0].state))
     .toEqual(["working", "stopping", "unknown", "working", "stopping"])
+})
+
+it.each(["terminal", "mismatched", "failed"])("reconciles an uncertain stop after a %s status read", async reason => {
+  const { agents, input, call, interrupts } = await stopFixture()
+  const read = call.getMockImplementation()!
+  call.mockImplementation(async (method, params) => {
+    if (method === "turn/interrupt") throw Error("lost")
+    if (method !== "thread/turns/list") return read(method, params)
+    if (reason === "failed") throw Error("lost")
+    return { data: [{ id: reason === "terminal" ? "a-turn" : "different", status: "interrupted" }] }
+  })
+  await expect(agents.stopAgent(input, () => true)).rejects.toMatchObject({ statusCode: 503 })
+  await new Promise(resolve => setImmediate(resolve))
+  if (reason === "terminal") expect(agents.activity()).toEqual([])
+  else expect(agents.activity()[0].agents[0]).toMatchObject({ state: "unknown", turnToken: input.turnToken })
+  await expect(agents.stopAgent(input, () => true)).rejects.toMatchObject({ statusCode: 409 })
+  expect(interrupts()).toHaveLength(1)
 })
 
 it("bounds a stalled interrupt and keeps it claimed even after an ancestor closes", async () => {

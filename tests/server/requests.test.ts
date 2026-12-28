@@ -885,7 +885,7 @@ it.each(["session", "resolved", "registration", "completion", "exit"])("rechecks
   if (reason !== "session") expect(app.requests.pending()).toHaveLength(0)
 })
 
-it.each(["first", "second"])("quarantines a duplicate typed ID during child admission from %s", async id => {
+it.each(["first", "second"])("defends the router against a duplicate typed ID injected past transport during admission from %s", async id => {
   workers("first", "second")
   ask(command, { ...pwd, ...delegated("first") }, 7)
   ask(command, { ...pwd, ...delegated(id) }, 7)

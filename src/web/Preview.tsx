@@ -85,18 +85,21 @@ function Frame({ html }: { html: string }) {
     <iframe ref={frame} title="Isolated preview" sandbox="allow-scripts" referrerPolicy="no-referrer" />
 }
 
-export function PreviewCard({ input, marker, controller }: {
+export function PreviewCard({ input, marker, controller, text }: {
+  text: string
   input: PreviewRequest; marker: PreviewMarker; controller: PreviewController
 }) {
   const key = JSON.stringify([input, marker])
   const active = controller.active?.key === key ? controller.active : undefined
   const dialog = useRef<HTMLDialogElement>(null)
   const opener = useRef<HTMLButtonElement>(null)
+  const expand = useRef<HTMLButtonElement>(null)
+  const fromExpand = useRef(false)
   const restore = useRef(false)
   const { close, release } = controller
   useLayoutEffect(() => {
     if (!active) {
-      if (restore.current) opener.current?.focus()
+      if (restore.current) (fromExpand.current ? expand : opener).current?.focus()
       restore.current = false
       return
     }
@@ -108,14 +111,14 @@ export function PreviewCard({ input, marker, controller }: {
   }, [active?.expanded, active?.id])
   useLayoutEffect(() => {
     if (active) return () => release(key)
-  }, [!!active, key, release])
+  }, [!!active, key, release, text])
   const dismiss = () => { restore.current = true; close() }
   if (!active) return <div className="preview-card">
     <strong>{marker.title}</strong>
     <p>Only open previews you trust. Scripts can run and the frame can navigate away.</p>
     <button className="primary" ref={opener} disabled={!controller.available}
-      onClick={() => void controller.open(input, marker, false)}>Open preview</button>
-    <button disabled={!controller.available} onClick={() => void controller.open(input, marker, true)}>
+      onClick={() => { fromExpand.current = false; void controller.open(input, marker, false) }}>Open preview</button>
+    <button ref={expand} disabled={!controller.available} onClick={() => { fromExpand.current = true; void controller.open(input, marker, true) }}>
       <Maximize2 size={15} />Expand preview</button>
   </div>
   return <dialog ref={dialog} className={"preview-card" + (active.expanded ? " expanded" : "")}

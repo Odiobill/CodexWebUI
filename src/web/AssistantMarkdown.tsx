@@ -61,12 +61,13 @@ const components: Components = {
   p: ({ node, children }) => {
     const { blocks, message } = useContext(references)
     const controller = useContext(PreviewScope)
+    const text = useContext(source)
     const block = blocks.find(b => b.start === node?.position?.start.offset && b.end === node.position?.end.offset)
     if (!block) return <p>{children}</p>
     if (!block.marker) return <p>Preview unavailable in this client</p>
     if (!controller || !message?.final) return <p>Preview available after the turn finishes.</p>
     const { final, ...target } = message
-    return <PreviewCard input={{ ...target, occurrence: block.occurrence }} marker={block.marker} controller={controller} />
+    return <PreviewCard text={text} input={{ ...target, occurrence: block.occurrence }} marker={block.marker} controller={controller} />
   },
   table: MarkdownTable,
   img: () => null,

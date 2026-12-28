@@ -72,3 +72,41 @@ test("records the self-navigation limitation without granting access to the pare
   fixture.offline(true)
   await expect(page.locator("iframe")).toHaveCount(0)
 })
+
+test("clears preview bytes on offline reload and destroys the frame on revocation", async ({ page, fixture }) => {
+  const dir = join(fixture.root, "gateway", ".local", "visualizations", "backup")
+  mkdirSync(dir, { recursive: true })
+  const html = "<h1>private-artifact-19078</h1>"
+  writeFileSync(join(dir, "test.html"), html)
+  const marker = { v: 1, file: "test.html", sha256: createHash("sha256").update(html).digest("hex"), title: "Test" }
+  writeFileSync(join(fixture.root, "fake-codex.mjs.preview"), "[[codex-web-ui-preview:" + JSON.stringify(marker) + "]]")
+  await signIn(page, fixture)
+  await page.goto(fixture.origin + "/#/p/" + fixture.projectId + "/t/backup")
+  await page.reload()
+  const open = page.getByRole("button", { name: "Open preview" })
+  await open.click()
+  await expect(page.frameLocator("iframe").getByRole("heading")).toHaveText("private-artifact-19078")
+  await page.waitForFunction(() => !!navigator.serviceWorker.controller)
+  fixture.offline(true)
+  await page.reload()
+  await expect(page.getByText("Connection required")).toBeVisible()
+  expect(await page.evaluate(async () => {
+    for (const name of await caches.keys()) {
+      const cache = await caches.open(name)
+      for (const key of await cache.keys()) {
+        if (key.url.includes("preview") || (await (await cache.match(key))!.text()).includes("private-artifact-19078")) return true
+      }
+    }
+    return false
+  })).toBe(false)
+  fixture.offline(false)
+  await page.getByText("Try again").click()
+  await expect(open).toBeVisible()
+  await expect(page.locator("iframe")).toHaveCount(0)
+  await open.click()
+  await expect(page.locator("iframe")).toHaveCount(1)
+  await page.context().clearCookies()
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")))
+  await expect(page.getByLabel("Owner password")).toBeVisible()
+  await expect(page.locator("iframe")).toHaveCount(0)
+})

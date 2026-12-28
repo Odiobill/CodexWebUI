@@ -11,10 +11,10 @@ const html = "<h1>Test</h1>"
 const marker = "[[codex-web-ui-preview:" + JSON.stringify({ v: 1, file: "a.html",
   sha256: createHash("sha256").update(html).digest("hex"), title: "Test" }) + "]]"
 const legacy = '\uE200visualize\uE202{"path":"/private/here.html","mode":"wide"}\uE201'
-function chat(text = marker, state = "completed", connection = "connected", covered = false) {
+function chat(text = marker, state = "completed", connection = "connected", covered = false, unread = false) {
   const workspace = { connection, snapshot: { target, runtime: { generation: "g" },
     turns: { items: [{ id: "turn", state, items: [{ id: "item", type: "agentMessage", text }] }], next: null },
-    projects: [{ id: "p", available: true }], pending: [], notices: [], unread: [], summaries: [] } } as unknown as Workspace
+    projects: [{ id: "p", available: true }], pending: [], notices: [], unread: unread ? [{ ...target, turnId: "turn" }] : [], summaries: [] } } as unknown as Workspace
   return <Conversation target={target} workspace={workspace} covered={covered} />
 }
 beforeEach(() => {
@@ -71,4 +71,56 @@ it("will not run a changed revision returned for the same occurrence", async () 
   open()
   expect(await screen.findByText(/Preview changed/)).toBeVisible()
   expect(document.querySelector("iframe")).toBeNull()
+})
+
+it("binds the private port to one challenge, opaque origin and exact frame", async () => {
+  render(chat())
+  open()
+  const frame = await screen.findByTitle("Isolated preview") as HTMLIFrameElement
+  const send = vi.spyOn(frame.contentWindow!, "postMessage").mockImplementation(() => {})
+  fireEvent.load(frame)
+  const { challenge } = send.mock.calls[0][0]
+  const port = { postMessage: vi.fn(), close: vi.fn() }
+  function handshake(source: Window, origin = "null", key = challenge) {
+    window.dispatchEvent(new MessageEvent("message", { data: { type: "preview-ready", challenge: key },
+      source, origin, ports: [port as never] }))
+  }
+  handshake(window)
+  handshake(frame.contentWindow!, location.origin)
+  handshake(frame.contentWindow!, "null", "wrong")
+  expect(port.postMessage).not.toHaveBeenCalled()
+  handshake(frame.contentWindow!)
+  handshake(frame.contentWindow!)
+  expect(port.postMessage).toHaveBeenCalledExactlyOnceWith(html)
+  expect(port.close).toHaveBeenCalledOnce()
+})
+
+it("defers read receipts through expansion and restores focus to the actual launcher", async () => {
+  let intersect: ((entries: { isIntersecting: boolean }[]) => void) | undefined
+  vi.stubGlobal("IntersectionObserver", class {
+    constructor(callback: typeof intersect) { intersect = callback }
+    observe() {}
+    disconnect() {}
+  })
+  const view = render(chat())
+  fireEvent.click(screen.getByRole("button", { name: "Expand preview" }))
+  await screen.findByTitle("Isolated preview")
+  view.rerender(chat(marker, "completed", "connected", false, true))
+  const reads = () => vi.mocked(fetch).mock.calls.filter(([url]) => url === "/api/read")
+  intersect?.([{ isIntersecting: true }])
+  expect(reads()).toHaveLength(0)
+  fireEvent.click(screen.getByRole("button", { name: "Restore preview" }))
+  expect(reads()).toHaveLength(0)
+  intersect!([{ isIntersecting: true }])
+  expect(reads()).toHaveLength(1)
+  fireEvent.click(screen.getByRole("button", { name: "Close preview" }))
+  expect(screen.getByRole("button", { name: "Expand preview" })).toHaveFocus()
+})
+
+it("destroys the frame when the containing assistant message changes around the same marker", async () => {
+  const view = render(chat())
+  open()
+  const frame = await screen.findByTitle("Isolated preview")
+  view.rerender(chat(marker + "\n\nRevised"))
+  expect(frame.isConnected).toBe(false)
 })

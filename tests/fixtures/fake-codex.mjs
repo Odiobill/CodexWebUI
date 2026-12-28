@@ -224,7 +224,7 @@ for await (const line of input) {
   } else if (method === "invalid") {
     send({ id, method: "conflict", result: true })
   } else if (method === "error") {
-    send({ id, error: { code: -32602, message: "private project secret" } })
+    send({ id, error: { code: -32602, message: params.message ?? "private project secret" } })
   } else if (method === "echo") {
     respond(params)
   }

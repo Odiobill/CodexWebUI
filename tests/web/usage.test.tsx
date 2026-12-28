@@ -135,3 +135,20 @@ it("uses the full-read age on two devices and formats local times across the spr
   expect(container.querySelector("time")?.textContent).toBe(new Date(at).toLocaleString(undefined,
     { hour: "2-digit", minute: "2-digit" }))
 })
+
+it("keeps a fifteen-minute countdown across the Berlin spring transition", () => {
+  const zone = process.env.TZ
+  try {
+    process.env.TZ = "Europe/Berlin"
+    const c = controller()
+    c.view.usage!.meters[0].primary!.resetAtMs = now + 900000
+    const { container } = render(<UsageDetails controller={c} />)
+    expect(new Date(now).getHours()).toBe(1)
+    expect(new Date(now + 900000).getHours()).toBe(3)
+    expect(container.querySelector("time")?.textContent).toMatch(/0?3:10/)
+    expect(screen.getByText(/in 15m/)).toBeVisible()
+  } finally {
+    if (zone === undefined) delete process.env.TZ
+    else process.env.TZ = zone
+  }
+})

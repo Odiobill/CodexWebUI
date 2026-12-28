@@ -204,6 +204,19 @@ async function* firstInputs(rpc: Rpc, threadId: string): AsyncGenerator<Item> {
   } while (cursor)
 }
 
+// Selected history is newest first. Never start a second item walk under
+// the conversation lock, or present a later page as the original input.
+function loadedPreview(page: Page<Turn>) {
+  if (page.next !== null) return
+  for (const turn of page.items.toReversed()) {
+    for (const item of turn.items) {
+      if (item.type !== "userMessage") continue
+      if (item.text.trim()) return item.text
+      if (item.images?.length) return "Image"
+    }
+  }
+}
+
 async function preview(rpc: Rpc, candidate: Thread) {
   if (candidate.preview.trim()) return candidate.preview
   for await (const item of firstInputs(rpc, candidate.id)) {
@@ -399,8 +412,8 @@ export function createHistory(current: () => Rpc | null, requireRegistration: (i
         try {
           const result = await readTurns(rpc, threadId, cursorValue)
           if (onName && candidate.name !== undefined) {
-            const text = await preview(rpc, candidate).catch(() => "")
-            if (text) onName({ ...target, title: candidate.name?.trim() || text, nativeName: candidate.name })
+            const title = candidate.name?.trim() || (candidate.preview.trim() ? candidate.preview : loadedPreview(result))
+            if (title) onName({ ...target, title, nativeName: candidate.name })
           }
           return pageSchema(turnSchema).parse({ items: result.items, next: save(scope, result.next) })
         } finally {

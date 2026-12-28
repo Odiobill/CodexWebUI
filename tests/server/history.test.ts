@@ -468,3 +468,28 @@ it("resolves completed assistant text without taking a writer and stops repeated
   await expect(app.history.finalMessage(target, "first", "first-reply")).rejects.toThrow()
   expect(loop.mock.calls.filter(([m]) => m === "thread/turns/list")).toHaveLength(2)
 })
+
+it.each(["Native", null])("uses loaded turns for off-page title %s without another lookup", async name => {
+  const hidden = thread("off-page", work, "cli")
+  hidden.name = name
+  hidden.preview = ""
+  threads = [...Array.from({ length: 20 }, (_, i) => thread("row-" + i, work, "cli")), hidden]
+  const target = { projectId, threadId: hidden.id }
+  const blocked = Promise.withResolvers<void>()
+  const started = Promise.withResolvers<void>()
+  const call = rpc.call
+  vi.spyOn(rpc, "call").mockImplementation(async (method, params) => {
+    if (method === "thread/items/list" && !(params as { turnId?: string }).turnId) {
+      started.resolve()
+      await blocked.promise
+    }
+    return call(method, params)
+  })
+  const pending = app.live.snapshot(target)
+  try {
+    const result = await Promise.race([pending, started.promise.then(() => null)])
+    expect(result?.selectedName).toEqual({ ...target, title: name ?? "First message", nativeName: name })
+    await app.history.resume(target)
+    expect(resumedIds).toEqual([hidden.id])
+  } finally { blocked.resolve(); await pending }
+})

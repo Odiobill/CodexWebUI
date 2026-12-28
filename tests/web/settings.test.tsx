@@ -58,7 +58,7 @@ it("distinguishes browser disconnection from a connected server without Codex", 
   const view = render(<Settings {...about.props} workspace={{ ...workspace, connection: "offline" }} />)
   expect(screen.getByText("Disconnected")).toBeVisible()
   expect(screen.getByText("Last known · Connected")).toBeVisible()
-  view.rerender(<Settings {...about.props} workspace={{ ...workspace, snapshot: undefined }} />)
+  view.rerender(<Settings {...about.props} workspace={{ ...workspace, snapshot: { ...workspace.snapshot!, runtime: { generation: null, message: "Offline" } } }} />)
   expect(await screen.findByText("0.2.0")).toBeVisible()
   expect(screen.getByText("Connected")).toBeVisible()
   expect(screen.getByText("Offline")).toBeVisible()

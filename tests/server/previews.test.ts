@@ -117,3 +117,24 @@ it.each([20, 21])("bounds combined history pages when the match is on page %i", 
   expect((await post()).statusCode).toBe(last === 20 ? 200 : 404)
   expect(pages).toBe(20)
 })
+
+it("bounds stalled preview lookups per child and leaves core history usable", async () => {
+  const release = Promise.withResolvers<void>()
+  const original = app.history.finalMessage
+  const lookup = vi.spyOn(app.history, "finalMessage").mockImplementation(async (...args) => {
+    await release.promise
+    return original(...args)
+  })
+  const first = post().then(r => r.statusCode)
+  await vi.waitFor(() => expect(lookup).toHaveBeenCalledOnce())
+  const rest = [post(), ...Array.from({ length: 10 }, (_, i) => post({ itemId: "other-" + i }))]
+    .map(request => request.then(r => r.statusCode))
+  try {
+    await vi.waitFor(() => expect(lookup.mock.calls.length).toBeGreaterThanOrEqual(4))
+    await app.history.check({ projectId, threadId: "t" })
+    expect(lookup.mock.calls.length).toBe(4)
+  } finally { release.resolve(); await Promise.all([first, ...rest]) }
+  expect(await first).toBe(200)
+  expect(await Promise.all(rest)).toEqual(Array(11).fill(404))
+  expect((await post()).statusCode).toBe(200)
+})

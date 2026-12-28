@@ -315,3 +315,17 @@ it.each([["", null], [', userAgent: "codex_web_ui/0.172.0 (synthetic)"', "0.172.
     expect(rpc.cliVersion).toBe(expected)
     expect(await rpc.call("initializations", {})).toBe(1)
   })
+
+it("recognizes only explicit reviewer policy rejections and redacts the message", async () => {
+  const child = await open()
+  for (const [message, category] of [
+    ["approvalsReviewer is disabled by managed policy.", "reviewer_restricted"],
+    ["approvals_reviewer forbidden by policy", "reviewer_restricted"],
+    ["private approvalsReviewer is disabled by policy", undefined],
+    ["approvalPolicy is disabled by policy", undefined],
+  ]) {
+    await expect(child.call("error", { message })).rejects.toMatchObject({
+      code: -32602, category, message: "Codex rejected the request",
+    })
+  }
+})

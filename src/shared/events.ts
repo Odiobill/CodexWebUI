@@ -1,3 +1,4 @@
+import { usageView } from "./usage.js"
 import { reviewerState } from "./reviewer.js"
 import { nameState } from "./names.js"
 import { z } from "zod"
@@ -90,6 +91,7 @@ const prediction = z.strictObject({ target, sourceTurnId: id, text: id })
 const choiceChange = z.strictObject({ type: z.literal("choice"), target, choice: choiceSchema, fallback: z.boolean().optional() })
 export const changeSchema = z.discriminatedUnion("type", [
   ...requestEventSchema.options,
+  z.strictObject({ type: z.literal("usage"), value: usageView }),
   z.strictObject({ type: z.literal("noticeDismissed"), id: z.uuid() }),
   z.strictObject({ type: z.literal("name"), value: nameState }),
   z.strictObject({ type: z.literal("resyncNames") }),
@@ -108,6 +110,7 @@ export type Change = z.infer<typeof changeSchema>
 export const envelopeSchema = z.strictObject({ ...cursor, change: changeSchema })
 export type Envelope = z.infer<typeof envelopeSchema>
 export const snapshotSchema = z.strictObject({
+  usage: usageView.optional(),
   reviewer: reviewerState.optional(),
   selectedName: nameState.optional(),
   unresolved: z.array(receiptSchema).optional(),
@@ -178,6 +181,12 @@ function updateTurn(previous: LiveTurn | undefined, change: Progress): LiveTurn 
 
 function applyChange(state: Snapshot, change: Change): Snapshot {
   switch (change.type) {
+    case "usage": {
+      const current = state.usage
+      return current && (current.epoch > change.value.epoch ||
+        (current.epoch === change.value.epoch && current.sequence >= change.value.sequence))
+        ? state : { ...state, usage: change.value }
+    }
     case "resyncNames": return state
     case "name":
       return { ...state, selectedName: sameTarget(state.target, change.value) ? change.value : state.selectedName,
@@ -194,7 +203,7 @@ function applyChange(state: Snapshot, change: Change): Snapshot {
         ? { ...state, prediction: { target, sourceTurnId, text } } : state
     }
     case "runtime":
-      return { ...state, runtime: change.runtime, reviewer: undefined, selectedName: undefined, prediction: undefined }
+      return { ...state, runtime: change.runtime, usage: undefined, reviewer: undefined, selectedName: undefined, prediction: undefined }
     case "projects": {
       const registered = (t: Target) => change.projects.some(p => p.id === t.projectId)
       const selected = !state.target || registered(state.target)

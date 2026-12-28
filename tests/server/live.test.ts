@@ -696,3 +696,29 @@ it("reconciles an invalidation burst beyond the parallel refresh cap", async () 
   await vi.waitFor(() => expect(publish.mock.calls.some(([event]) =>
     event.type === "name" && event.value.threadId === "row32")).toBe(true))
 })
+
+it("keeps snapshots and answers independent of an authenticated usage read", async () => {
+  const gate = Promise.withResolvers<unknown>()
+  const started = Promise.withResolvers<void>()
+  const call = child.call.bind(child)
+  vi.spyOn(child, "call").mockImplementation(async (m, p) => {
+    if (m === "account/rateLimits/read") { started.resolve(); return gate.promise }
+    return call(m, p)
+  })
+  const read = (payload: object) => app.inject({ method: "POST", url: "/api/usage", headers, payload })
+  expect((await read({ reason: "manual", accountId: "private" })).statusCode).toBe(400)
+  const pending = read({ reason: "connect" }).then(r => r.statusCode)
+  await started.promise
+  await submit()
+  ask()
+  const state = await snapshot()
+  expect(state.usage?.status).toBe("loading")
+  const { generation, requestId, token } = state.pending[0]
+  const key = { ...a, generation, requestId, token }
+  const answer = await app.inject({ method: "POST", url: "/api/answers", headers,
+    payload: { key, decision: { action: "decline" } } })
+  expect(answer.statusCode).toBe(200)
+  db.exec("DELETE FROM sessions")
+  gate.resolve({})
+  expect(await pending).toBe(401)
+})

@@ -1,3 +1,4 @@
+import { createUsageCache } from "./usage-cache.js"
 import type { NameState } from "../shared/names.js"
 import { randomUUID } from "node:crypto"
 import type { DatabaseSync } from "node:sqlite"
@@ -78,6 +79,7 @@ export function createLive(app: FastifyInstance, db: DatabaseSync, origin: strin
   }
   const buffer: { event: Envelope; bytes: number }[] = []
   let buffered = 0
+  const usage = createUsageCache(app, Date.now)
 
   // Only the browser keeps a full sidebar. The server caches summaries solely
   // for work that still has a partial, including the bounded indexing backlog.
@@ -112,6 +114,10 @@ export function createLive(app: FastifyInstance, db: DatabaseSync, origin: strin
 
   function publish(change: Change) {
     sync()
+    if (change.type === "usage" && state.usage && state.usage.epoch !== change.value.epoch) {
+      buffer.length = 0
+      buffered = 0
+    }
     if (change.type === "turn" && change.turn.state === "completed") {
       completion.run(change.target.projectId, change.target.threadId, change.turn.id)
     }
@@ -307,6 +313,7 @@ export function createLive(app: FastifyInstance, db: DatabaseSync, origin: strin
         for (const { event } of buffer) {
           if (event.seq > start.seq) result = applyEnvelope(result, event)
         }
+        result.usage = usage.current()
         if (result.target) result.reviewer = app.turns.reviewer(result.target)
         result.unread = snapshotSchema.shape.unread.parse(markers.all())
         result.summaries = result.summaries.map(summary => {
@@ -322,5 +329,5 @@ export function createLive(app: FastifyInstance, db: DatabaseSync, origin: strin
     }
   }
 
-  return { publish, snapshot, read, accepted, dismiss }
+  return { publish, snapshot, read, accepted, dismiss, usage }
 }

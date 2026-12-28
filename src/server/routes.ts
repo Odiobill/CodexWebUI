@@ -1,3 +1,4 @@
+import { usageRequest } from "../shared/usage.js"
 import { preferenceSchema } from "../shared/reviewer.js"
 import { targetSchema } from "../shared/api.js"
 import type { DatabaseSync } from "node:sqlite"
@@ -90,6 +91,13 @@ export function installHistory(app: FastifyInstance, db: DatabaseSync, origin: s
         return reply.code(error.statusCode).send({ code: "project", message: error.message, retryable: false })
       }
       throw error
+    })
+    routes.post("/api/usage", async request => {
+      const input = usageRequest.safeParse(request.body)
+      if (!input.success) throw new HistoryError(400, "Invalid usage request")
+      const value = await app.live.usage.read(input.data.reason)
+      if (!app.auth.valid(request.session!.id)) throw new HistoryError(401, "Session expired")
+      return value
     })
     routes.post("/api/reviewer/read", async request => {
       const input = targetSchema.safeParse(request.body)

@@ -1,3 +1,4 @@
+import { pwdScope } from "../fixtures/approval"
 import { expect, type Page } from "@playwright/test"
 import { signIn, test, type Fixture } from "./fixture"
 
@@ -127,4 +128,37 @@ test("long project labels leave the search result title visible", async ({ page,
   await page.getByRole("button", { name: "Search chats" }).click()
   await page.getByRole("searchbox").fill("Backup")
   await expect(page.getByRole("dialog").getByText(/^Backup dry run/)).toBeVisible()
+})
+
+test("keeps private names, messages and worker details out of URLs, logs, storage and caches", async ({ page, fixture, isMobile }) => {
+  const observed: string[] = []
+  page.on("console", event => observed.push(event.text()))
+  page.on("pageerror", error => observed.push(error.message))
+  page.on("request", request => observed.push(request.url()))
+  page.on("websocket", socket => observed.push(socket.url()))
+  await openThread(page, fixture, isMobile)
+  await page.waitForFunction(() => !!navigator.serviceWorker.controller)
+  await page.getByRole("button", { name: "Rename conversation" }).click()
+  await expect(page.getByRole("button", { name: "Generate title" })).toBeDisabled()
+  await page.getByLabel("Title", { exact: true }).fill("ConfidentialName")
+  await page.getByRole("button", { name: "Save", exact: true }).click()
+  await expect(page.getByRole("heading", { name: "ConfidentialName" })).toBeVisible()
+  await page.getByLabel("Message Codex").fill("ConfidentialMessage")
+  await page.getByRole("button", { name: "Send message" }).click()
+  await expect(page.getByRole("button", { name: "Steer" })).toBeVisible()
+  const child = fixture.app.runtime.current!
+  await child.call("fixture/spawn", { threadId: "backup", childId: "ConfidentialWorker" })
+  await child.call("fixture/approval", {
+    threadId: "ConfidentialWorker", scope: { ...pwdScope, reason: "ConfidentialReason" },
+  })
+  await expect(page.getByText("ConfidentialReason")).toBeVisible()
+  await page.getByLabel("Message Codex").fill("ConfidentialDraft")
+  await drawer(page, isMobile)
+  await page.getByRole("button", { name: "Settings", exact: true }).click()
+  await page.getByRole("button", { name: "Notifications" }).click()
+  await page.getByRole("combobox", { name: "Sound" }).selectOption("default")
+  const storage = await page.evaluate(() => JSON.stringify([localStorage, sessionStorage, location.href]))
+  expect(storage).toContain("codex-sounds")
+  expect([storage, ...observed].join("\n")).not.toMatch(/Confidential|Gateway extended|dry-run flag|private preview/i)
+  expect(await cachedPrivateUrls(page)).toEqual([])
 })

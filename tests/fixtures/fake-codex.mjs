@@ -21,6 +21,7 @@ const threads = new Map()
 const turns = new Map()
 const receivedDecisions = []
 const approvals = new Map()
+const nativeReplies = []
 let extra = []
 const allThreads = () => [...extra, thread, ...threads.values()]
 const findThread = id => workers.get(id) ?? allThreads().find(t => t.id === id)
@@ -84,12 +85,14 @@ for await (const line of input) {
   } else if (thread && method === "thread/name/set") {
     const found = findThread(params.threadId)
     found.name = params.name
-    respond({})
+    // Keep the successful-write scenario deterministic. A notification during
+    // the post-write read is legitimately treated as a competing revision.
     send({ method: "thread/name/updated", params: { threadId: found.id, threadName: found.name } })
+    respond({})
   } else if (thread && method === "thread/resume") {
     respond({ thread: findThread(params.threadId) })
   } else if (thread && method === "fixture/activity") {
-    respond({ usageReads, completedCommands })
+    respond({ usageReads, completedCommands, nativeReplies })
   } else if (thread && method === "fixture/stream") {
     const { threadId, delta } = params
     send({ method: "item/agentMessage/delta", params: { threadId, turnId: turns.get(threadId).id, itemId: "table", delta } })
@@ -121,6 +124,23 @@ for await (const line of input) {
     }] }
     turns.set(chat.id, turn)
     respond({ turn })
+  } else if (thread && method === "turn/interrupt") {
+    // Acknowledge receipt. Only the test can release the terminal frame.
+    respond({})
+  } else if (thread && method === "fixture/complete") {
+    const { threadId, text } = params
+    const turn = turns.get(threadId)
+    if (turn?.status !== "inProgress") {
+      respond(false)
+      continue
+    }
+    const interrupted = optionalCalls.some(call => call.method === "turn/interrupt" &&
+      call.params.threadId === threadId && call.params.turnId === turn.id)
+    turn.status = interrupted ? "interrupted" : "completed"
+    if (!interrupted) turn.items.push({ type: "agentMessage", id: "table", text })
+    findThread(threadId).status = { type: "idle" }
+    send({ method: "turn/completed", params: { threadId, turn } })
+    respond(true)
   } else if (thread && method === "fixture/spawn") {
     const { threadId, childId, activity, nickname } = params
     const parent = findThread(threadId)
@@ -152,6 +172,7 @@ for await (const line of input) {
     // Record duplicates too, even after the first reply has settled this turn.
     receivedDecisions.push(error ?? result)
     const pending = approvals.get(id)
+    nativeReplies.push({ threadId: pending?.threadId, decision: result?.decision, error: error?.code })
     if (!pending) continue
     approvals.delete(id)
     const { threadId, turn } = pending

@@ -131,3 +131,18 @@ export async function start(page: Page, project: string, text: string) {
   await expect(page.getByRole("article").getByText(text, { exact: true })).toBeVisible()
   await expect(page.getByRole("button", { name: "Steer" })).toBeVisible()
 }
+
+// Replace only the optional method on this fixture's synthetic connection.
+// Keep normal initialization and every conversation operation on stdio.
+export function syntheticTitles(fixture: Fixture) {
+  const samples: Array<{ turn: string; resolve(title: string | null): void }> = []
+  fixture.app.runtime.current!.sample = ({ expectedTurnId: turn }) => {
+    const { promise, resolve } = Promise.withResolvers<string | null>()
+    const id = samples.push({ turn, resolve })
+    return { id, result: promise.then(title => ({
+      responseId: String(id), sourceTurnId: turn, text: JSON.stringify({ title }),
+      inputTokens: null, cachedInputTokens: null, outputTokens: null,
+    })) }
+  }
+  return samples
+}

@@ -97,11 +97,11 @@ test("off-page search follows native changes and concurrent title edits survive"
   await expect(phone.getByLabel("Your title")).toHaveValue("Ocean")
   await expect(phone.getByRole("dialog")).toContainText("River")
   await phone.getByLabel("Your title").press("Enter")
-  await expect(button(phone, "Save my title")).toBeVisible()
+  await expect(button(phone, "Save over newer name")).toBeVisible()
   await select(desktop, /^Search chats$/)
   await desktop.getByRole("searchbox").fill("River")
   await expect(desktop.getByRole("dialog").getByText("River")).toBeVisible()
-  await button(phone, "Save my title").click()
+  await button(phone, "Save over newer name").click()
   await expect(desktop.getByText("No matching chats")).toBeVisible()
   await desktop.keyboard.press("Escape")
   for (const page of [desktop, phone]) {

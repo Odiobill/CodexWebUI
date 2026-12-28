@@ -43,6 +43,14 @@ npm run test:e2e
 
 Tests use synthetic Codex responses and temporary state. The browser suite uses local HTTPS and WebSocket connections. The [operator guide](docs/operations.md) covers native CLI checks, device installation, backup and rollback. Building and testing leave deployment to the operator.
 
+## Public landing page
+
+The static site in [landing/](landing/) introduces Codex Web UI. The PWA installation instructions apply to your own HTTPS workspace. The public page has no connection to your server.
+
+Run `npm run build:pages` with Node.js 24 to create `dist/pages/`. The build only needs Node. To preview it on this machine with Python 3, run `python3 -m http.server 4173 --bind 127.0.0.1 --directory dist/pages` and open [localhost:4173](http://localhost:4173/). Serving over HTTP lets the browser load Boop on demand. After the usual app build, `npm run test:e2e -- tests/e2e/landing.spec.ts` checks the project path `/CodexWebUI/` in both browsers.
+
+For an approved public release, first merge the site and workflow to `main`. Under **Settings → Pages**, choose **GitHub Actions** as the source. Under **Actions → Publish landing page**, choose **Run workflow** on `main`. Check the deployed URL in the workflow summary, including both sound buttons and the installation links. Only `dist/pages/` is uploaded. Publishing the page does not restart the self-hosted service.
+
 ## License and credits
 
 [MIT](LICENSE). The interactive mockup includes [Lucide](https://lucide.dev/) icons and their license notices.

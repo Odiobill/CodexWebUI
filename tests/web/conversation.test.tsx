@@ -451,3 +451,37 @@ it("includes only the matching file item as plaintext in the approval", () => {
   expect(form).not.toHaveTextContent("Delete unrelated")
   expect(form.querySelector("script")).toBeNull()
 })
+
+it("clears a local policy confirmation when covered without answering the pending prompt", () => {
+  const calls = vi.fn()
+  vi.stubGlobal("fetch", calls)
+  const ws = workspace({ pending: [command] })
+  const view = render(<Conversation target={target} workspace={ws} />)
+  click(review)
+  view.rerender(<Conversation target={target} workspace={ws} covered />)
+  view.rerender(<Conversation target={target} workspace={ws} />)
+  expect(screen.queryByRole("button", { name: "Allow and save" })).toBeNull()
+  expect(screen.getByRole("button", { name: review })).toBeEnabled()
+  expect(calls).not.toHaveBeenCalled()
+})
+
+it("requires a fresh visible intersection after Settings covers a completion", () => {
+  const calls = vi.fn().mockResolvedValue(new Response(null, { status: 204 }))
+  vi.stubGlobal("fetch", calls)
+  let intersect!: (entries: { isIntersecting: boolean }[]) => void
+  vi.stubGlobal("IntersectionObserver", class {
+    constructor(callback: typeof intersect) { intersect = callback }
+    observe() {}
+    disconnect() {}
+  })
+  const ws = workspace({ unread: [{ ...target, turnId: result.id }], turns: { items: [result], next: null } })
+  const view = render(<Conversation workspace={ws} target={target} />)
+  const stale = intersect
+  view.rerender(<Conversation workspace={ws} target={target} covered />)
+  stale([{ isIntersecting: true }])
+  expect(calls).not.toHaveBeenCalled()
+  view.rerender(<Conversation workspace={ws} target={target} />)
+  expect(calls).not.toHaveBeenCalled()
+  intersect([{ isIntersecting: true }])
+  expect(calls).toHaveBeenCalledOnce()
+})

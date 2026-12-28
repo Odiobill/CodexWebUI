@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react"
+import { Settings, type Section } from "./Settings"
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react"
 import { Folder, Pencil } from "lucide-react"
 import type { Project, Target } from "../shared/api"
 import { sameTarget } from "../shared/events"
@@ -57,6 +58,12 @@ type Props = { theme: string; appearance(value: string): void; logout(): void; e
 
 function WorkspaceView({ theme, appearance, logout, error }: Props) {
   const [target, setTarget] = useState(() => linkedTarget() ?? lastSelection())
+  const [settings, setSettings] = useState<Section | null>()
+  const covered = settings !== undefined
+  const invoker = useRef<HTMLElement | null>(null)
+  const [reveal, setReveal] = useState<string>()
+  const returning = useRef(false)
+  const destination = useRef<{ target: Target | null; token: string }>(undefined)
   const pencil = useRef<HTMLButtonElement>(null)
   const [renaming, setRenaming] = useState<NameState>()
   const [picked, setPicked] = useState<{ target: Target; title: string }>()
@@ -109,13 +116,71 @@ function WorkspaceView({ theme, appearance, logout, error }: Props) {
       .find(item => item.type === "userMessage")?.text.slice(0, 100) || "Conversation"
   }
 
+  function showSettings(section?: "subscription") {
+    invoker.current = document.activeElement as HTMLElement
+    if (mobile) setVisible(false)
+    const first = mobile ? null : section ?? "appearance"
+    history.pushState({ settings: first, depth: 1 }, "")
+    if (mobile && section) history.pushState({ settings: section, depth: 2 }, "")
+    setSettings(section ?? first)
+  }
+  function selectSection(section: Section) {
+    if (mobile && !settings) history.pushState({ settings: section, depth: 2 }, "")
+    else history.replaceState({ settings: section, depth: history.state?.depth ?? 1 }, "")
+    setSettings(section)
+  }
+  function leave() {
+    if (returning.current) return
+    returning.current = true
+    if (history.state?.depth) history.go(-history.state.depth)
+    else { returning.current = false; setSettings(undefined) }
+  }
+  const route = useEffectEvent(() => {
+    returning.current = false
+    if (history.state && "settings" in history.state) {
+      setSettings(history.state.settings)
+      return
+    }
+    if (!covered) { setTarget(linkedTarget()); setDraftProject(undefined); return }
+    setSettings(undefined)
+    const next = destination.current
+    destination.current = undefined
+    history.replaceState(null, "", link(target))
+    if (!next || !snapshot || !online) return
+    const prompt = snapshot.pending.find(p => p.token === next.token && ready && p.generation === snapshot.runtime.generation)
+    const notice = snapshot.notices.find(n => n.id === next.token && !n.dismissed)
+    if (!prompt && !notice) return
+    if (next.target) {
+      if (!sameTarget(prompt ?? notice?.target ?? null, next.target) ||
+        !snapshot.projects.some(p => p.id === next.target?.projectId && p.available)) return
+      if (!sameTarget(target ?? null, next.target)) open(next.target.projectId, next.target.threadId)
+    }
+    setReveal((prompt ? "request-" : "approval-warning-") + next.token)
+  })
+  useLayoutEffect(() => {
+    if (covered) return
+    if (reveal) {
+      if (!online || (target && !verified && !invalid)) return
+      const element = document.getElementById(reveal)
+      element?.focus({ preventScroll: true })
+      element?.scrollIntoView?.({ block: "center" })
+      setReveal(undefined)
+      invoker.current = null
+    } else if (invoker.current) {
+      const previous = invoker.current
+      const fallback = document.querySelector<HTMLElement>(mobile ? ".toggle" : 'button[aria-label="Settings"]')
+      if (previous.isConnected && previous !== document.body) previous.focus()
+      else fallback?.focus()
+      invoker.current = null
+    }
+  }, [covered, reveal, online, verified, invalid, target, mobile])
   useEffect(() => {
     const media = matchMedia("(max-width: 720px)")
     function resize() { setMobile(media.matches); setVisible(!media.matches) }
     media.addEventListener("change", resize)
-    function route() { setTarget(linkedTarget()); setDraftProject(undefined) }
-    window.addEventListener("popstate", route)
-    return () => { media.removeEventListener("change", resize); window.removeEventListener("popstate", route) }
+    const onPop = () => route()
+    window.addEventListener("popstate", onPop)
+    return () => { media.removeEventListener("change", resize); window.removeEventListener("popstate", onPop) }
   }, [])
 
   useEffect(() => {
@@ -124,11 +189,12 @@ function WorkspaceView({ theme, appearance, logout, error }: Props) {
       const last = lastSelection()
       const fallback = last && !sameTarget(last, invalid) ? last : undefined
       if (!fallback) storage("selection", null)
-      history.replaceState(null, "", link(fallback))
+      if (covered) leave()
+      else history.replaceState(null, "", link(fallback))
       setTarget(fallback)
     } else if (target && verified) {
       storage("selection", JSON.stringify(target))
-      history.replaceState(null, "", link(target))
+      if (!covered) history.replaceState(null, "", link(target))
     } else if (draftProject && !project) setDraftProject(undefined)
     if (dialog && !snapshot.projects.some(p => p.id === dialog.id)) setDialog(undefined)
   }, [online, snapshot?.projects, verified, target, invalid, draftProject, dialog])
@@ -144,7 +210,7 @@ function WorkspaceView({ theme, appearance, logout, error }: Props) {
     const next = threadId ? { projectId, threadId } : undefined
     setPicked(next && title ? { target: next, title } : undefined)
     if (link(target) === link(next)) workspace.refresh()
-    else history.pushState(null, "", link(next))
+    else if (!covered) history.pushState(null, "", link(next))
     setTarget(next)
     setDraftProject(threadId ? undefined : projectId)
     if (mobile) setVisible(false)
@@ -158,9 +224,10 @@ function WorkspaceView({ theme, appearance, logout, error }: Props) {
   }
 
   return <WarningScope>
+    <div className="workspace-layer" inert={covered} aria-hidden={covered || undefined}>
     {visible && <Navigation usage={usage} workspace={workspace} selected={selected} target={target} mobile={mobile} open={open}
       close={() => { restoreFocus.current = true; setVisible(false) }} options={p => setDialog(p ?? null)}
-      theme={theme} appearance={appearance} logout={logout} />}
+      settings={showSettings} logout={logout} />}
     <main ref={area} inert={mobile && visible}>
       <header className="row">
         {!visible && <SidebarToggle mobile={mobile} rows={snapshot?.summaries ?? []} notices={snapshot?.notices ?? []}
@@ -195,7 +262,7 @@ function WorkspaceView({ theme, appearance, logout, error }: Props) {
         <span>{workspace.historyError}</span>
         <button onClick={workspace.refresh}>Retry history</button>
       </div>}
-      {verified && <Conversation workspace={workspace} target={target} covered={!!renaming || (mobile && visible) || dialog !== undefined} />}
+      {verified && <Conversation workspace={workspace} target={target} covered={covered || !!renaming || (mobile && visible) || dialog !== undefined} />}
       {!snapshot && connection === "connecting" && <div className="empty" role="status">Connecting…</div>}
       {snapshot && !target && (project ? <div className="empty">
         <Logo /><strong>New chat</strong><span>{project.name}</span>
@@ -219,5 +286,9 @@ function WorkspaceView({ theme, appearance, logout, error }: Props) {
         if (id) open(id)
         else workspace.refresh()
       }} />}
+    </div>
+    {covered && <Settings section={settings} mobile={mobile} workspace={workspace} usage={usage} theme={theme}
+      appearance={appearance} select={selectSection} back={() => mobile && settings ? history.back() : leave()}
+      close={leave} review={(target, token) => { destination.current = { target, token }; leave() }} />}
   </WarningScope>
 }

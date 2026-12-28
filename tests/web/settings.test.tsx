@@ -1,0 +1,52 @@
+// @vitest-environment jsdom
+import "@testing-library/jest-dom/vitest"
+import { cleanup, fireEvent, render, screen } from "@testing-library/react"
+import { afterEach, expect, it, vi } from "vitest"
+import { Settings, type Section } from "../../src/web/Settings"
+import type { Workspace } from "../../src/web/workspace"
+import type { Pending } from "../../src/shared/events"
+
+afterEach(() => { cleanup(); vi.unstubAllGlobals() })
+const pending = (id: string): Pending => ({ generation: "g", projectId: "p", threadId: id,
+  requestId: id, token: crypto.randomUUID(), turnId: "t", kind: "file", scope: { itemId: id, startedAtMs: 1 },
+  decisions: ["accept"], text: "private" })
+const review = vi.fn()
+function settings(section: Section, requests: Pending[] = []) {
+  const workspace = { connection: "connected", snapshot: { runtime: { generation: "g" },
+    summaries: requests.map(p => ({ ...p, title: "Conversation " + p.threadId })), projects: [{ id: "p", available: true }],
+    pending: requests, notices: [] } } as unknown as Workspace
+  return <Settings section={section} select={vi.fn()} back={vi.fn()} close={vi.fn()} mobile={false}
+    workspace={workspace} usage={{ view: { epoch: 1, sequence: 1, usage: null, status: "loading",
+      serverTime: 0, retryAt: null }, now: 0, online: true, refreshing: false, refresh: vi.fn() }}
+    review={review} theme="system" appearance={vi.fn()} />
+}
+it.each([
+  ["complete", "No installed plugins"], ["incomplete", "Incomplete plugin inventory"],
+  ["unavailable", "Installed plugins unavailable"], ["failed", "Couldn’t load installed plugins"],
+])("distinguishes %s inventory", async (status, label) => {
+  vi.stubGlobal("fetch", async () => Response.json({ status, rows: [] }))
+  render(settings("plugins"))
+  expect(await screen.findByText(label)).toBeVisible()
+})
+it("shows only installed metadata and separate version and connection details", async () => {
+  vi.stubGlobal("fetch", async (url: string) => Response.json(url === "/api/about" ?
+    { webVersion: "0.2.0", cliVersion: null } : { status: "complete", rows: [{ name: "Tool", localVersion: null, enabled: false }] }))
+  const view = render(settings("plugins"))
+  expect(await screen.findByText("Tool")).toBeVisible()
+  expect(screen.getByText(/Version unknown/)).toBeVisible()
+  view.rerender(settings("about"))
+  expect(await screen.findByText("0.2.0")).toBeVisible()
+  expect(screen.getByText("Web UI server")).toBeVisible()
+  expect(screen.getByText("Codex connection")).toBeVisible()
+})
+it("keeps the chooser live and never answers from Settings", () => {
+  const a = pending("A"), b = pending("B")
+  const view = render(settings("appearance", [a, b]))
+  fireEvent.click(screen.getByRole("button", { name: "Review" }))
+  expect(screen.getByText(/Conversation A/)).toBeVisible()
+  view.rerender(settings("appearance", [b]))
+  expect(screen.queryByText(/Conversation A/)).toBeNull()
+  expect(screen.queryByText("Allow once")).toBeNull()
+  fireEvent.click(screen.getByText(/Conversation B/))
+  expect(review).toHaveBeenCalledWith({ projectId: "p", threadId: "B" }, b.token)
+})

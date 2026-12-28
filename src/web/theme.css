@@ -298,3 +298,28 @@ footer .warning { margin: 0 0 12px }
   .server { padding-block: 4px }
   .brand { height: 40px }
 }
+
+.workspace-layer { display: contents }
+.settings { position: fixed; inset: 0; z-index: 20; background: var(--paper); overflow: auto }
+.settings-inner { display: grid; grid-template-columns: 220px minmax(0, 1fr); margin: 0 auto; max-width: 930px; min-height: 100% }
+.settings-rail { border-right: 1px solid var(--edge); padding: 28px 16px 28px 0 }
+.settings button, .settings select { min-height: 42px; padding: 8px 11px }
+.settings nav { display: grid; margin-top: 24px; gap: 3px }
+.settings nav button { text-align: left; gap: 11px }
+.settings nav [aria-current] { color: var(--a); background: var(--sel); font-weight: 600 }
+.settings-content { padding: 36px clamp(24px, 5vw, 64px); overflow-wrap: anywhere }
+.settings-content h1 { margin: 0 0 28px; font-size: 24px; outline: none }
+.settings-content h2 { font-size: 17px; margin: 24px 0 }
+.settings-content p, .plugin-row div, .settings dt { color: var(--sub); line-height: 1.55 }
+.settings-content .warning { margin: 8px 0 18px }
+.attention-row { display: block; white-space: normal; text-align: left }
+.settings select { border-radius: 9px; border: 1px solid var(--line); background: var(--paper) }
+.plugin-row, .settings .quota-details section { border-top: 1px solid var(--edge); padding: 16px 0 }
+.settings dl { display: grid; grid-template-columns: 1fr 1fr; gap: 20px }
+.settings dd { margin: 0; text-align: right }
+@media (max-width: 720px) {
+  .settings-inner { display: block; padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom) }
+  .settings-rail { padding: 8px; border: 0 }
+  .settings-content { padding: 12px 20px 24px }
+  .settings nav button { min-height: 52px; border-bottom: 1px solid var(--edge) }
+}

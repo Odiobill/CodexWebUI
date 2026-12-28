@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react"
 import {
   CircleAlert, Ellipsis, Folder, FolderOpen, FolderPlus, LoaderCircle, LogOut, Menu, MessageCircleQuestionMark,
-  PanelLeft, Search, Server, SquarePen, Sun, X,
+  PanelLeft, Search, Server, SquarePen, Settings as Gear, X,
 } from "lucide-react"
 import type { Project, Summary, Target } from "../shared/api"
 import { sameTarget, type LiveSummary } from "../shared/events"
@@ -121,12 +121,11 @@ type Props = {
   close(): void
   open: Open
   options(project?: Project): void
-  theme: string
-  appearance(value: string): void
+  settings(section?: "subscription"): void
   logout(): void
 }
 
-export function Navigation({ usage, workspace, selected, target, mobile, close, open, options, theme, appearance, logout }: Props) {
+export function Navigation({ usage, workspace, selected, target, mobile, close, open, options, settings, logout }: Props) {
   const { snapshot, connection } = workspace
   const [folded, setFolded] = useState<string[]>([])
   const [searching, setSearching] = useState(false)
@@ -215,18 +214,14 @@ export function Navigation({ usage, workspace, selected, target, mobile, close, 
         })}
         {error && <p role="alert">{error}</p>}
       </div>
-      <UsageWidget controller={usage} mobile={mobile} />
+      <UsageWidget controller={usage} mobile={mobile} openSubscription={() => settings("subscription")} />
       <div className="server row">
         <div className="host"><Server size={17} /></div>
         <div className="fill cut"><b>{location.hostname}</b>
           <small><i className={"dot" + (ready ? "" : " stale")} />{ready ? "Connected" : online ? "Codex offline"
             : connection === "offline" ? "Disconnected" : "Connecting"}</small>
         </div>
-        <label className="ico appearance"><Sun size={17} />
-          <select aria-label="Appearance" value={theme} onChange={e => appearance(e.target.value)}>
-            <option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option>
-          </select>
-        </label>
+        <button className="ico" aria-label="Settings" title="Settings" onClick={() => settings()}><Gear size={17} /></button>
         <button className="ico" aria-label="Sign out" title="Sign out" onClick={logout}><LogOut size={17} /></button>
       </div>
     </aside>

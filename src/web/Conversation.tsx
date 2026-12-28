@@ -209,8 +209,8 @@ function Transcript({ workspace, target, snapshot, covered }: ConversationProps 
   function prompt(p: RequestProps["request"]) {
     const fileSummary = p.kind === "file" ? turns.items.find(turn => turn.id === p.turnId)?.items
       .find(item => item.type === "fileChange" && item.id === p.scope.itemId)?.text : undefined
-    return <fieldset key={p.token} className="inline-request" disabled={!online}>
-      <RequestForm enabled={online} request={p} onAnswer={answer} fileSummary={fileSummary} />
+    return <fieldset key={p.token} id={"request-" + p.token} tabIndex={-1} className="inline-request" disabled={!online || covered}>
+      <RequestForm enabled={online && !covered} request={p} onAnswer={answer} fileSummary={fileSummary} />
     </fieldset>
   }
 

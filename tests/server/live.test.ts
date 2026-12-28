@@ -741,3 +741,21 @@ it("guards installation endpoints and discards plugin data on account cutover", 
   gate.resolve({ marketplaces: [{ name: "market", plugins: [{ id: "p", installed: true, name: "secret" }] }] })
   expect(await pending).toEqual({ status: "failed", rows: [] })
 })
+
+it("drops a prior child’s pending inventory and About version on replacement", async () => {
+  const about = async () => (await app.inject({ url: "/api/about", headers })).json().cliVersion
+  const gate = Promise.withResolvers<unknown>()
+  const started = Promise.withResolvers<void>()
+  Object.assign(child, { cliVersion: "0.172.0" })
+  expect(await about()).toBe("0.172.0")
+  vi.spyOn(child, "call").mockImplementation(async () => { started.resolve(); return gate.promise })
+  const pending = app.inject({ method: "POST", url: "/api/plugins/installed", headers, payload: {} }).then(r => r.json())
+  await started.promise
+  rpc = null
+  emit({ kind: "exit" })
+  expect(await about()).toBeNull()
+  rpc = { ...child, generation: "replaced", cliVersion: null }
+  gate.resolve({ marketplaces: [] })
+  expect(await pending).toEqual({ status: "failed", rows: [] })
+  expect(await about()).toBeNull()
+})

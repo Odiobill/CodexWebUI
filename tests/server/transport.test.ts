@@ -304,3 +304,12 @@ it("protects runtime status and manual retry and restarts a lost child", async (
   await vi.waitFor(() => expect(app.runtime.current).toBeTruthy())
   expect(app.runtime.current!.generation).not.toBe(original.generation)
 })
+
+it.each([["", null], [', userAgent: "codex_web_ui/0.172.0 (synthetic)"', "0.172.0"], [", userAgent: 4", null]])(
+  "keeps optional CLI metadata independent of initialization (%s)", async (field, expected) => {
+    const source = readFileSync(config.codexPath, "utf8")
+    writeFileSync(config.codexPath, source.replace(', userAgent: "fake"', field ?? ""))
+    const rpc = await open()
+    expect(rpc.cliVersion).toBe(expected)
+    expect(await rpc.call("initializations", {})).toBe(1)
+  })

@@ -23,7 +23,7 @@ export const initialized = z.object({
   codexHome: z.string(),
   platformFamily: z.string(),
   platformOs: z.string(),
-  userAgent: z.string(),
+  userAgent: z.string().catch(""),
 })
 
 export const account = z.object({

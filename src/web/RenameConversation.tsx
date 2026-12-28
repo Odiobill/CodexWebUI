@@ -9,13 +9,17 @@ export function RenameConversation({ value, ready, close, refresh }: RenameProps
   const [name, setName] = useState(value.title)
   const [initial] = useState(value.nativeName)
   const [conflict, setConflict] = useState<NameState>()
+  const [changed, setChanged] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
   const flight = useRef<AbortController>(undefined)
   useEffect(() => () => flight.current?.abort(), [])
-  useEffect(() => { setConflict(undefined) }, [value.nativeName])
+  useEffect(() => {
+    setConflict(undefined)
+    if (value.nativeName !== initial) setChanged(true)
+  }, [value.nativeName, initial])
   const latest = conflict ?? value
-  const review = !!conflict || initial !== value.nativeName || !!error
+  const review = changed || !!conflict || initial !== value.nativeName || !!error
   const disabled = !ready || !name.trim() || busy
   async function save() {
     if (disabled || flight.current) return
@@ -29,6 +33,7 @@ export function RenameConversation({ value, ready, close, refresh }: RenameProps
       }))
       if (controller.signal.aborted) return
       if (result.status === "saved") { close(); return }
+      setChanged(true)
       setConflict(result.current)
       if (result.status === "conflict") { setError(""); return }
     } catch (e) {

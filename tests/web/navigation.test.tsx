@@ -547,6 +547,7 @@ it("retains a competing edit and requires explicit overwrite of the latest title
   const current = { ...target, title: "Remote", nativeName: "Remote" }
   handle = (url, _, body) => url.endsWith("/threads/rename")
     ? Response.json(body.expectedName === null ? { status: "conflict", current }
+      : body.expectedName === "Remote" ? { status: "conflict", current: { ...target, title: "Later", nativeName: "Later" } }
       : { status: "saved", current: { ...target, title: body.name, nativeName: body.name } }) : undefined
   render(<App />)
   await click("Rename conversation")
@@ -562,9 +563,11 @@ it("retains a competing edit and requires explicit overwrite of the latest title
   fireEvent.keyDown(input, { key: "Enter" })
   expect(requests.filter(r => r.url.endsWith("/rename"))).toHaveLength(1)
   await click("Save my title")
+  await screen.findByText("Later")
+  await click("Save my title")
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
   expect(requests.filter(r => r.url.endsWith("/rename")).at(-1)?.body)
-    .toEqual({ ...target, name: "Mine", expectedName: "Remote" })
+    .toEqual({ ...target, name: "Mine", expectedName: "Later" })
 })
 
 it("discards a late search page after an off-page rename", async () => {
@@ -588,4 +591,64 @@ it("discards a late search page after an off-page rename", async () => {
   await screen.findByText("No matching chats")
   expect(screen.queryByRole("button", { name: /Old title/ })).toBeNull()
   expect(screen.getByRole("heading", { name: "Fresh title" })).toBeVisible()
+})
+
+it("requires review even if the native name changes back and returns focus on cancel", async () => {
+  history.replaceState(null, "", link)
+  data.selectedName = { ...target, title: "Backups", nativeName: null }
+  render(<App />)
+  const pencil = await button("Rename conversation")
+  fireEvent.click(pencil)
+  const input = screen.getByDisplayValue("Backups")
+  fireEvent.change(input, { target: { value: "Mine" } })
+  function change(seq: number, title: string, nativeName: string | null) {
+    act(() => sockets[0].emit({ generation: "g", seq, change: { type: "name", value: { ...target, nativeName, title } } }))
+  }
+  change(8, "Other preview", null)
+  expect(await button("Save")).toBeEnabled()
+  change(9, "Remote", "Remote")
+  await button("Save my title")
+  change(10, "Other preview", null)
+  fireEvent.keyDown(input, { key: "Enter" })
+  expect(requests.some(r => r.url.endsWith("/rename"))).toBe(false)
+  await click("Keep current")
+  expect(pencil).toHaveFocus()
+  await click("Rename conversation")
+  fireEvent(screen.getByRole("dialog"), new Event("cancel", { cancelable: true }))
+  expect(screen.queryByRole("dialog")).toBeNull()
+  expect(pencil).toHaveFocus()
+})
+
+it("preserves the edit and rechecks uncertain delivery without replay", async () => {
+  history.replaceState(null, "", link)
+  data.selectedName = { ...target, title: "Backups", nativeName: null }
+  handle = url => {
+    if (url.endsWith("/rename")) {
+      data.selectedName = { ...target, title: "Updated", nativeName: "Updated" }
+      return Response.json({status:"uncertain"})
+    }
+  }
+  render(<App />)
+  await click("Rename conversation")
+  fireEvent.change(screen.getByDisplayValue("Backups"), { target: { value: "Mine" } })
+  await click("Save")
+  await screen.findByText(/Delivery uncertain/)
+  await screen.findByRole("heading", { name: "Updated" })
+  act(() => window.dispatchEvent(new Event("focus")))
+  await waitFor(() => expect(snapshots().length).toBeGreaterThanOrEqual(3))
+  expect(screen.getByDisplayValue("Mine")).toBeVisible()
+  expect(requests.filter(r => r.url.endsWith("/rename"))).toHaveLength(1)
+})
+
+it("keeps rename hidden for an unsent or rejected first message", async () => {
+  handle = (url, _, body) => url === "/api/turns" ? Response.json({
+    opId: body.opId, projectId: "p", threadId: "created", firstSend: true, state: "rejected",
+  }) : undefined
+  render(<App />)
+  await click("New chat in Gateway")
+  expect(screen.queryByLabelText("Rename conversation")).toBeNull()
+  fireEvent.change(screen.getByLabelText("Message Codex"), { target: { value: "Hello" } })
+  await click("Send message")
+  await button("Retry")
+  expect(screen.queryByLabelText("Rename conversation")).toBeNull()
 })

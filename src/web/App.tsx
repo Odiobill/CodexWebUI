@@ -56,6 +56,7 @@ type Props = { theme: string; appearance(value: string): void; logout(): void; e
 
 function WorkspaceView({ theme, appearance, logout, error }: Props) {
   const [target, setTarget] = useState(() => linkedTarget() ?? lastSelection())
+  const pencil = useRef<HTMLButtonElement>(null)
   const [renaming, setRenaming] = useState<NameState>()
   const [picked, setPicked] = useState<{ target: Target; title: string }>()
   const [draftProject, setDraftProject] = useState<string>()
@@ -169,7 +170,7 @@ function WorkspaceView({ theme, appearance, logout, error }: Props) {
           <h1 className="cut">{title}</h1>
           {mobile && project && <small>{project.name}</small>}
         </div>
-        {verified && (metadata || snapshot.turns.items.length > 0) && <button className="ico" aria-label="Rename conversation" disabled={!ready || !project?.available || !metadata}
+        {verified && (metadata || snapshot.turns.items.length > 0) && <button ref={pencil} className="ico" aria-label="Rename conversation" disabled={!ready || !project?.available || !metadata}
           onClick={() => setRenaming(metadata)}><Pencil size={18} /></button>}
       </header>
       {snapshot && <WarningBanner notices={snapshot.notices.filter(n => !n.target)} workspace={workspace} />}
@@ -209,7 +210,7 @@ function WorkspaceView({ theme, appearance, logout, error }: Props) {
         onDraft={id => open(id)} onCreated={next => open(next.projectId, next.threadId)} />
     </main>
     {renaming && target && sameTarget(renaming, target) && <RenameConversation value={metadata ?? renaming}
-      ready={ready && !!metadata && !!project?.available} close={() => setRenaming(undefined)} refresh={workspace.refresh} />}
+      ready={ready && !!metadata && !!project?.available} close={() => { setRenaming(undefined); pencil.current?.focus() }} refresh={workspace.refresh} />}
     {dialog !== undefined && <ProjectDialog project={dialog ?? undefined} enabled={online}
       close={() => setDialog(undefined)} saved={id => {
         setDialog(undefined)

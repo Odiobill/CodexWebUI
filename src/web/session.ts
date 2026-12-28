@@ -2,7 +2,7 @@ import { useEffect, useState } from "react"
 import { sessionSchema, targetSchema, type Session, type Target } from "../shared/api"
 import { ApiError, message, request, setNonce } from "./client"
 
-export function storage(key: "theme" | "selection", value?: string | null) {
+export function storage(key: "theme" | "selection" | "usageMobile" | "usageDesktop", value?: string | null) {
   try {
     if (value === null) localStorage.removeItem(key)
     else if (value !== undefined) localStorage.setItem(key, value)

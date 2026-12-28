@@ -277,3 +277,24 @@ footer .warning { margin: 0 0 12px }
   .reviewer { order: 2; flex-basis: 100% }
   .reviewer label, .reviewer button { min-height: 42px }
 }
+
+.quota { flex: none; border-top: 1px solid var(--edge); padding: 3px 0; font-size: 13px }
+.quota-toggle { width: 100%; justify-content: flex-start; font-weight: 600; flex-wrap: wrap; min-height: 38px; padding: 6px }
+.quota-toggle span { font-size: 12px; color: var(--sub); font-weight: 450; white-space: normal }
+.quota-body { max-height: min(32dvh, 310px); overflow: auto; scrollbar-width: thin; padding: 0 8px 8px }
+.quota-body button { min-height: 36px; font-size: 12px; color: var(--a) }
+.quota-details { display: grid; gap: 9px; overflow-wrap: anywhere; font-size: 13px; line-height: 1.4 }
+.quota-details small { font-size: 12px; color: var(--sub) }
+.quota-details .plan { text-transform: capitalize }
+.quota-window { margin: 6px 0; --level: var(--a) }
+.quota-window strong { color: var(--level); font-size: 12px }
+.quota-window.warning, .quota-toggle .warning { --level: var(--amber); color: var(--level); background: transparent; padding: 0 }
+.quota-window.critical, .quota-toggle .critical { --level: light-dark(#b22e35, #ff9298); color: var(--level) }
+.quota-window .bar { margin: 4px 0; background: var(--edge); height: 5px; border-radius: 6px; overflow: hidden }
+.quota-window .bar div { height: 100%; background: var(--level); border-radius: inherit }
+.quota-stale { opacity: .76; filter: saturate(.35) }
+@media (max-height: 540px) {
+  .quota-body { max-height: 17dvh }
+  .server { padding-block: 4px }
+  .brand { height: 40px }
+}

@@ -12,6 +12,7 @@ import { saveOutstanding } from "./drafts"
 import { Logo, Navigation, SidebarToggle } from "./Navigation"
 import { ProjectDialog } from "./ProjectDialog"
 import { lastSelection, storage, useSession } from "./session"
+import { useUsage } from "./useUsage"
 import { useWorkspace } from "./workspace"
 import "./theme.css"
 
@@ -83,6 +84,7 @@ function WorkspaceView({ theme, appearance, logout, error }: Props) {
   }, [])
   const restoreFocus = useRef(false)
   const workspace = useWorkspace(target)
+  const usage = useUsage(workspace)
   const { snapshot, connection, invalid } = workspace
   const online = connection === "connected"
   const ready = online && !!snapshot?.runtime.generation
@@ -156,7 +158,7 @@ function WorkspaceView({ theme, appearance, logout, error }: Props) {
   }
 
   return <WarningScope>
-    {visible && <Navigation workspace={workspace} selected={selected} target={target} mobile={mobile} open={open}
+    {visible && <Navigation usage={usage} workspace={workspace} selected={selected} target={target} mobile={mobile} open={open}
       close={() => { restoreFocus.current = true; setVisible(false) }} options={p => setDialog(p ?? null)}
       theme={theme} appearance={appearance} logout={logout} />}
     <main ref={area} inert={mobile && visible}>

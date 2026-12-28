@@ -9,6 +9,8 @@ import type { Notice } from "../shared/notices"
 import { WarningMark } from "./ApprovalWarnings"
 import { message } from "./client"
 import { Modal } from "./ProjectDialog"
+import { UsageWidget } from "./Usage"
+import type { UsageController } from "./useUsage"
 import { search, type Workspace } from "./workspace"
 
 export function Logo() {
@@ -111,6 +113,7 @@ function SearchDialog({ nameEpoch, projects, open, close, ready, warnings }: {
 }
 
 type Props = {
+  usage: UsageController
   workspace: Workspace
   selected?: string
   target?: Target
@@ -123,7 +126,7 @@ type Props = {
   logout(): void
 }
 
-export function Navigation({ workspace, selected, target, mobile, close, open, options, theme, appearance, logout }: Props) {
+export function Navigation({ usage, workspace, selected, target, mobile, close, open, options, theme, appearance, logout }: Props) {
   const { snapshot, connection } = workspace
   const [folded, setFolded] = useState<string[]>([])
   const [searching, setSearching] = useState(false)
@@ -212,6 +215,7 @@ export function Navigation({ workspace, selected, target, mobile, close, open, o
         })}
         {error && <p role="alert">{error}</p>}
       </div>
+      <UsageWidget controller={usage} mobile={mobile} />
       <div className="server row">
         <div className="host"><Server size={17} /></div>
         <div className="fill cut"><b>{location.hostname}</b>

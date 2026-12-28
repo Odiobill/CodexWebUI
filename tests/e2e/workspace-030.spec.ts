@@ -1,4 +1,4 @@
-import { expect, type Page } from "@playwright/test"
+import { expect, type Page, type Request } from "@playwright/test"
 import { pwdScope } from "../fixtures/approval"
 import { device, select, signIn, start, syntheticTitles, test, type Fixture } from "./fixture"
 
@@ -207,6 +207,17 @@ test("keeps hidden results unread until Settings closes and preserves scroll and
   await page.close()
 })
 
+async function settleRequest(page: Page, request: Request) {
+  // Follow this exact browser request, even if a refresh uses the same URL.
+  // An abort before headers resolves response() with null.
+  const response = await request.response()
+  if (response) await response.finished()
+  else expect(request.failure()).not.toBeNull()
+  // Let the fetch continuation run and React commit before inspecting the dialog.
+  await page.evaluate(() => new Promise<void>(resolve =>
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+}
+
 test("suggests for an old chat and ignores a late result after an external rename", async ({ browser, fixture }) => {
   const page = await device(browser, fixture, 1190)
   const samples = syntheticTitles(fixture)
@@ -221,11 +232,13 @@ test("suggests for an old chat and ignores a late result after an external renam
   await expect(title).toHaveValue("Review backup retention")
   await button(page, "Undo").click()
   await expect(title).toHaveValue("Local changes")
+  const regeneration = page.waitForRequest("**/api/threads/suggest-title")
   await button(page, "Regenerate").click()
   await expect.poll(() => samples.length).toBe(2)
   await fixture.app.runtime.current!.call("thread/name/set", { threadId: "backup", name: "Remote changes" })
   await expect(page.getByLabel("Your title")).toHaveValue("Local changes")
   samples[1].resolve("Late synthetic title")
+  await settleRequest(page, await regeneration)
   await expect(button(page, "Save over newer name")).toBeVisible()
   await expect(page.getByLabel("Your title")).toHaveValue("Local changes")
   await button(page, "Cancel").click()
@@ -340,23 +353,26 @@ test("discards a delayed search response after an external rename", async ({ bro
   const page = await device(browser, fixture, 389)
   const child = fixture.app.runtime.current!
   await select(page, /^Search chats$/)
-  const held = Promise.withResolvers<void>()
+  const held = Promise.withResolvers<Request>()
   const release = Promise.withResolvers<void>()
   const delivered = Promise.withResolvers<void>()
   await page.route("**/threads/search", async route => {
     const response = await route.fetch()
     expect(await response.json()).toMatchObject({ items: [{ threadId: "backup" }] })
-    held.resolve()
+    held.resolve(route.request())
     await release.promise
     await route.fulfill({ response })
     delivered.resolve()
   }, { times: 1 })
   await page.getByRole("searchbox").fill("Backup")
-  await held.promise
+  const original = await held.promise
   await child.call("thread/name/set", { threadId: "backup", name: "Remote changes" })
   await expect(page.getByText("No matching chats")).toBeVisible()
   release.resolve()
   await delivered.promise
+  await settleRequest(page, original)
+  await expect(page.getByRole("searchbox")).toHaveValue("Backup")
+  await expect(page.getByText("No matching chats")).toBeVisible()
   await expect(page.getByRole("dialog").getByRole("button", { name: /^Backup/ })).toHaveCount(0)
   await page.getByRole("searchbox").fill("Remote")
   await expect(page.getByRole("dialog").getByText("Remote changes")).toBeVisible()

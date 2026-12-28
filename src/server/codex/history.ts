@@ -247,7 +247,8 @@ export function createHistory(current: () => Rpc | null, requireRegistration: (i
   const cursors = new Map<string, { scope: string; value: string }>()
   const pending = new Map<string, Promise<void>>()
   type Reservations = Map<string, "held" | "releasing">
-  const sampling = new WeakMap<Rpc, Map<string, { owns: boolean }>>()
+  type SamplingLease = { owns: boolean; registration: string }
+  const sampling = new WeakMap<Rpc, Map<string, SamplingLease>>()
   const held = new WeakMap<Rpc, Reservations>()
 
   async function recheck(initial: Registration) {
@@ -365,17 +366,18 @@ export function createHistory(current: () => Rpc | null, requireRegistration: (i
     async sampleSource(target: Target, rpc: Rpc, expectedName: string | null, valid: () => boolean,
       stopped?: Promise<unknown>) {
       const { threadId } = target
-      const leases = sampling.get(rpc) ?? new Map<string, { owns: boolean }>()
+      const leases = sampling.get(rpc) ?? new Map<string, SamplingLease>()
       sampling.set(rpc, leases)
-      const lease = { owns: false }
-      const project = await serialized(target, async (runtime, reserved) => {
+      const claim = await serialized(target, async (runtime, reserved) => {
         if (runtime !== rpc || !valid() || leases.has(threadId) || reserved.get(threadId) === "releasing") return
         const registration = await requireRegistration(target.projectId)
         if (!valid()) return
+        const lease = { owns: false, registration: identity(registration) }
         leases.set(threadId, lease)
-        return registration
+        return { lease, project: registration }
       })
-      if (!project) return
+      if (!claim) return
+      const { lease, project } = claim
       const ownsLease = () => current() === rpc && leases.get(threadId) === lease
       const release = async () => {
         if (!ownsLease()) return
@@ -480,7 +482,8 @@ export function createHistory(current: () => Rpc | null, requireRegistration: (i
           }
           return pageSchema(turnSchema).parse({ items: result.items, next: save(scope, result.next) })
         } finally {
-          if (candidate.status.type === "idle" && reserved.get(threadId) !== "held" && !sampling.get(rpc)?.has(threadId)) {
+          const samplingHere = sampling.get(rpc)?.get(threadId)?.registration === identity(project)
+          if (candidate.status.type === "idle" && reserved.get(threadId) !== "held" && !samplingHere) {
             const latest = await checkStarted(target, rpc, project)
             if (latest.status.type === "idle") {
               await unsubscribe(rpc, threadId)
@@ -523,7 +526,7 @@ export function createHistory(current: () => Rpc | null, requireRegistration: (i
       return serialized(target, async (rpc, reserved) => {
         const { threadId } = target
         const lease = sampling.get(rpc)?.get(threadId)
-        if (lease) {
+        if (lease && lease.registration === identity(await requireRegistration(target.projectId))) {
           reserved.delete(threadId)
           lease.owns = true
           return

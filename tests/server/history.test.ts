@@ -531,3 +531,13 @@ it("transfers early completion while source verification is still pending", asyn
   }
   expect(released).toEqual(["pwa"])
 })
+
+it("keeps a different registration from taking the parent's early release", async () => {
+  const target = { projectId, threadId: "pwa" }
+  const other = { ...target, projectId: await register(join(work, "nested")) }
+  await app.history.resume(target)
+  const acquiring = app.history.sampleSource(other, rpc, null, () => true).catch(() => undefined)
+  await app.history.release(target)
+  expect(await acquiring).toBeUndefined()
+  expect(released).toEqual(["pwa"])
+})

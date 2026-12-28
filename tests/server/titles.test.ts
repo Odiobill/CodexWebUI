@@ -305,3 +305,27 @@ it.each(["acquisition", "cleanup"])("sends through a stalled title %s read and i
   expect(methods()).not.toContain("thread/unsubscribe")
   expect(methods().filter(m => m === "thread/resume")).toHaveLength(phase === "acquisition" ? 1 : 2)
 })
+
+it("does not suppress the real project's idle cleanup while checking a mismatched project", async () => {
+  const projects = app.projects.forSession("owner")
+  const other = await projects.register("Other", await projects.preview(join(root, "other"), true))
+  thread.status.type = "idle"
+  const blocked = Promise.withResolvers<void>()
+  const started = Promise.withResolvers<void>()
+  const call = rpc.call
+  vi.spyOn(rpc, "call").mockImplementationOnce(async (method, params) => {
+    started.resolve()
+    await blocked.promise
+    return call(method, params)
+  })
+  const pending = post({ ...input(), projectId: other.id })
+  try {
+    await started.promise
+    await app.history.read(target)
+    expect(methods()).toContain("thread/unsubscribe")
+  } finally {
+    blocked.resolve()
+    await pending
+  }
+  expect(methods()).not.toContain("thread/sample")
+})

@@ -1,6 +1,6 @@
 # Delegated approvals, agent activity and permission defaults
 
-Design for the release following 0.2.0 · 2026-12-28 · Awaiting owner approval
+Companion to the [0.3.0 release design](2026-12-28-codex-web-ui-0.3.0-design.md) · 2026-12-28 · Awaiting owner approval
 
 ## Purpose and baseline
 
@@ -17,7 +17,7 @@ Baseline 562ecca on main. Keep the [0.1.1 approval contract](2026-12-27-codex-we
 
 ## Evidence and compatibility
 
-The [Codex subagent guide](https://learn.chatgpt.com/docs/agent-configuration/subagents) describes inherited permissions and interactive approval handling. The [App Server reference](https://learn.chatgpt.com/docs/app-server) describes approval callbacks. Neither establishes every ordering or field used below. Check generated standard and experimental JSON Schema and TypeScript against the exact target before implementation and release. Continue standard initialization. Never opt into experimental APIs merely to obtain decision lists.
+The [Codex subagent guide](https://learn.chatgpt.com/docs/agent-configuration/subagents) describes inherited permissions and interactive approval handling. The [App Server reference](https://learn.chatgpt.com/docs/app-server) describes approval callbacks. Neither establishes every ordering or field used below. Check generated standard and experimental JSON Schema and TypeScript against the exact target before implementation and release. Use standard initialization except for the separately gated sampling capability in the release design. Never opt into experimental APIs merely to obtain decision lists.
 
 Observed with CLI 0.172.0 in temporary signed-out homes using a loopback synthetic model, standard App Server calls and process-local options. No live credentials, production endpoints, private session files or permission grants were involved.
 
@@ -110,4 +110,4 @@ Translate only to approvalsReviewer on normal turn/start. Manual sends user, aut
 
 ## Boundaries and next step
 
-No agent creation UI, full worker transcripts, automatic approvals by the Web UI, recursive Stop, new notification channel, push notifications, inline diffs, passkeys, TOTP or native suggestions. Leave route names, module layout, exact resource limits, accessible components and test organization to the builder within these constraints. Release numbering remains open. This design does not authorize implementation. After owner approval, prepare a separate detailed plan for review and wait for explicit implementation approval.
+No agent creation UI, full worker transcripts, automatic approvals by the Web UI, recursive Stop, push notifications, inline diffs, passkeys, TOTP or native suggestions. Leave route names, module layout, exact resource limits, accessible components and test organization to the builder within these constraints. The release design governs local sounds, unavailable predictions and optional title sampling. This design does not authorize implementation. After owner approval, prepare a separate detailed plan for review and wait for explicit implementation approval.

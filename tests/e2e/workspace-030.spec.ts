@@ -305,9 +305,9 @@ test("coordinates one blocked alert across tabs and stays silent when the pendin
   }
   const sound = (tab: Page) => tab.getByRole("combobox", { name: "Sound" })
   await expect(sound(page)).toHaveValue("none")
-  await expect(sound(page).locator("option[value=boop]")).toBeDisabled()
-  await sound(page).selectOption("default")
-  await expect(sound(other)).toHaveValue("default")
+  await expect(sound(page).locator("option[value=boop]")).toBeEnabled()
+  await sound(page).selectOption("boop")
+  await expect(sound(other)).toHaveValue("boop")
   await button(page, "Preview").click()
   await expect(page.getByText(/Sound couldn’t play/)).toBeVisible()
   await expect.poll(() => attempts).toBe(1)

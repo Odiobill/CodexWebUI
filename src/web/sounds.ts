@@ -1,6 +1,8 @@
+import boop from "./sounds/boop.wav?inline"
 import chime from "./sounds/default.wav?inline"
 import { z } from "zod"
 
+const recordings = { default: chime, boop }
 const schema = z.object({
   sound: z.enum(["none", "default", "boop"]),
   volume: z.number().int().min(0).max(100),
@@ -14,7 +16,7 @@ let temporary: SoundPrefs | undefined
 function validated(value: unknown): SoundPrefs {
   const result = schema.safeParse(value)
   if (!result.success) return { ...silent }
-  return result.data.sound === "boop" ? { ...result.data, sound: "none" } : result.data
+  return result.data
 }
 
 export function readSounds(): SoundPrefs {
@@ -33,7 +35,7 @@ export function saveSounds(value: SoundPrefs) {
 }
 
 let context: AudioContext | undefined
-let decoded: Promise<AudioBuffer> | undefined
+const decoded = new Map<keyof typeof recordings, Promise<AudioBuffer>>()
 let active: AudioBufferSourceNode | undefined
 let sequence = 0
 let pendingAlert: number | undefined
@@ -60,7 +62,8 @@ export function stopSounds() {
 export function closeSounds() {
   stopSounds()
   void context?.close().catch(() => {})
-  context = decoded = temporary = undefined
+  decoded.clear()
+  context = temporary = undefined
   status("")
 }
 
@@ -78,9 +81,8 @@ async function play(value: SoundPrefs, preview: boolean) {
   const expired = Date.now() + 1500
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
-    if (value.sound !== "default") throw new Error()
     if (!context || context.state === "closed") {
-      decoded = undefined
+      decoded.clear()
       const device = context = new AudioContext()
       device.onstatechange = () => {
         if (context === device && (active || pendingAlert === sequence) && device.state !== "running") {
@@ -95,15 +97,18 @@ async function play(value: SoundPrefs, preview: boolean) {
     }
     if (current !== sequence) return
     if (audio.state !== "running") throw new Error()
-    if (!decoded) {
-      const bytes = Uint8Array.from(atob(chime.split(",")[1]), c => c.charCodeAt(0))
-      decoded = audio.decodeAudioData(bytes.buffer).catch(error => {
-        if (context === audio) decoded = undefined
+    const sound = value.sound
+    let recording = decoded.get(sound)
+    if (!recording) {
+      const bytes = Uint8Array.from(atob(recordings[sound].split(",")[1]), c => c.charCodeAt(0))
+      recording = audio.decodeAudioData(bytes.buffer).catch(error => {
+        if (context === audio) decoded.delete(sound)
         throw error
       })
+      decoded.set(sound, recording)
     }
     if (!preview) pendingAlert = current
-    const buffer = await decoded
+    const buffer = await recording
     if (current !== sequence) return
     if (audio.state !== "running" || Date.now() >= expired) throw new Error()
     const source = audio.createBufferSource()

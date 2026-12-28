@@ -240,7 +240,7 @@ it("cancels a rapidly answered request across tabs while retaining an unrelated 
 })
 
 function audio() {
-  const sources: { start: ReturnType<typeof vi.fn>; stop: ReturnType<typeof vi.fn> }[] = []
+  const sources: { buffer?: AudioBuffer; start: ReturnType<typeof vi.fn>; stop: ReturnType<typeof vi.fn> }[] = []
   const gains: number[] = []
   const context = {
     state: "running", onstatechange: null as (() => void) | null, destination: {}, close: vi.fn(async () => {}), resume: vi.fn(async () => {}),
@@ -276,6 +276,25 @@ it("starts silent and replaces an explicit preview at the selected volume", asyn
   closeSounds()
   expect(sources[1].stop).toHaveBeenCalledOnce()
   expect(context.close).toHaveBeenCalledOnce()
+})
+
+it("plays the selected recording and reuses each decoded sound across alerts and previews", async () => {
+  const { sources, context } = audio()
+  const chime = { ...readSounds(), sound: "default" as const }
+  const boop = { ...chime, sound: "boop" as const }
+  await playSound(chime)
+  await playSound(boop)
+  await playAlert(boop)
+  await playSound(chime)
+  expect(context.decodeAudioData).toHaveBeenCalledTimes(2)
+  const [first, second] = context.decodeAudioData.mock.calls
+  expect(new Uint8Array(first[0])).not.toEqual(new Uint8Array(second[0]))
+  expect(sources).toHaveLength(4)
+  expect(sources[0]).toHaveProperty("buffer", expect.any(Object))
+  expect(sources[0].buffer).not.toBe(sources[1].buffer)
+  expect(sources[2].buffer).toBe(sources[1].buffer)
+  expect(sources[3].buffer).toBe(sources[0].buffer)
+  closeSounds()
 })
 
 it("drops suspended alerts and retries only a deliberate preview after rejection", async () => {

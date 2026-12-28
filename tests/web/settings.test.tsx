@@ -112,7 +112,7 @@ it("validates device sounds and stays usable when local storage is blocked", asy
   expect(readSounds()).toEqual(chosen)
   const key = localStorage.key(0)!
   for (const raw of ["{", JSON.stringify({ ...chosen, volume: -1 }), JSON.stringify({ ...chosen, done: "yes" }),
-    JSON.stringify({ ...chosen, volume: 101 }), JSON.stringify({ ...silent, sound: "boop" })]) {
+    JSON.stringify({ ...chosen, volume: 101 }), JSON.stringify({ ...silent, sound: "invalid" })]) {
     localStorage.setItem(key, raw)
     expect(readSounds()).toEqual(silent)
   }
@@ -123,20 +123,21 @@ it("validates device sounds and stays usable when local storage is blocked", asy
   closeSounds()
 })
 
-it("keeps muted controls, unavailable Boop and tab sync silent until explicit Preview", async () => {
+it("keeps muted controls, Boop selection and tab sync silent until explicit Preview", async () => {
   const { closeSounds } = await import("../../src/web/sounds")
   const attempt = vi.fn()
   vi.stubGlobal("AudioContext", class { constructor() { attempt(); throw new Error() } })
   render(settings("notifications"))
   const sound = screen.getByRole("combobox", { name: "Sound" })
-  expect(screen.getByRole("option", { name: "Boop" })).toBeDisabled()
-  expect(screen.getByText(/Boop.*unavailable/i)).toBeVisible()
+  expect(screen.getByRole("option", { name: "Boop" })).toBeEnabled()
   const volume = screen.getByRole("slider", { name: "Volume" })
   const preview = screen.getByRole("button", { name: "Preview" })
   const worker = screen.getByLabelText("A delegated agent finishes")
   const away = screen.getByLabelText("Only when I’m away from the chat")
   for (const control of [volume, preview, worker, away]) expect(control).toBeDisabled()
-  fireEvent.change(sound, { target: { value: "default" } })
+  fireEvent.change(sound, { target: { value: "boop" } })
+  expect(sound).toHaveValue("boop")
+  expect(preview).toBeEnabled()
   fireEvent.click(worker)
   fireEvent.click(away)
   fireEvent.change(volume, { target: { value: "75" } })

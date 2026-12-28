@@ -24,13 +24,12 @@ export function NotificationSettings() {
   return <div className="notification-settings">
     <p>Sounds apply to this browser while the app is open. Your browser may block background playback.</p>
     <label className="row">Sound
-      <select value={prefs.sound} onChange={event => update({ sound: event.target.value === "default" ? "default" : "none" })}>
+      <select value={prefs.sound} onChange={event => update({ sound: event.target.value as SoundPrefs["sound"] })}>
         <option value="none">No sound</option>
         <option value="default">Default</option>
-        <option value="boop" disabled>Boop</option>
+        <option value="boop">Boop</option>
       </select>
     </label>
-    <p>Boop is unavailable until the spoken recording is approved.</p>
     <fieldset disabled={prefs.sound === "none"}>
       <legend>Playback</legend>
       <div className="row">

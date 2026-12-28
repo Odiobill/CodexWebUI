@@ -23,7 +23,7 @@ A single systemd user service serves the app and runs Codex App Server over stdi
 - Open trusted [interactive previews](#optional-interactive-previews) explicitly. Older path-based references remain unavailable.
 - Review delegated agents and their pending requests in the parent conversation, including after switching devices. Review each decision individually. **Stop agent** interrupts the selected worker’s current turn. Wait for all workers to settle before handing the thread to the CLI.
 - Choose an owner-wide default in **Settings → Permissions**. The composer checkbox sets an explicit per-conversation choice. Its menu offers **Use Settings default** to inherit again. A mixed checkbox means native routing is unknown. Changes apply on the next normal send. Codex may still ask for approval.
-- In **Settings → Notifications**, select the default chime and use **Preview** to check playback. Sounds start muted, apply to this browser and require the app to stay open. Background playback depends on the browser. Boop awaits recording transfer and listening approval.
+- In **Settings → Notifications**, select **Default** for a chime or **Boop** for a soft spoken notification and use **Preview** to check playback. Sounds start muted, apply to this browser and require the app to stay open. Background playback depends on the browser.
 - Prompt predictions and AI title generation are unavailable in production. Rename conversations with the header pencil.
 
 Read the [0.3.0 design](docs/superpowers/specs/2026-12-28-codex-web-ui-0.3.0-design.md) and [upgrade instructions](docs/operations.md#upgrade-and-rollback) before upgrading an existing installation.

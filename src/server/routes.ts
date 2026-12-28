@@ -1,3 +1,4 @@
+import { agentStopSchema } from "../shared/agents.js"
 import { createAgents } from "./codex/agents.js"
 import { previewRequest } from "../shared/preview.js"
 import { openPreview } from "./previews.js"
@@ -203,6 +204,12 @@ export function installHistory(app: FastifyInstance, db: DatabaseSync, origin: s
       const id = operationIdSchema.safeParse(request.params.id)
       if (!id.success) throw new HistoryError(400, "Invalid operation ID")
       return turns.lookup(id.data)
+    })
+    routes.post("/api/agents/stop", async (request, reply) => {
+      const input = agentStopSchema.safeParse(request.body)
+      if (!input.success) throw new HistoryError(400, "Invalid agent stop")
+      await app.agents.stopAgent(input.data, () => app.auth.valid(request.session!.id))
+      return reply.code(204).send()
     })
     routes.post("/api/stop", async (request, reply) => {
       const input = stopSchema.safeParse(request.body)

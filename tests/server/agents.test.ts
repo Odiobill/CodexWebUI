@@ -1,3 +1,4 @@
+import { pwdScope } from "../fixtures/approval.js"
 import { randomUUID } from "node:crypto"
 import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -178,7 +179,7 @@ it("rejects ambiguous simultaneous worker turns, including nullable associations
   expect(await result).toBeNull()
 })
 
-it("joins stdio worker evidence to a confirmed web submission", async () => {
+it("stops a verified stdio worker without answering its approval or stopping its descendant", async () => {
   const dir = mkdtempSync(join(tmpdir(), "codex-workers-"))
   const path = join(dir, "fake.mjs")
   copyFileSync(new URL("../fixtures/fake-codex.mjs", import.meta.url), path)
@@ -198,6 +199,28 @@ it("joins stdio worker evidence to a confirmed web submission", async () => {
     expect(await app.agents.verify(rpc, "b", "b-turn")).toMatchObject({
       target: { projectId: project.id, threadId: result.threadId }, rootTurnId: result.turnId, depth: 2,
     })
+    const reply = vi.spyOn(rpc, "reply")
+    const replyError = vi.spyOn(rpc, "replyError")
+    expect(await rpc.call("fixture/approval", { threadId: "a", scope: pwdScope })).toBe(true)
+    await vi.waitFor(() => expect(app.requests.pending()).toHaveLength(1))
+    const pending = app.requests.pending()[0]
+    const { target, agents } = app.agents.activity()[0]
+    const { agentToken, turnToken } = agents.find(agent => agent.state === "waiting")!
+    const interrupts: unknown[] = []
+    const call = rpc.call.bind(rpc)
+    vi.spyOn(rpc, "call").mockImplementation(async (method, params) => {
+      if (method === "turn/interrupt") return interrupts.push(params)
+      return call(method, params)
+    })
+    await app.agents.stopAgent({ ...target, generation: rpc.generation, agentToken, turnToken }, () => true)
+    expect(app.requests.pending()).toEqual([pending])
+    expect(interrupts).toEqual([{ threadId: "a", turnId: "a-turn" }])
+    expect(reply).not.toHaveBeenCalled()
+    expect(replyError).not.toHaveBeenCalled()
+    app.agents.observe(rpc, { kind: "notification", method: "turn/completed",
+      params: { threadId: "a", turn: { id: "a-turn", status: "interrupted" } } })
+    expect(app.requests.pending()).toEqual([])
+    expect(app.agents.activity()[0].agents).toMatchObject([{ state: "working", via: "Agent 1" }])
   } finally {
     await app.close()
     db.close()
@@ -372,4 +395,86 @@ it("rechecks an initial verification after ancestor closure within its original 
   await vi.advanceTimersByTimeAsync(500)
   gate.resolve()
   expect(await pending).toMatchObject({ threadId: "one", turnId: "one-turn" })
+})
+
+async function stopFixture() {
+  const f = fixture()
+  const { agents, rpc, worker, spawn, start, call } = f
+  agents.root(rpc, root, "main-turn")
+  worker("a")
+  spawn("a")
+  start("a")
+  await agents.verify(rpc, "a", "a-turn")
+  const { agentToken, turnToken } = agents.activity()[0].agents[0]
+  const input = { ...root, generation: rpc.generation, agentToken, turnToken }
+  const interrupts = () => call.mock.calls.filter(([method]) => method === "turn/interrupt").map(([, params]) => params)
+  return { ...f, input, interrupts }
+}
+
+it.each(["session", "completion", "runtime", "registration", "ancestry"])(
+  "rechecks %s during stop validation", async reason => {
+    const { agents, rpc, input, notify, runtime, registration, call, interrupts, worker } = await stopFixture()
+    let valid = true
+    const read = call.getMockImplementation()!
+    call.mockImplementationOnce(async (...args) => {
+      if (reason === "session") valid = false
+      if (reason === "completion") notify("turn/completed", { threadId: "a", turn: { id: "a-turn" } })
+      if (reason === "runtime") runtime.current = { ...rpc }
+      if (reason === "registration") registration.inode = "new"
+      if (reason === "ancestry") worker("a", "other")
+      return read(...args)
+    })
+    await expect(agents.stopAgent(input, () => valid)).rejects.toMatchObject({ statusCode: reason === "session" ? 401 : 409 })
+    expect(interrupts()).toEqual([])
+  })
+
+it("reconciles an uncertain stop before accepting a new confirmation", async () => {
+  const { agents, input, call, interrupts, publish } = await stopFixture()
+  const read = call.getMockImplementation()!
+  const latest = Promise.withResolvers<unknown>()
+  call.mockImplementation(async (method, params) => {
+    if (method === "turn/interrupt") {
+      if (interrupts().length === 1) throw Error("lost")
+      return {}
+    }
+    if (method === "thread/turns/list") return latest.promise
+    return read(method, params)
+  })
+  await expect(agents.stopAgent(input, () => true)).rejects.toMatchObject({ statusCode: 503 })
+  expect(agents.activity()[0].agents[0].state).toBe("unknown")
+  expect(call).toHaveBeenCalledWith("thread/turns/list", {
+    threadId: "a", sortDirection: "desc", limit: 1, itemsView: "notLoaded",
+  })
+  await expect(agents.stopAgent(input, () => true)).rejects.toMatchObject({ statusCode: 409 })
+  latest.resolve({ data: [{ id: "a-turn", status: "inProgress" }] })
+  await vi.waitFor(() => expect(agents.activity()[0].agents[0].state).toBe("working"))
+  const { turnToken } = agents.activity()[0].agents[0]
+  expect(turnToken).not.toEqual(input.turnToken)
+  await expect(agents.stopAgent(input, () => true)).rejects.toMatchObject({ statusCode: 409 })
+  expect(interrupts()).toHaveLength(1)
+  await agents.stopAgent({ ...input, turnToken }, () => true)
+  expect(interrupts()).toHaveLength(2)
+  expect(publish.mock.calls.map(([change]) => change.value.agents[0].state))
+    .toEqual(["working", "stopping", "unknown", "working", "stopping"])
+})
+
+it("bounds a stalled interrupt and keeps it claimed even after an ancestor closes", async () => {
+  vi.useFakeTimers()
+  const { agents, input, call, interrupts, notify, rpc } = await stopFixture()
+  const read = call.getMockImplementation()!
+  const gate = Promise.withResolvers<unknown>()
+  call.mockImplementation(async (method, params) => method === "turn/interrupt" ? gate.promise : read(method, params))
+  const result = vi.fn()
+  void agents.stopAgent(input, () => true).catch(result)
+  await vi.advanceTimersByTimeAsync(3000)
+  expect(result).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 503 }))
+  expect(agents.activity()[0].agents[0].state).toBe("unknown")
+  notify("thread/closed", { threadId: "main" })
+  await agents.verify(rpc, "a", "a-turn")
+  const { agentToken, turnToken } = agents.activity()[0].agents[0]
+  await expect(agents.stopAgent({ ...input, agentToken, turnToken }, () => true)).rejects.toMatchObject({ statusCode: 409 })
+  gate.resolve({})
+  await vi.advanceTimersByTimeAsync(0)
+  expect(agents.activity()[0].agents[0].state).toBe("stopping")
+  expect(interrupts()).toHaveLength(1)
 })

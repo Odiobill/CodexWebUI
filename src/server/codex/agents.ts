@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto"
 import type { FastifyInstance } from "fastify"
 import { z } from "zod"
-import type { Activity } from "../../shared/agents.js"
+import { HistoryError } from "./history.js"
+import type { Activity, AgentStop } from "../../shared/agents.js"
 import type { Target } from "../../shared/api.js"
 import type { Registration } from "../projects.js"
 import type { Frame, Rpc } from "./transport.js"
@@ -34,9 +35,11 @@ const metadata = z.object({ thread: z.object({
 }) })
 
 type Root = { status: Activity["parent"]; target: Target; turnId: string; registration: Promise<Registration | null> }
+type Stop = { turnId: string; state: "stopping" | "unknown" }
 type Link = {
   label: string; parentId: string; parentTurn: string; token: string
   checked?: string; root?: Root; witnessed?: boolean; conflict?: boolean; holdBusy?: boolean
+  stop?: Stop
   ancestorRevision: number; invalidation: number
 }
 
@@ -403,6 +406,79 @@ export function createAgents(app: FastifyInstance) {
     refresh()
   }
 
+  async function reconcileStop(g: Generation, threadId: string, link: Link, stop: Stop) {
+    if (g.reads >= 8) return overflow()
+    g.reads++
+    try {
+      const result = await g.rpc.call("thread/turns/list", {
+        threadId, sortDirection: "desc", limit: 1, itemsView: "notLoaded",
+      })
+      const latest = z.object({ data: z.array(turn.shape.turn).length(1) }).parse(result).data[0]
+      if (current !== g || app.runtime.current !== g.rpc || link.stop !== stop ||
+        uniqueTurn(g, threadId) !== stop.turnId || latest.id !== stop.turnId) return
+      if (latest.status === "inProgress") {
+        const worker = g.verified.get(threadId)
+        if (!worker || !source(g.rpc, worker.origin)) return
+        worker.turnToken = randomUUID()
+        link.stop = undefined
+        refresh()
+      } else if (["completed", "failed", "interrupted"].includes(latest.status ?? "")) {
+        observe(g.rpc, { kind: "notification", method: "turn/completed", params: { threadId, turn: latest } })
+      }
+    } catch {
+      // Without a fresh native status the interruption remains uncertain.
+    } finally { g.reads-- }
+  }
+
+  async function stopAgent(input: AgentStop, valid: () => boolean): Promise<void> {
+    const stale = () => new HistoryError(409, "Agent changed. Review current activity.")
+    const g = current
+    if (!g || g.rpc !== app.runtime.current || g.rpc.generation !== input.generation) throw stale()
+    const worker = [...g.verified.values()].find(value => value.turnToken === input.turnToken)
+    if (!worker) throw stale()
+    const { origin } = worker
+    const { target, threadId, turnId } = origin
+    const link = g.links.get(threadId)
+    if (!link || input.agentToken !== origin.agentToken || input.projectId !== target.projectId ||
+      input.threadId !== target.threadId || link.stop?.turnId === turnId || !source(g.rpc, origin)) throw stale()
+    if (!valid()) throw new HistoryError(401, "Session expired")
+    const verified = await verify(g.rpc, threadId, turnId)
+    if (!valid()) throw new HistoryError(401, "Session expired")
+    if (!verified || g.verified.get(threadId) !== worker || worker.turnToken !== input.turnToken ||
+      !source(g.rpc, origin) || link.stop?.turnId === turnId) throw stale()
+    const stop: Stop = { turnId, state: "stopping" }
+    link.stop = stop
+    refresh()
+    const live = () => current === g && app.runtime.current === g.rpc && link.stop === stop &&
+      uniqueTurn(g, threadId) === turnId
+    const uncertain = () => {
+      if (live()) {
+        stop.state = "unknown"
+        refresh()
+      }
+      return new HistoryError(503, "Agent stop uncertain. Check current activity.")
+    }
+    // A caller timeout does not cancel stdio. Keep the claim until the call settles.
+    const dispatch = async () => {
+      try {
+        await g.rpc.call("turn/interrupt", { threadId, turnId })
+      } catch {
+        const error = uncertain()
+        if (live()) void reconcileStop(g, threadId, link, stop)
+        throw error
+      }
+      if (live() && stop.state === "unknown") {
+        stop.state = "stopping"
+        refresh()
+      }
+    }
+    const deadline = Promise.withResolvers<void>()
+    const timer = setTimeout(() => deadline.reject(uncertain()), 3000)
+    try {
+      await Promise.race([dispatch(), deadline.promise])
+    } finally { clearTimeout(timer) }
+  }
+
   function activity() {
     const g = current
     if (!g || g.rpc !== app.runtime.current) return []
@@ -414,8 +490,9 @@ export function createAgents(app: FastifyInstance) {
       const { target } = origin
       const parent = g.roots.get(target.threadId)?.status ?? "unknown"
       const group: Activity = groups.get(target.threadId) ?? { target, parent, agents: [] }
+      const stop = g.links.get(origin.threadId)?.stop
       group.agents.push({ ...details, turnToken, role: origin.role,
-        state: waiting.has(details.agentToken) ? "waiting" : "working" })
+        state: stop?.turnId === origin.turnId ? stop.state : waiting.has(details.agentToken) ? "waiting" : "working" })
       groups.set(target.threadId, group)
     }
     return [...groups.values()]
@@ -445,5 +522,5 @@ export function createAgents(app: FastifyInstance) {
     return false
   }
 
-  return { root, observe, verify, source, activeTurn, activity, refresh, finishRoot, busy, projects }
+  return { root, observe, stopAgent, verify, source, activeTurn, activity, refresh, finishRoot, busy, projects }
 }

@@ -209,3 +209,57 @@ it("isolates only the content-free preview bootstrap and keeps application restr
   expect(policy).toContain("frame-ancestors 'none'")
   expect(policy).not.toContain("unsafe-inline")
 })
+
+it("rejects an old stop after a worker starts another turn", async () => {
+  await setPassword()
+  const first = await device()
+  const second = await device()
+  const projects = app.projects.forSession(first.id)
+  const project = await projects.register("Work", await projects.preview(root, false))
+  const target = { projectId: project.id, threadId: "main" }
+  const childId = "worker"
+  const firstTurn = "one"
+  const interrupts: unknown[] = []
+  const rpc = {
+    generation: "g", reply: vi.fn(), replyError: vi.fn(), onFrame: () => () => {}, async close() {},
+    async call(method: string, params: unknown) {
+      if (method === "turn/interrupt") return interrupts.push(params)
+      const { threadId: id } = params as { threadId: string }
+      return { thread: { id, sessionId: "s", cwd: root, parentThreadId: id === childId ? "main" : null,
+        source: id === childId ? { subAgent: { thread_spawn: { parent_thread_id: "main", depth: 1 } } } : "cli" } }
+    },
+  }
+  vi.spyOn(app.runtime, "current", "get").mockReturnValue(rpc)
+  const notify = (method: string, params: unknown) => app.agents.observe(rpc, { kind: "notification", method, params })
+  app.agents.root(rpc, target, "parent-turn")
+  notify("item/completed", { threadId: "main", turnId: "parent-turn",
+    item: { type: "subAgentActivity", kind: "started", agentThreadId: childId } })
+  notify("turn/started", { threadId: childId, turn: { id: firstTurn, status: "inProgress" } })
+  await app.agents.verify(rpc, childId, firstTurn)
+  const { agentToken, turnToken } = app.agents.activity()[0].agents[0]
+  const payload = { ...target, generation: rpc.generation, agentToken, turnToken }
+  const stop = (session: typeof first, overrides = {}, headers = {}) => app.inject({
+    method: "POST", url: "/api/agents/stop", payload: { ...payload, ...overrides },
+    headers: { origin, cookie: session.cookie, "x-csrf-token": session.csrfToken, ...headers },
+  })
+  expect((await stop(first, {}, { cookie: "" })).statusCode).toBe(401)
+  expect((await stop(first, {}, { origin: origin + ".evil" })).statusCode).toBe(403)
+  expect((await stop(first, {}, { "x-csrf-token": second.csrfToken })).statusCode).toBe(403)
+  expect((await stop(first, { childId })).statusCode).toBe(400)
+  for (const forged of [{ threadId: childId }, { projectId: "other" }, { generation: "old" }, { agentToken: turnToken }]) {
+    expect((await stop(first, forged)).statusCode).toBe(409)
+  }
+  expect(interrupts).toEqual([])
+  const responses = await Promise.all([stop(first), stop(second)])
+  expect(responses.map(r => r.statusCode).sort()).toEqual([204, 409])
+  expect(app.agents.activity()[0].agents[0].state).toBe("stopping")
+  notify("turn/completed", { threadId: childId, turn: { id: firstTurn, status: "interrupted" } })
+  notify("turn/started", { threadId: childId, turn: { id: "two", status: "inProgress" } })
+  await app.agents.verify(rpc, childId, "two")
+  expect(app.agents.activity()[0].agents[0]).toMatchObject({ agentToken, state: "working" })
+  const stale = await stop(second)
+  expect(stale.statusCode).toBe(409)
+  expect(interrupts).toEqual([{ threadId: childId, turnId: firstTurn }])
+  expect(rpc.reply).not.toHaveBeenCalled()
+  expect(rpc.replyError).not.toHaveBeenCalled()
+})

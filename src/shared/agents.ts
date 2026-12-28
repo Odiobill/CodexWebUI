@@ -13,3 +13,8 @@ export const activitySchema = z.strictObject({
 })
 export type AgentView = z.infer<typeof agentViewSchema>
 export type Activity = z.infer<typeof activitySchema>
+
+export const agentStopSchema = targetSchema.extend({
+  generation: z.string().min(1).max(256), agentToken: z.uuid(), turnToken: z.uuid(),
+})
+export type AgentStop = z.infer<typeof agentStopSchema>

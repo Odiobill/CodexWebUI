@@ -1,3 +1,4 @@
+import type { AgentStop } from "../shared/agents"
 import type { Failure } from "../shared/api"
 
 let csrfToken: string | undefined
@@ -25,3 +26,7 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
 }
 
 export const message = (error: unknown) => error instanceof ApiError ? error.message : "Connection failed. Try again."
+
+export function stopAgent(input: AgentStop): Promise<void> {
+  return request("/api/agents/stop", { method: "POST", body: JSON.stringify(input) })
+}

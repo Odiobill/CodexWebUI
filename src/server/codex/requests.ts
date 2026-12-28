@@ -7,6 +7,7 @@ import type { NoticeReason } from "../../shared/notices.js"
 import {
   pendingSchema, requestKeySchema, type Decision, type Pending, type RequestEvent, type RequestKey,
 } from "../../shared/events.js"
+import type { AgentOrigin } from "./agents.js"
 import { createApprovalIds } from "./approval-ids.js"
 import { parseCommand, type ParsedCommand } from "./command-approval.js"
 import { HistoryError } from "./history.js"
@@ -19,7 +20,7 @@ const attribution = context.pick({ threadId: true })
 const resolved = requestKeySchema.pick({ threadId: true, requestId: true }).strip()
 const completed = z.object({ threadId: id, turn: z.object({ id }) })
 type Offer = { pending: Pending; command?: Extract<ParsedCommand, { ok: true }> }
-type Entry = Offer & { rpc: Rpc; key: RequestKey; startId?: string }
+type Entry = Offer & { rpc: Rpc; key: RequestKey; startId?: string; origin?: AgentOrigin }
 type Held = Entry & { timer: NodeJS.Timeout }
 
 function normalize(method: string, key: RequestKey, params: z.infer<typeof context>, active?: string): Offer | CommandProblem | undefined {
@@ -119,6 +120,7 @@ export function createRequests(app: FastifyInstance) {
   const reservations = new WeakMap<Rpc, ReturnType<typeof createApprovalIds>>()
   const waiting = new Map<RequestKey["requestId"], Entry>()
   const held = new Map<RequestKey["requestId"], Held>()
+  const admitting = new Map<RequestKey["requestId"], { rpc: Rpc; threadId: string; turnId: string }>()
   const listeners = new Set<(event: RequestEvent) => void>()
 
   function claimRequest(rpc: Rpc, threadId: string, requestId: RequestKey["requestId"]) {
@@ -189,14 +191,20 @@ export function createRequests(app: FastifyInstance) {
     held.delete(entry.key.requestId)
   }
 
-  function expire(entry: Entry, rejectOpen = false) {
+  function withdraw(entry: Entry) {
     const id = entry.key.requestId
     const early = held.get(id)
     if (early === entry) unhold(early)
     else if (waiting.get(id) === entry) {
       waiting.delete(id)
       publish({ type: "resolved", key: entry.key })
-    } else return
+    } else return false
+    return true
+  }
+
+  function expire(entry: Entry, rejectOpen = false) {
+    if (!withdraw(entry)) return
+    const id = entry.key.requestId
     if (rejectOpen) {
       const target = availableTarget(entry.key.threadId)
       const owner = target?.projectId === entry.key.projectId ? target : null
@@ -223,16 +231,50 @@ export function createRequests(app: FastifyInstance) {
     }
   }
 
+  function retireAdmission(rpc: Rpc, id: RequestKey["requestId"]) {
+    admitting.delete(id)
+    rpc.forget?.(id)
+  }
+
   function release(rpc: Rpc, threadId: string, turnId?: string) {
-    for (const entry of entries()) {
-      if (entry.rpc === rpc && entry.key.threadId === threadId &&
-        (!turnId || !entry.pending.turnId || entry.pending.turnId === turnId)) expire(entry)
+    for (const [id, request] of admitting) {
+      if (request.rpc === rpc && request.threadId === threadId &&
+        (!turnId || request.turnId === turnId)) retireAdmission(rpc, id)
     }
+    for (const entry of entries()) {
+      const native = entry.origin ?? entry.pending
+      if (entry.rpc === rpc && native.threadId === threadId &&
+        (!turnId || !native.turnId || native.turnId === turnId)) expire(entry)
+    }
+  }
+
+  async function admit(rpc: Rpc, key: RequestKey, method: string, supplied: string | null,
+    parsed: ReturnType<typeof normalize>) {
+    const { requestId, threadId } = key
+    const active = app.agents.activeTurn(rpc, threadId)
+    const turnId = supplied ?? (method === mcp && active)
+    // Invalid shapes cannot become controls. Attribute their warning only with live evidence.
+    if (!turnId || ((!parsed || typeof parsed === "string") && !active)) return reject(rpc, requestId, "unassigned")
+    const request = { rpc, threadId, turnId }
+    admitting.set(requestId, request)
+    const origin = await app.agents.verify(rpc, threadId, request.turnId)
+    if (admitting.get(requestId) !== request) return
+    admitting.delete(requestId)
+    if (app.runtime.current !== rpc) return
+    const source = origin && app.agents.source(rpc, origin)
+    if (!origin || !source) return reject(rpc, requestId, "unassigned")
+    if (!parsed || typeof parsed === "string") {
+      return reject(rpc, requestId, parsed ?? "unsupportedRequest", origin.target, origin.rootTurnId, method === mcp)
+    }
+    const parent = { ...key, ...origin.target }
+    offer({ ...parsed, rpc, origin, key: parent,
+      pending: { ...parsed.pending, ...parent, turnId: origin.rootTurnId, source } })
   }
 
   app.runtime.onFrame((frame, rpc) => {
     if (frame.kind === "exit") {
       reservations.delete(rpc)
+      for (const [id, request] of admitting) if (request.rpc === rpc) retireAdmission(rpc, id)
       for (const entry of entries()) if (entry.rpc === rpc) expire(entry)
       return
     }
@@ -241,8 +283,9 @@ export function createRequests(app: FastifyInstance) {
       if (frame.method === "serverRequest/resolved") {
         const data = resolved.safeParse(frame.params).data
         if (data) reservations.get(rpc)?.resolve(data.threadId, data.requestId)
+        if (data && admitting.get(data.requestId)?.threadId === data.threadId) retireAdmission(rpc, data.requestId)
         const entry = data && (held.get(data.requestId) ?? waiting.get(data.requestId))
-        if (entry && entry.rpc === rpc && entry.key.threadId === data.threadId) expire(entry)
+        if (entry && entry.rpc === rpc && (entry.origin ?? entry.key).threadId === data.threadId) expire(entry)
       } else if (frame.method === "turn/completed") {
         const data = completed.safeParse(frame.params).data
         if (data) release(rpc, data.threadId, data.turn.id)
@@ -259,23 +302,32 @@ export function createRequests(app: FastifyInstance) {
     // Resolution identifies a thread and typed ID, never a request family.
     const threadId = params?.threadId ?? attribution.safeParse(frame.params).data?.threadId
     const claim = threadId ? claimRequest(rpc, threadId, frame.id) : "ok"
-    const target = threadId && availableTarget(threadId)
-    if (!target) return reject(rpc, frame.id, approval ? "unassigned" : null)
-    if (claim === "ambiguousId" || (approval && claim === "trackingFull")) {
-      return reject(rpc, frame.id, claim, target, params?.turnId)
+    // Transport IDs are unique across all live callbacks, including siblings.
+    const existing = held.get(frame.id) ?? waiting.get(frame.id)
+    if (admitting.get(frame.id)?.rpc === rpc || existing?.rpc === rpc) {
+      admitting.delete(frame.id)
+      if (existing) withdraw(existing)
+      return reject(rpc, frame.id, "ambiguousId")
     }
-    if (!params) return reject(rpc, frame.id, "invalidContext", target)
-    const active = app.turns.active(params.threadId)
-    const start = approval ? app.turns.approvalStart(params.threadId) : undefined
-    if (approval) {
+    const target = threadId ? availableTarget(threadId) : undefined
+    if (!target && (!params || app.turns.target(params.threadId))) return reject(rpc, frame.id, approval ? "unassigned" : null)
+    if (claim === "ambiguousId" || ((approval || !target) && claim === "trackingFull")) {
+      return reject(rpc, frame.id, claim, target ?? null, params?.turnId)
+    }
+    if (!params) return reject(rpc, frame.id, "invalidContext", target ?? null)
+    const active = target && app.turns.active(params.threadId)
+    const start = target && approval ? app.turns.approvalStart(params.threadId) : undefined
+    if (target && approval) {
       if (!start || !params.turnId || (start.confirmedTurnId && start.confirmedTurnId !== params.turnId) ||
         (active && active !== params.turnId)) return reject(rpc, frame.id, "invalidContext", target)
     } else if (params.turnId && active && params.turnId !== active) {
       return reject(rpc, frame.id, null)
     }
-    const key = { ...target, generation: rpc.generation, requestId: frame.id, token: randomUUID() }
+    // Until verification, the native thread is private and no project is assigned.
+    const key = { ...(target ?? { projectId: "", threadId: params.threadId }), generation: rpc.generation, requestId: frame.id, token: randomUUID() }
     let parsed: ReturnType<typeof normalize>
     try { parsed = normalize(frame.method, key, params, active) } catch { /* Unsupported schema */ }
+    if (!target) return admit(rpc, key, frame.method, params.turnId ?? null, parsed)
     if (!parsed || typeof parsed === "string") {
       return reject(rpc, frame.id, parsed ?? "unsupportedRequest", target, params.turnId, frame.method === mcp)
     }
@@ -286,23 +338,41 @@ export function createRequests(app: FastifyInstance) {
     } else offer(entry)
   })
 
-  function assertPending(key: RequestKey): void {
+  function expired(): never {
+    throw new HistoryError(409, "Request expired. Refresh the conversation.")
+  }
+
+  function assertPending(key: RequestKey, agentToken?: string) {
     const entry = waiting.get(key.requestId)
     const active = app.turns.active(key.threadId)
     const start = entry?.startId && app.turns.approvalStart(key.threadId)
     if (!entry || entry.key.token !== key.token || entry.rpc !== app.runtime.current || entry.rpc.generation !== key.generation ||
       entry.key.projectId !== key.projectId || entry.key.threadId !== key.threadId ||
-      app.turns.target(key.threadId)?.projectId !== key.projectId ||
+      entry.origin?.agentToken !== agentToken) expired()
+    if (entry.origin) return entry
+    if (app.turns.target(key.threadId)?.projectId !== key.projectId ||
       (entry.startId && (!start || start.startId !== entry.startId || start.confirmedTurnId !== entry.pending.turnId)) ||
       (active && entry.pending.turnId && active !== entry.pending.turnId)) {
-      throw new HistoryError(409, "Request expired. Refresh the conversation.")
+      expired()
     }
+    return entry
   }
 
-  async function answer(key: RequestKey, decision: Decision) {
-    assertPending(key)
-    const entry = waiting.get(key.requestId)!
+  async function answer(key: RequestKey, decision: Decision, valid: () => boolean, agentToken?: string) {
+    const entry = assertPending(key, agentToken)
     const result = response(entry, decision)
+    const { origin } = entry
+    if (origin) {
+      let busy = false
+      const verified = await app.agents.verify(entry.rpc, origin.threadId, origin.turnId, () => { busy = true })
+      if (busy) throw new HistoryError(503, "Verification busy. Check the conversation.")
+      if (!verified || verified.agentToken !== agentToken || !app.agents.source(entry.rpc, origin)) {
+        expire(entry, true)
+        expired()
+      }
+    } else await app.projects.requireProject(key.projectId)
+    if (!valid()) throw new HistoryError(401, "Sign in required")
+    assertPending(key, agentToken)
     const warn = warningFor(entry.key, entry.pending.turnId)
     waiting.delete(key.requestId)
     publish({ type: "resolved", key })

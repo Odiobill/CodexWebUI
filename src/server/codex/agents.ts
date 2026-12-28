@@ -30,10 +30,10 @@ const metadata = z.object({ thread: z.object({
 }) })
 
 type Root = { target: Target; turnId: string; registration: Promise<Registration | null> }
-type Link = { parentId: string; parentTurn: string; token: string; root?: Root; witnessed?: boolean; conflict?: boolean }
+type Link = { label: string; parentId: string; parentTurn: string; token: string; root?: Root; witnessed?: boolean; conflict?: boolean }
 
 function generation(rpc: Rpc) {
-  return { rpc, roots: new Map<string, Root>(), links: new Map<string, Link>(),
+  return { rpc, sequence: 0, roots: new Map<string, Root>(), links: new Map<string, Link>(),
     completed: new Set<string>(), retained: new Map<string, number>(),
     active: new Map<string, Set<string>>(), reads: 0, waiting: new Map<() => void, string>() }
 }
@@ -161,7 +161,7 @@ export function createAgents(app: FastifyInstance) {
         if (existing.parentId !== parentId || existing.parentTurn !== parentTurn) existing.conflict = true
       } else {
         if (g.roots.has(child) || !retain(g, child)) return
-        const link = { parentId, parentTurn, token: randomUUID() }
+        const link = { parentId, parentTurn, label: `Agent ${++g.sequence}`, token: randomUUID() }
         witness(g, link)
         g.links.set(child, link)
       }
@@ -182,7 +182,7 @@ export function createAgents(app: FastifyInstance) {
     }
   }
 
-  async function validate(g: Generation, { path, owner }: NonNullable<ReturnType<typeof chain>>, live: () => boolean) {
+  async function validate(g: Generation, { path, owner }: NonNullable<ReturnType<typeof chain>>, live: () => boolean, onBusy?: () => void) {
     const registration = await owner.registration
     if (!registration) return false
     const { target } = owner
@@ -191,6 +191,7 @@ export function createAgents(app: FastifyInstance) {
     for (const [depth, threadId] of threads.entries()) {
       if (!live()) return false
       if (g.reads >= 8) {
+        onBusy?.()
         overflow()
         return false
       }
@@ -218,13 +219,14 @@ export function createAgents(app: FastifyInstance) {
     return now.path === registration.path && now.inode === registration.inode && now.device === registration.device
   }
 
-  async function verify(rpc: Rpc, threadId: string, turnId: string | null): Promise<AgentOrigin | null> {
+  async function verify(rpc: Rpc, threadId: string, turnId: string | null, onBusy?: () => void): Promise<AgentOrigin | null> {
     const g = state(rpc)
     if (!g) return null
     // A nullable MCP callback belongs only to the unique turn live at arrival.
     const expected = turnId ?? uniqueTurn(g, threadId)
     if (!expected) return null
     if (g.waiting.size >= 128) {
+      onBusy?.()
       overflow()
       return null
     }
@@ -251,7 +253,7 @@ export function createAgents(app: FastifyInstance) {
         const link = path.get(threadId)!
         const live = () => !done && current === g && rpc === app.runtime.current &&
           uniqueTurn(g, threadId) === active && chain(g, threadId)?.owner === owner
-        void validate(g, evidence, live).then(valid => finish(valid && live() ? {
+        void validate(g, evidence, live, onBusy).then(valid => finish(valid && live() ? {
           target: owner.target, rootTurnId: owner.turnId, threadId, turnId: active, depth: path.size,
           parentId: link.parentId, agentToken: link.token,
         } : null), () => finish(null))
@@ -260,5 +262,21 @@ export function createAgents(app: FastifyInstance) {
       check()
     })
   }
-  return { root, observe, verify }
+
+  function source(rpc: Rpc, origin: AgentOrigin) {
+    const g = state(rpc)
+    if (!g || uniqueTurn(g, origin.threadId) !== origin.turnId) return
+    const evidence = chain(g, origin.threadId)
+    const link = evidence?.path.get(origin.threadId)
+    if (!link || link.token !== origin.agentToken || evidence?.owner.target !== origin.target ||
+      evidence.owner.turnId !== origin.rootTurnId) return
+    return { agentToken: link.token, label: link.label, via: evidence.path.get(link.parentId)?.label }
+  }
+
+  function activeTurn(rpc: Rpc, threadId: string) {
+    const g = state(rpc)
+    return g && uniqueTurn(g, threadId)
+  }
+
+  return { root, observe, verify, source, activeTurn }
 }

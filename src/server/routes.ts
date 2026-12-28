@@ -187,11 +187,8 @@ export function installHistory(app: FastifyInstance, db: DatabaseSync, origin: s
     routes.post("/api/answers", async request => {
       const input = answerSchema.safeParse(request.body)
       if (!input.success) throw new HistoryError(400, "Invalid answer")
-      const { key, decision } = input.data
-      app.requests.assertPending(key)
-      await app.projects.requireProject(key.projectId)
-      if (!app.auth.valid(request.session!.id)) throw new HistoryError(401, "Sign in required")
-      await app.requests.answer(key, decision)
+      const { key, decision, agentToken } = input.data
+      await app.requests.answer(key, decision, () => app.auth.valid(request.session!.id), agentToken)
       return { ok: true }
     })
     routes.register(async uploads => {

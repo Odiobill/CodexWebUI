@@ -19,7 +19,7 @@ export const decisionSchema = z.union([
   z.strictObject({ action: z.literal("submit"), values: z.record(name, z.string()) }),
 ])
 export type Decision = z.infer<typeof decisionSchema>
-export const answerSchema = z.strictObject({ key: requestKeySchema, decision: decisionSchema })
+export const answerSchema = z.strictObject({ key: requestKeySchema, decision: decisionSchema, agentToken: id.optional() })
 
 const label = { title: z.string().nullish(), description: z.string().nullish() }
 const options = z.array(z.strictObject({ const: z.string(), title: z.string() })).min(1)
@@ -50,7 +50,10 @@ export const questionsSchema = z.array(z.strictObject({
 
 const approval = { itemId: id, startedAtMs: z.int(), reason: z.string().nullish() }
 const environmentId = z.string().nullish()
-const prompt = requestKeySchema.extend({ turnId: id.nullable(), text: z.string() })
+const prompt = requestKeySchema.extend({
+  turnId: id.nullable(), text: z.string(),
+  source: z.strictObject({ agentToken: id, label: id, via: id.optional(), task: id.optional() }).optional(),
+})
 const base = prompt.extend({ decisions: z.array(z.union([simple, z.literal("submit")])) })
 export const pendingSchema = z.discriminatedUnion("kind", [
   commandViewSchema.safeExtend({ ...prompt.shape, kind: z.literal("command") }),

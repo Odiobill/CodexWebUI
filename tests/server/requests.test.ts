@@ -757,17 +757,213 @@ it.each([0, 1, 2])("returns only native pwd choice %i once", async index => {
   expect(rpc.reply.mock.calls).toEqual([[1, { decision: pwdScope.availableDecisions[index] }]])
 })
 
-it("does not grant a delegated command from an untracked child even after child notifications", () => {
+it("does not grant a delegated command from an untracked child even after child notifications", async () => {
+  vi.useFakeTimers()
   const events = warnings()
   emit({ kind: "notification", method: "thread/started", params: {
     thread: { id: "worker", parentThreadId: threadId, cwd: root },
   } })
   emit({ kind: "notification", method: "turn/started", params: { threadId: "worker", turn: { id: "child-turn" } } })
   ask(command, { ...common, ...pwdScope, threadId: "worker", turnId: "child-turn" })
+  await vi.advanceTimersByTimeAsync(3000)
   expect(app.requests.pending()).toEqual([])
   expect(rpc.reply).not.toHaveBeenCalled()
   expect(rpc.replyError.mock.calls).toEqual([[1, -32602, expect.any(String)]])
   expect(events).toMatchObject([{ notice: { target: null, reason: "unassigned" } }])
   ask(command, { ...common, ...pwdScope }, 2)
   expect(app.requests.pending()).toMatchObject([{ threadId, requestId: 2, kind: "command" }])
+})
+
+function workers(...children: string[]) {
+  app.agents.root(rpc, { projectId, threadId }, "turn")
+  rpc.call.mockImplementation(async (_method, { threadId: id }) => ({ thread: {
+    id, sessionId: "session", cwd: root, parentThreadId: id === threadId ? null : threadId,
+    source: id === threadId ? "appServer" : { subAgent: { thread_spawn: { parent_thread_id: threadId, depth: 1 } } },
+  } }))
+  for (const id of children) {
+    emit({ kind: "notification", method: "item/started", params: {
+      threadId, turnId: "turn", item: { type: "subAgentActivity", kind: "started", agentThreadId: id },
+    } })
+    emit({ kind: "notification", method: "turn/started", params: { threadId: id, turn: turn("worker-turn") } })
+  }
+}
+const delegated = (id: string) => ({ threadId: id, turnId: "worker-turn" })
+const settle = () => new Promise(resolve => setImmediate(resolve))
+
+it("resolves a held child callback before verification and never resurrects it", async () => {
+  workers("first")
+  ask(command, { ...pwd, ...delegated("first") })
+  expect(rpc.replyError).not.toHaveBeenCalled()
+  resolveRequest("first")
+  await settle()
+  expect(app.requests.pending()).toHaveLength(0)
+  expect(rpc.reply.mock.calls).toHaveLength(0)
+  expect(rpc.forget.mock.calls).toEqual([[1]])
+})
+
+it("admits verified siblings under the parent and expires only the matching worker", async () => {
+  workers("first", "second")
+  ask(command, { ...pwd, ...delegated("first") }, 7)
+  ask(command, { ...pwd, ...delegated("second") }, "7")
+  await settle()
+  expect(app.requests.pending()).toMatchObject([7, "7"].map(requestId => ({
+    threadId, projectId, requestId, turnId: "turn", source: { agentToken: expect.any(String), label: expect.any(String) },
+  })))
+  expect(JSON.stringify(app.requests.pending())).not.toContain("worker-turn")
+  completed()
+  resolveRequest("first", "7")
+  expect(app.requests.pending()).toHaveLength(2)
+  resolveRequest("second", "7")
+  expect(app.requests.pending().map(p => p.requestId)).toEqual([7])
+  emit({ kind: "notification", method: "turn/completed", params: { threadId: "first", turn: turn("worker-turn") } })
+  expect(app.requests.pending()).toEqual([])
+})
+
+const answerWorker = async (target: ReturnType<typeof key>, decision: object, agentToken?: string) =>
+  (await app.inject({ method: "POST", url: "/api/answers", headers, payload: { key: target, decision, agentToken } })).statusCode
+
+it("binds reverse sibling answers to the displayed agent and consumes once across devices", async () => {
+  workers("first", "second")
+  ask(command, { ...pwd, ...delegated("first") }, 7)
+  ask(command, { ...pwd, ...delegated("second") }, "7")
+  await settle()
+  const a = key(7), b = key("7")
+  const [first, second] = app.requests.pending().map(p => p.source!.agentToken)
+  expect(first).not.toBe(second)
+  expect(await answerWorker(a, approve)).toBe(409)
+  expect(await answerWorker(a, approve, second)).toBe(409)
+  expect(await answerWorker({ ...a, threadId: "other" }, approve, first)).toBe(409)
+  expect(rpc.reply).not.toHaveBeenCalled()
+  vi.mocked(app.turns.target).mockReturnValue(undefined)
+  vi.mocked(app.turns.active).mockReturnValue("new-turn")
+  const cancel = () => answerWorker(b, { action: "command", index: 2 }, second)
+  expect((await Promise.all([cancel(), cancel()])).sort()).toEqual([200, 409])
+  expect(await cancel()).toBe(409)
+  expect(await answerWorker(a, { action: "command", index: 1, confirmed: true }, first)).toBe(200)
+  expect(rpc.reply.mock.calls).toEqual([["7", { decision: "cancel" }], [7, { decision: pwdScope.availableDecisions[1] }]])
+})
+
+it("applies native response validation to every delegated form", async () => {
+  workers("first")
+  const worker = delegated("first")
+  const permissions = { network: { enabled: true } }
+  ask("item/fileChange/requestApproval", { ...common, ...worker }, 1)
+  ask("item/permissions/requestApproval", { ...common, ...worker, permissions, cwd: root }, 2)
+  ask(mcp, { ...form, ...worker, turnId: null }, 3)
+  ask(input, { ...question, ...worker }, 4)
+  await settle()
+  expect(app.requests.pending()).toHaveLength(4)
+  const token = app.requests.pending()[0].source!.agentToken
+  expect(await answerWorker(key(1), { action: "acceptForSession" }, token)).toBe(200)
+  expect(await answerWorker(key(2), { action: "turn" }, token)).toBe(200)
+  expect(await answerWorker(key(3), { action: "accept", values: {} }, token)).toBe(400)
+  expect(await answerWorker(key(3), { action: "accept", values: { consent: true } }, token)).toBe(200)
+  expect(await answerWorker(key(4), { action: "submit", values: { q: "yes" } }, token)).toBe(200)
+  expect(rpc.reply.mock.calls).toEqual([[1, { decision: "acceptForSession" }], [2, { permissions, scope: "turn" }],
+    [3, { action: "accept", content: { consent: true } }], [4, { answers: { q: { answers: ["yes"] } } }]])
+})
+
+it.each(["session", "resolved", "registration", "completion", "exit"])("rechecks %s during delegated dispatch", async reason => {
+  workers("first")
+  ask(command, { ...pwd, ...delegated("first") })
+  await settle()
+  const read = Promise.withResolvers<unknown>()
+  const started = Promise.withResolvers<void>()
+  const metadata = rpc.call.getMockImplementation()!
+  rpc.call.mockImplementationOnce(() => { started.resolve(); return read.promise })
+  const status = answerWorker(key(), approve, app.requests.pending()[0].source!.agentToken)
+  await Promise.race([started.promise, status])
+  if (reason === "session") db.exec("DELETE FROM sessions")
+  if (reason === "registration") vi.spyOn(app.projects, "requireRegistration").mockRejectedValue(new Error())
+  if (reason === "resolved") resolveRequest("first")
+  if (reason === "exit") emit({ kind: "exit" })
+  if (reason === "completion") emit({ kind: "notification", method: "turn/completed",
+    params: { threadId: "first", turn: turn("worker-turn") } })
+  read.resolve(metadata("thread/read", { threadId }))
+  expect(await status).toBe(reason === "session" ? 401 : 409)
+  expect(rpc.reply).not.toHaveBeenCalled()
+  if (reason !== "session") expect(app.requests.pending()).toHaveLength(0)
+})
+
+it.each(["first", "second"])("quarantines a duplicate typed ID during child admission from %s", async id => {
+  workers("first", "second")
+  ask(command, { ...pwd, ...delegated("first") }, 7)
+  ask(command, { ...pwd, ...delegated(id) }, 7)
+  await settle()
+  expect(app.requests.pending()).toEqual([])
+  expect(rpc.replyError.mock.calls).toEqual([[7, -32602, expect.any(String)]])
+})
+
+it("retires a nullable MCP callback during admission only on its pinned turn completion", async () => {
+  workers("first")
+  ask(mcp, { ...form, threadId: "first", turnId: null })
+  const finish = (id: string) => emit({ kind: "notification", method: "turn/completed",
+    params: { threadId: "first", turn: turn(id) } })
+  finish("stale")
+  expect(rpc.forget).not.toHaveBeenCalled()
+  finish("worker-turn")
+  await settle()
+  expect(rpc.forget).toHaveBeenCalledWith(1)
+  expect(rpc.replyError).not.toHaveBeenCalled()
+  expect(app.requests.pending()).toEqual([])
+})
+
+it("rejects ambiguous nullable MCP callbacks and expired verification without routing details", async () => {
+  const events = warnings()
+  workers("first")
+  emit({ kind: "notification", method: "turn/started", params: { threadId: "first", turn: turn("extra") } })
+  ask(mcp, { ...form, threadId: "first", turnId: null })
+  await settle()
+  expect(app.requests.pending()).toEqual([])
+  expect(rpc.replyError).toHaveBeenCalledOnce()
+  expect(events).toMatchObject([{ notice: { target: null, reason: "unassigned" } }])
+})
+
+it("retains a verified pending answer when metadata read capacity is exhausted", async () => {
+  workers("first")
+  ask(command, { ...pwd, ...delegated("first") })
+  await settle()
+  const original = key()
+  const token = app.requests.pending()[0].source!.agentToken
+  const pause = Promise.withResolvers<unknown>()
+  rpc.call.mockReturnValue(pause.promise)
+  const checks = Array.from({ length: 8 }, () => app.agents.verify(rpc, "first", "worker-turn"))
+  await settle()
+  expect(await answerWorker(original, approve, token)).toBe(503)
+  expect(key()).toEqual(original)
+  expect(rpc.replyError).not.toHaveBeenCalled()
+  pause.resolve(null)
+  await Promise.all(checks)
+})
+
+it("explains rejected worker menus and unknown shapes only under a verified parent", async () => {
+  const events = warnings()
+  workers("first")
+  const details = { ...common, ...delegated("first"), command: "private-sentinel" }
+  ask(command, details, 1)
+  ask(command, { ...details, availableDecisions: null }, 2)
+  ask(command, { ...details, availableDecisions: [] }, 3)
+  ask(command, { ...details, availableDecisions: ["future"] }, 4)
+  ask(command, { ...details, kind: "writeStdin" }, 5)
+  ask("future", details, 6)
+  ask("item/fileChange/requestApproval", { ...details, grantRoot: 42 }, 7)
+  await settle()
+  expect(app.requests.pending()).toEqual([])
+  expect(rpc.replyError.mock.calls.map(([, code]) => code)).toEqual(Array(7).fill(-32601))
+  expect(events.map(e => e.notice.reason)).toEqual(["missingChoices", "missingChoices", "missingChoices",
+    "invalidChoices", "terminalInput", "unsupportedRequest", "unsupportedRequest"])
+  expect(events.every(e => e.notice.target?.threadId === threadId)).toBe(true)
+  expect(JSON.stringify(events)).not.toContain("private-sentinel")
+})
+
+it("never retries an uncertain delegated answer", async () => {
+  workers("first")
+  ask(command, { ...pwd, ...delegated("first") })
+  await settle()
+  const original = key()
+  const token = app.requests.pending()[0].source!.agentToken
+  rpc.reply.mockRejectedValueOnce(new Error("private-sentinel"))
+  expect(await answerWorker(original, approve, token)).toBe(503)
+  expect(await answerWorker(original, approve, token)).toBe(409)
+  expect(rpc.reply).toHaveBeenCalledOnce()
 })

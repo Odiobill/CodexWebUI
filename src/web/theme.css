@@ -323,3 +323,15 @@ footer .warning { margin: 0 0 12px }
   .settings-content { padding: 12px 20px 24px }
   .settings nav button { min-height: 52px; border-bottom: 1px solid var(--edge) }
 }
+
+.md-table { margin-bottom: 16px; max-width: 100%; min-width: 0 }
+.md-table .row { color: var(--sub); margin-bottom: 4px }
+.table-scroll { max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain; border: 1px solid var(--line); border-radius: 9px }
+.table-scroll:focus-visible { outline: 2px solid var(--a); outline-offset: 2px }
+.table-scroll table { border-collapse: collapse; min-width: 100%; text-align: left; font-size: .94em }
+.table-scroll :is(th, td) { min-width: 7rem; max-width: min(27rem, 70vw); vertical-align: top; padding: 9px 12px; overflow-wrap: anywhere }
+.table-scroll th { background: var(--fog); font-weight: 620 }
+.table-scroll :is(th, td) + :is(th, td) { border-left: 1px solid var(--edge) }
+.table-scroll td { border-top: 1px solid var(--edge) }
+.chat .task-list-item { list-style: none }
+.chat .task-list-item input { accent-color: var(--act); margin-left: -1.35em }

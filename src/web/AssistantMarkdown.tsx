@@ -1,0 +1,85 @@
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from "react"
+import Markdown, { type Components } from "react-markdown"
+import remarkGfm from "remark-gfm"
+import { Check, Copy, Terminal } from "lucide-react"
+
+const source = createContext("")
+const plugins = [remarkGfm]
+export function tableSource(text: string, start: number, end: number) {
+  return text.slice(start, end)
+}
+
+const MarkdownTable: NonNullable<Components["table"]> = ({ node, children }) => {
+  const text = useContext(source)
+  const region = useRef<HTMLDivElement>(null)
+  const [more, setMore] = useState(false)
+  const start = node?.position?.start.offset
+  const end = node?.position?.end.offset
+  useLayoutEffect(() => {
+    const el = region.current!
+    const update = () => setMore(el.scrollWidth > el.scrollLeft + el.clientWidth + 1)
+    update()
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(update) : null
+    observer?.observe(el)
+    if (el.firstElementChild) observer?.observe(el.firstElementChild)
+    el.addEventListener("scroll", update, { passive: true })
+    return () => { observer?.disconnect(); el.removeEventListener("scroll", update) }
+  }, [text])
+  return <div className="md-table">
+    <div className="row">
+      <small className="fill">{more && "Scroll for more →"}</small>
+      {start != null && end != null && <CopyButton label="Copy table" text={tableSource(text, start, end)} />}
+    </div>
+    <div ref={region} className="table-scroll" role="region" aria-label="Scrollable table" tabIndex={0}>
+      <table>{children}</table>
+    </div>
+  </div>
+}
+
+export function CopyButton({ label, text }: { label: string; text: string }) {
+  const [status, setStatus] = useState("")
+  useEffect(() => {
+    if (!status) return
+    const timer = window.setTimeout(() => setStatus(""), 2000)
+    return () => window.clearTimeout(timer)
+  }, [status])
+  async function copy() {
+    try { await navigator.clipboard.writeText(text); setStatus("Copied") }
+    catch { setStatus("Copy failed") }
+  }
+  return <button type="button" className="copy" aria-label={label} title={label} onClick={copy}>
+    {status === "Copied" ? <Check size={15} /> : <Copy size={15} />}
+    <span aria-live="polite">{status || label}</span>
+  </button>
+}
+
+const components: Components = {
+  table: MarkdownTable,
+  img: () => null,
+  a: ({ href, children }) => href ? <a href={href} target="_blank" rel="noopener noreferrer">{children}</a> : <>{children}</>,
+  pre: ({ node, children }) => {
+    const code = node?.children[0]
+    const value = code?.type === "element" && code.children[0]
+    const language = code?.type === "element" && String(code.properties.className ?? "").replace(/^language-/, "")
+    return <div className="term">
+      <div className="row"><Terminal size={15} /><span className="fill cut">{language || "Code"}</span>
+        <CopyButton text={value && value.type === "text" ? value.value : ""} label="Copy code" /></div>
+      <pre>{children}</pre>
+    </div>
+  },
+}
+
+function safeUrl(url: string, attribute: string) {
+  if (attribute !== "href" || !/^https?:\/\/[^/?#\\]/i.test(url) ||
+    /[\\\s\u0000-\u001f\u007f]|%(?![\da-f]{2})/i.test(url)) return ""
+  try {
+    const parsed = new URL(url)
+    return parsed.hostname && !parsed.username && !parsed.password ? url : ""
+  } catch { return "" }
+}
+
+export function AssistantMarkdown({ text }: { text: string }) {
+  return <source.Provider value={text}>
+    <Markdown skipHtml components={components} remarkPlugins={plugins} urlTransform={safeUrl}>{text}</Markdown>
+  </source.Provider>
+}

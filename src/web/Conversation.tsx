@@ -1,6 +1,6 @@
 import { Component, memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react"
-import Markdown, { type Components } from "react-markdown"
-import { Check, Copy, LoaderCircle, Terminal } from "lucide-react"
+import { AssistantMarkdown, CopyButton } from "./AssistantMarkdown"
+import { LoaderCircle, Terminal } from "lucide-react"
 import { imageBytes, type Item, type Target } from "../shared/api"
 import { sameTarget, unreadTurnId, type LiveTurn, type Snapshot } from "../shared/events"
 import type { Notice } from "../shared/notices"
@@ -11,38 +11,6 @@ import { RequestForm, type RequestProps } from "./RequestForm"
 import type { Workspace } from "./workspace"
 
 export type ConversationProps = { target: Target; workspace: Workspace; covered?: boolean }
-
-function CopyButton({ label, text }: { label: string; text: string }) {
-  const [status, setStatus] = useState("")
-  useEffect(() => {
-    if (!status) return
-    const timer = window.setTimeout(() => setStatus(""), 2000)
-    return () => window.clearTimeout(timer)
-  }, [status])
-  async function copy() {
-    try { await navigator.clipboard.writeText(text); setStatus("Copied") }
-    catch { setStatus("Copy failed") }
-  }
-  return <button type="button" className="copy" aria-label={label} title={label} onClick={copy}>
-    {status === "Copied" ? <Check size={15} /> : <Copy size={15} />}
-    <span aria-live="polite">{status || label}</span>
-  </button>
-}
-
-const components: Components = {
-  img: () => null,
-  a: ({ href, children }) => href ? <a href={href} target="_blank" rel="noopener noreferrer">{children}</a> : <>{children}</>,
-  pre: ({ node, children }) => {
-    const code = node?.children[0]
-    const value = code?.type === "element" && code.children[0]
-    const language = code?.type === "element" && String(code.properties.className ?? "").replace(/^language-/, "")
-    return <div className="term">
-      <div className="row"><Terminal size={15} /><span className="fill cut">{language || "Code"}</span>
-        <CopyButton text={value && value.type === "text" ? value.value : ""} label="Copy code" /></div>
-      <pre>{children}</pre>
-    </div>
-  },
-}
 
 function activityLabel(value: string) {
   if (value === "commandExecution") return "Command"
@@ -65,8 +33,7 @@ const TranscriptItem = memo(function TranscriptItem({ item }: { item: Item }) {
     {item.images?.map((url, i) => <HistoryImage key={i} url={url} />)}
     {item.text}
   </div>
-  if (item.type === "agentMessage") return <Markdown skipHtml components={components}
-    urlTransform={(url, attr) => attr === "href" && /^https?:\/\//i.test(url) ? url : ""}>{item.text}</Markdown>
+  if (item.type === "agentMessage") return <AssistantMarkdown text={item.text} />
   const description = <>{item.text || activityLabel(item.type)}{item.status && " · " + activityLabel(item.status)}
     {item.exitCode != null && " · Exit " + item.exitCode}</>
   return item.output ? <details className="activity">

@@ -50,6 +50,19 @@ const migrations = [
       PRIMARY KEY (projectId, threadId)
     );
   `,
+  `
+    CREATE TABLE reviewer_choices (
+      projectId TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      threadId TEXT NOT NULL, choice TEXT CHECK (choice IN ('user','auto_review')),
+      revision INTEGER NOT NULL CHECK (revision > 0),
+      PRIMARY KEY (projectId,threadId)
+    );
+    CREATE TRIGGER invalidate_reviewers AFTER UPDATE OF device,inode,path ON projects
+    WHEN OLD.device <> NEW.device OR OLD.inode <> NEW.inode OR OLD.path <> NEW.path
+    BEGIN
+      UPDATE reviewer_choices SET choice=NULL,revision=revision+1 WHERE projectId=NEW.id;
+    END;
+  `,
 ]
 
 function migrate(db: DatabaseSync) {

@@ -307,6 +307,7 @@ export function createLive(app: FastifyInstance, db: DatabaseSync, origin: strin
         for (const { event } of buffer) {
           if (event.seq > start.seq) result = applyEnvelope(result, event)
         }
+        if (result.target) result.reviewer = app.turns.reviewer(result.target)
         result.unread = snapshotSchema.shape.unread.parse(markers.all())
         result.summaries = result.summaries.map(summary => {
           const marker = unreadTurnId(result, summary)

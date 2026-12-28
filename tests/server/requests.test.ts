@@ -756,3 +756,18 @@ it.each([0, 1, 2])("returns only native pwd choice %i once", async index => {
   expect(await post(pick, k)).toBe(409)
   expect(rpc.reply.mock.calls).toEqual([[1, { decision: pwdScope.availableDecisions[index] }]])
 })
+
+it("does not grant a delegated command from an untracked child even after child notifications", () => {
+  const events = warnings()
+  emit({ kind: "notification", method: "thread/started", params: {
+    thread: { id: "worker", parentThreadId: threadId, cwd: root },
+  } })
+  emit({ kind: "notification", method: "turn/started", params: { threadId: "worker", turn: { id: "child-turn" } } })
+  ask(command, { ...common, ...pwdScope, threadId: "worker", turnId: "child-turn" })
+  expect(app.requests.pending()).toEqual([])
+  expect(rpc.reply).not.toHaveBeenCalled()
+  expect(rpc.replyError.mock.calls).toEqual([[1, -32602, expect.any(String)]])
+  expect(events).toMatchObject([{ notice: { target: null, reason: "unassigned" } }])
+  ask(command, { ...common, ...pwdScope }, 2)
+  expect(app.requests.pending()).toMatchObject([{ threadId, requestId: 2, kind: "command" }])
+})

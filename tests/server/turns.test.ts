@@ -278,3 +278,45 @@ it("frees outstanding capacity after removal without replaying abandoned operati
   expect((await post(send())).json().state).toBe("accepted")
   expect(count("turn/start")).toBe(1)
 })
+
+it("fences stale normal sends after a reviewer round trip and preserves steering", async () => {
+  const change = (choice: string | null, revision: number) => post({ projectId, threadId: "t", choice, revision }, "/api/reviewer")
+  expect((await change("auto_review", 0)).json()).toMatchObject({ choice: "auto_review", revision: 1 })
+  expect((await change("user", 0)).statusCode).toBe(409)
+  expect((await change("user", 1)).json()).toMatchObject({ choice: "user", revision: 2 })
+  for (const reviewerRevision of [undefined, 0, 1]) {
+    expect((await post({ ...send("t"), reviewerRevision })).statusCode).toBe(409)
+  }
+  expect(count("turn/start")).toBe(0)
+  expect(count("thread/resume")).toBe(0)
+  const input = { ...send("t"), reviewerRevision: 2 }
+  expect((await post(input)).json().state).toBe("accepted")
+  expect(calls.find(([m]) => m === "turn/start")?.[1]).toEqual({
+    threadId: "t", input: [{type:"text",text:input.text}], clientUserMessageId: input.opId, approvalsReviewer: "user",
+  })
+  expect((await change("auto_review", 2)).statusCode).toBe(200)
+  expect((await post({ ...send("t"), expectedTurnId: "turn-t" })).json().state).toBe("accepted")
+  expect(calls.find(([m]) => m === "turn/steer")?.[1]).not.toHaveProperty("approvalsReviewer")
+  expect((await post({ ...send("t"), expectedTurnId: "turn-t", reviewerRevision: 3 })).statusCode).toBe(400)
+  expect((await change(null, 3)).json()).toMatchObject({ choice: null, revision: 4 })
+})
+
+it("applies a draft reviewer only to normal turns, including known empty retries", async () => {
+  failure = "reject"
+  const first = { ...send(), draftReviewer: "auto_review" }
+  expect((await post(first)).json()).toMatchObject({ state: "rejected", threadId: "created" })
+  expect(calls[0]).toEqual(["thread/start", {cwd:root}])
+  expect((await post({...send("created"), draftReviewer:"user"})).statusCode).toBe(400)
+  failure = null
+  expect((await post({...send("created"), reviewerRevision:1})).json().state).toBe("accepted")
+  expect(calls.filter(([m]) => m === "turn/start").map(([,p]) => p.approvalsReviewer)).toEqual(["auto_review","auto_review"])
+  expect(count("thread/start")).toBe(1)
+})
+
+it("omits inherited reviewer and accepts only known routing overrides", async () => {
+  expect((await post({...send(), draftReviewer:"never"})).statusCode).toBe(400)
+  await post(send("t"))
+  expect(calls.find(([m]) => m === "turn/start")?.[1]).not.toHaveProperty("approvalsReviewer")
+  emit({kind:"notification", method:"thread/settings/updated", params:{threadId:"t",threadSettings:{approvalsReviewer:"user"}}})
+  expect((await app.live.snapshot({projectId,threadId:"t"})).reviewer).toMatchObject({choice:null,revision:0,observed:"user"})
+})

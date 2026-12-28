@@ -1,3 +1,4 @@
+import { reviewerSchema } from "./reviewer.js"
 import { z } from "zod"
 
 export function pageSchema<T extends z.ZodType>(item: T) {
@@ -107,10 +108,14 @@ export const sendFieldsSchema = z.strictObject({
   expectedTurnId: z.string().min(1).optional(),
   text: z.string(),
   choice: choiceSchema.optional(),
+  draftReviewer: reviewerSchema.optional(),
+  reviewerRevision: z.int().nonnegative().optional(),
 })
 export const sendSchema = sendFieldsSchema.extend({
   images: z.array(imageInputSchema).min(1).max(imageLimit).optional(),
 }).refine(value => (!value.expectedTurnId || !!value.threadId) &&
+  (value.draftReviewer === undefined || !value.threadId) &&
+  (value.reviewerRevision === undefined || (!!value.threadId && !value.expectedTurnId)) &&
   (!!value.text.trim() || !!(value.threadId && value.images)))
 export type Send = z.infer<typeof sendSchema>
 

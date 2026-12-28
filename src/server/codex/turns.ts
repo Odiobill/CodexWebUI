@@ -1,3 +1,6 @@
+import { createReviewers } from "../reviewers.js"
+import { observedReviewer, settingsUpdate, type Observation } from "./reviewer.js"
+import type { Preference, ReviewerState } from "../../shared/reviewer.js"
 import type { DatabaseSync } from "node:sqlite"
 import type { FastifyInstance } from "fastify"
 import { z } from "zod"
@@ -8,12 +11,12 @@ import { createPredictions } from "./predictions.js"
 import type { Rpc } from "./transport.js"
 
 const id = z.string().min(1)
-const started = z.object({ thread: z.object({ id, cwd: z.string() }) })
+const started = z.object({ approvalsReviewer: z.unknown().optional(), thread: z.object({ id, cwd: z.string() }) })
 const turn = z.object({ id, status: z.string().optional() })
 const turnEvent = z.object({ threadId: id, turn })
 type Start = { startId: string; confirmedTurnId?: string }
 type Work = Target & {
-  rpc: Rpc; imageSize: number; turnId?: string; approval?: Start
+  observation?: Observation; rpc: Rpc; imageSize: number; turnId?: string; approval?: Start
   completed?: Map<string, z.infer<typeof turn>>
 }
 
@@ -28,7 +31,7 @@ const modelPage = z.object({
   nextCursor: id.nullish(),
 })
 
-type NativeSettings = { model?: string | null; reasoningEffort?: string | null }
+type NativeSettings = { approvalsReviewer?: unknown; model?: string | null; reasoningEffort?: string | null }
 
 async function catalog(rpc: Rpc, cwd?: string, thread?: NativeSettings, saved?: Choice): Promise<ModelOptions> {
   const models: ModelOptions["models"] = []
@@ -83,6 +86,33 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
   const upsert = db.prepare(`INSERT INTO choices VALUES (?, ?, ?, ?)
     ON CONFLICT(projectId, threadId) DO UPDATE SET model=excluded.model, effort=excluded.effort`)
   const work = new Map<string, Work>()
+  const preferences = createReviewers(db)
+  function reviewer(target: Target): ReviewerState {
+    const current = work.get(target.threadId)
+    const observed = current && current.projectId === target.projectId && current.rpc === app.runtime.current
+      ? current.observation : undefined
+    return { ...preferences.get(target), ...observed ?? observedReviewer(null) }
+  }
+  function announce(target: Target) {
+    const value = reviewer(target)
+    app.live.publish({ type: "reviewer", target: { projectId: target.projectId, threadId: target.threadId }, value })
+    return value
+  }
+  async function setReviewer(target: Target, input: Preference, valid: () => boolean) {
+    const rpc = app.runtime.current
+    if (!rpc) throw new HistoryError(503, "Codex is offline.")
+    const registration = await app.projects.requireRegistration(target.projectId)
+    if (operations.retryEmpty(target)) await app.history.checkStarted(target, rpc, registration)
+    else await app.history.check(target, rpc, registration)
+    verify(rpc)
+    if (!valid()) throw new HistoryError(401, "Session expired")
+    const availability = reviewer(target).availability
+    if (input.choice && (availability === "unsupported" || availability === "restricted")) {
+      throw new HistoryError(409, "Reviewer selection is unavailable.")
+    }
+    preferences.set(target, input.revision, input.choice)
+    return announce(target)
+  }
   const locks = new Set<string>()
   const projects = new Map<string, string>()
 
@@ -131,6 +161,7 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
     if (work.get(current.threadId) !== current) return
     work.delete(current.threadId)
     app.requests.release(current.rpc, current.threadId)
+    if (current.rpc === app.runtime.current && current.observation) announce(current)
     if (app.runtime.current === current.rpc) {
       if (status === "completed" && current.turnId) {
         const { threadId, projectId } = current
@@ -170,6 +201,15 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
       for (const [key, value] of work) if (value.rpc === rpc) work.delete(key)
       return
     }
+    if (frame.kind === "notification" && rpc === app.runtime.current && frame.method === "thread/settings/updated") {
+      const data = settingsUpdate.safeParse(frame.params).data
+      const current = data && work.get(data.threadId)
+      if (current?.rpc === rpc && data) {
+        current.observation = observedReviewer(data.threadSettings.approvalsReviewer)
+        announce(current)
+      }
+      return
+    }
     if (frame.kind !== "notification" || rpc !== app.runtime.current ||
       (frame.method !== "turn/completed" && frame.method !== "turn/started")) return
     const event = turnEvent.safeParse(frame.params)
@@ -202,6 +242,8 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
     if (!rpc) throw new HistoryError(503, "Codex is offline", true)
     projects.set(opId, projectId)
     let threadId = input.threadId
+    let revision = input.reviewerRevision ?? 0
+    let initialReviewer: unknown
     let locked = false
     let current: Work | undefined
     let steering: Work | undefined
@@ -221,7 +263,9 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
         phase = "create"
         operations.save(opId, phase, "pending")
         sent = true
-        const { thread } = started.parse(await rpc.call("thread/start", { cwd: project.path }))
+        const created = started.parse(await rpc.call("thread/start", { cwd: project.path }))
+        const { thread } = created
+        initialReviewer = created.approvalsReviewer
         threadId = thread.id
         sent = false
         operations.save(opId, phase, "pending", threadId)
@@ -247,6 +291,13 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
         return operations.save(opId, phase, "accepted", threadId, response.turnId)
       }
       if (work.has(threadId)) throw stale()
+      if (input.threadId) preferences.check(target, revision)
+      else {
+        phase = "start"
+        await app.projects.requireProject(projectId)
+        verify(rpc)
+        if (input.draftReviewer) revision = preferences.set(target, 0, input.draftReviewer).revision
+      }
       predictions.cancel(threadId)
       let native: NativeSettings | undefined
       if (input.threadId) {
@@ -259,8 +310,9 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
         }
       }
       verify(rpc)
-      current = { ...target, rpc, imageSize }
+      current = { ...target, rpc, imageSize, observation: observedReviewer(native?.approvalsReviewer ?? initialReviewer) }
       work.set(threadId, current)
+      if (current.observation?.availability !== "unknown" || revision) announce(target)
       let override = choice
       let fallback = false
       if (!choice) {
@@ -275,12 +327,17 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
       await app.projects.requireProject(projectId)
       verify(rpc)
       phase = "start"
+      const routing = preferences.check(target, revision)
+      if (routing.choice && current.observation?.availability === "unsupported") {
+        throw new HistoryError(409, "Reviewer unavailable. Check your selection.")
+      }
       if (choice) remember(target, choice)
       if (fallback && override) app.live.publish({ type: "choice", target, choice: override, fallback })
       operations.save(opId, phase, "pending", threadId)
       sent = true
       current.approval = { startId: opId }
-      const result = await rpc.call("turn/start", { ...params, ...override })
+      const result = await rpc.call("turn/start", { ...params, ...override,
+        ...(routing.choice && { approvalsReviewer: routing.choice }) })
       const response = z.object({ turn }).parse(result).turn
       current.turnId = response.id
       confirm(current, response)
@@ -359,7 +416,7 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
   }
 
   return {
-    submit, stop, lookup, choices, choose,
+    submit, stop, lookup, choices, choose, reviewer, setReviewer,
     active: (threadId: string) => work.get(threadId)?.turnId,
     approvalStart(threadId: string): Start | undefined {
       const current = work.get(threadId)

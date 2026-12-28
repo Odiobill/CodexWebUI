@@ -391,12 +391,13 @@ export function createHistory(current: () => Rpc | null, requireRegistration: (i
           reserved.delete(threadId)
           await recheck(project)
         }
-        const { thread: resumed } = await call(rpc, "thread/resume", { threadId, excludeTurns: true }, metadata)
+        const { thread: resumed, approvalsReviewer } = await call(rpc, "thread/resume", { threadId, excludeTurns: true },
+          metadata.extend({ approvalsReviewer: z.unknown().optional() }))
         await recheck(project)
         if (resumed.id !== threadId || !belongs(resumed, project.path)) throw unknown()
         if (resumed.status.type === "active") throw new HistoryError(409, "Thread has active work")
         reserved.set(threadId, "held")
-        return candidate
+        return { ...candidate, approvalsReviewer }
       })
     },
 

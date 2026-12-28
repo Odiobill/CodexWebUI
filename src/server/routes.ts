@@ -1,3 +1,5 @@
+import { preferenceSchema } from "../shared/reviewer.js"
+import { targetSchema } from "../shared/api.js"
 import type { DatabaseSync } from "node:sqlite"
 import { createNames } from "./codex/names.js"
 import { renameInput } from "../shared/names.js"
@@ -88,6 +90,12 @@ export function installHistory(app: FastifyInstance, db: DatabaseSync, origin: s
         return reply.code(error.statusCode).send({ code: "project", message: error.message, retryable: false })
       }
       throw error
+    })
+    routes.post("/api/reviewer", async request => {
+      const input = targetSchema.extend(preferenceSchema.shape).safeParse(request.body)
+      if (!input.success) throw new HistoryError(400, "Invalid reviewer choice")
+      const { projectId, threadId, ...preference } = input.data
+      return turns.setReviewer({ projectId, threadId }, preference, () => app.auth.valid(request.session!.id))
     })
     routes.post("/api/threads/rename", async request => {
       const input = renameInput.safeParse(request.body)

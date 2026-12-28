@@ -1,3 +1,4 @@
+import { reviewerState } from "./reviewer.js"
 import { nameState } from "./names.js"
 import { z } from "zod"
 import { appendNotice, noticeSchema } from "./notices.js"
@@ -92,6 +93,7 @@ export const changeSchema = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("noticeDismissed"), id: z.uuid() }),
   z.strictObject({ type: z.literal("name"), value: nameState }),
   z.strictObject({ type: z.literal("resyncNames") }),
+  z.strictObject({ type: z.literal("reviewer"), target, value: reviewerState }),
   choiceChange,
   prediction.extend({ type: z.literal("prediction") }),
   z.strictObject({ type: z.literal("runtime"), runtime: runtimeSchema }),
@@ -106,6 +108,7 @@ export type Change = z.infer<typeof changeSchema>
 export const envelopeSchema = z.strictObject({ ...cursor, change: changeSchema })
 export type Envelope = z.infer<typeof envelopeSchema>
 export const snapshotSchema = z.strictObject({
+  reviewer: reviewerState.optional(),
   selectedName: nameState.optional(),
   unresolved: z.array(receiptSchema).optional(),
   choiceChange: choiceChange.optional(), prediction: prediction.optional(),
@@ -179,6 +182,9 @@ function applyChange(state: Snapshot, change: Change): Snapshot {
     case "name":
       return { ...state, selectedName: sameTarget(state.target, change.value) ? change.value : state.selectedName,
         summaries: state.summaries.map(row => sameTarget(row, change.value) ? { ...row, title: change.value.title } : row) }
+    case "reviewer":
+      return sameTarget(state.target, change.target) && (state.reviewer?.revision ?? 0) <= change.value.revision
+        ? { ...state, reviewer: change.value } : state
     case "choice":
       return sameTarget(state.target, change.target) ? { ...state, choiceChange: change } : state
     case "prediction": {
@@ -188,14 +194,14 @@ function applyChange(state: Snapshot, change: Change): Snapshot {
         ? { ...state, prediction: { target, sourceTurnId, text } } : state
     }
     case "runtime":
-      return { ...state, runtime: change.runtime, selectedName: undefined, prediction: undefined }
+      return { ...state, runtime: change.runtime, reviewer: undefined, selectedName: undefined, prediction: undefined }
     case "projects": {
       const registered = (t: Target) => change.projects.some(p => p.id === t.projectId)
       const selected = !state.target || registered(state.target)
       return { ...state, projects: change.projects, summaries: state.summaries.filter(registered),
         unread: state.unread.filter(registered),
         partials: state.partials.filter(registered), notices: state.notices.filter(n => !n.target || registered(n.target)),
-        selectedName: selected ? state.selectedName : undefined, target: selected ? state.target : null, turns: selected ? state.turns : { items: [], next: null } }
+        reviewer: selected ? state.reviewer : undefined, selectedName: selected ? state.selectedName : undefined, target: selected ? state.target : null, turns: selected ? state.turns : { items: [], next: null } }
     }
     case "unsupported":
       return { ...state, notices: appendNotice(state.notices, change.notice, change.summaryId) }

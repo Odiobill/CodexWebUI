@@ -28,7 +28,7 @@ const registrationSchema = projectSchema.omit({ available: true }).extend({
   device: z.string(),
   inode: z.string(),
 })
-type Registration = z.infer<typeof registrationSchema>
+export type Registration = z.infer<typeof registrationSchema>
 
 interface Pending {
   session: string

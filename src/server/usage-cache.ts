@@ -19,6 +19,7 @@ const delays = [15000, 30000, 60000, 120000, 300000]
 type Flight = {
   reply: PromiseWithResolvers<UsageView>
   timer: ReturnType<typeof setTimeout>
+  reconcile?: boolean
   expired: boolean
   changes: { raw: z.infer<typeof eventPatch>; at: number }[]
 }
@@ -155,20 +156,23 @@ export function createUsageCache(app: FastifyInstance, now = Date.now) {
       } finally {
         outstanding.set(rpc, (outstanding.get(rpc) ?? 1) - 1)
         clearTimeout(pending.timer)
+        const recover = flight === pending && rpc === app.runtime.current && pending.reconcile
         if (flight === pending) flight = undefined
         reply.resolve(current())
+        if (recover) reconcileLater()
       }
     })()
     return reply.promise
   }
 
   function reconcileLater() {
-    if (recovery || flight?.expired) return
+    if (flight) { flight.reconcile = true; return }
+    if (recovery) return
     const delay = Math.max(lastAttempt + 5000, lastAmbiguous + 15000, retryAt ?? 0) - now()
     if (delay > 0) {
       recovery = setTimeout(() => {
         recovery = undefined
-        if (!flight) reconcileLater()
+        reconcileLater()
       }, delay)
       recovery.unref?.()
       return

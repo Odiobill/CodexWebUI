@@ -193,3 +193,19 @@ it("expires an omitted meter independently of partial reads", async () => {
   tick(100000)
   expect(cache.current().usage?.meters.map(m => m.id)).toEqual(["codex"])
 })
+
+it("retains ambiguity until a slow active read settles", async () => {
+  vi.useFakeTimers()
+  const { cache, emit, tick, call } = setup()
+  const gate = Promise.withResolvers<unknown>()
+  call.mockReturnValueOnce(gate.promise)
+  const pending = cache.read("connect")
+  emit("account/rateLimits/updated")
+  tick(6000)
+  await vi.advanceTimersByTimeAsync(6000)
+  expect(call).toHaveBeenCalledTimes(1)
+  gate.resolve(sample())
+  await pending
+  await vi.advanceTimersByTimeAsync(0)
+  expect(call).toHaveBeenCalledTimes(2)
+})

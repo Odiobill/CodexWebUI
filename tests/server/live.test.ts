@@ -759,3 +759,162 @@ it("drops a prior child’s pending inventory and About version on replacement",
   expect(await pending).toEqual({ status: "failed", rows: [] })
   expect(await about()).toBeNull()
 })
+
+function delegate() {
+  const call = child.call.bind(child)
+  vi.spyOn(child, "call").mockImplementation(async (method, params) => {
+    if (method !== "thread/read") return call(method, params)
+    const { threadId: id } = params as { threadId: string }
+    const parent = id === "leaf" ? "branch" : id === "branch" ? a.threadId : null
+    return { thread: { id, sessionId: "shared", cwd: root, parentThreadId: parent,
+      source: parent ? { subAgent: { thread_spawn: { parent_thread_id: parent, depth: id === "leaf" ? 2 : 1 } } } : "cli",
+      agentNickname: "Atlas", agentRole: "reviewer", ephemeral: false, status: { type: "idle" }, updatedAt: 1, preview: id } }
+  })
+  for (const [threadId, id, parentTurn] of [[a.threadId, "branch", turnId], ["branch", "leaf", "branch-turn"]]) {
+    notify("item/started", { threadId, turnId: parentTurn,
+      item: { type: "subAgentActivity", kind: "started", agentThreadId: id } })
+    notify("turn/started", { threadId: id, turn: { id: id + "-turn", status: "inProgress" } })
+  }
+  notify("turn/completed", { threadId: "branch", turn: { id: "branch-turn", status: "completed" } })
+}
+async function waitingLeaf() {
+  await submit()
+  delegate()
+  emit({ kind: "request", method: "item/fileChange/requestApproval", id: 33,
+    params: { threadId: "leaf", turnId: "leaf-turn", itemId: "file", startedAtMs: 1 } })
+  await vi.waitFor(() => expect(app.requests.pending()).toHaveLength(1))
+  return snapshot()
+}
+
+it("retains a waiting grandchild across unsubscribe and a second parent turn", async () => {
+  const before = await waitingLeaf()
+  complete("interrupted")
+  expect((await snapshot()).activity).toMatchObject([{ target: a, parent: "interrupted",
+    agents: [{ state: "waiting", via: expect.any(String), role: "reviewer" }] }])
+  expect(child.call).toHaveBeenCalledWith("thread/unsubscribe", expect.objectContaining({ threadId: a.threadId }))
+  turnId = "second"
+  await submit()
+  const after = await snapshot()
+  expect(after.pending[0].token).toBe(before.pending[0].token)
+  expect(after.activity![0].agents).toHaveLength(1)
+  expect(after.activity![0].parent).toBe("working")
+  expect(after.pending[0].turnId).toBe("one")
+  expect(after.pending[0].source?.agentToken).toBe(after.activity![0].agents[0].agentToken)
+  complete()
+  expect((await snapshot()).activity![0].parent).toBe("completed")
+})
+
+it("tracks workers without requests off-page and replays buffered closure without child history", async () => {
+  await submit()
+  delegate()
+  complete("failed")
+  delta("worker-private", "leaf")
+  vi.spyOn(app.history, "list").mockResolvedValue({ items: [], next: "next" })
+  await vi.waitFor(() => expect(app.agents.activity()[0]?.agents).toHaveLength(1))
+  const result = await app.live.snapshot()
+  expect(result.activity).toMatchObject([{ target: a, parent: "failed", agents: [{ state: "working" }] }])
+  expect(result.summaries).toEqual([])
+  expect(JSON.stringify(result)).not.toMatch(/worker-private|leaf-turn|branch-turn/)
+  expect((await app.inject({ method: "DELETE", url: "/api/projects/" + a.projectId, headers })).statusCode).toBe(409)
+  const gate = Promise.withResolvers<void>()
+  vi.spyOn(app.history, "list").mockImplementation(async () => { await gate.promise; return { items: [], next: null } })
+  const buffered = app.live.snapshot()
+  notify("turn/completed", { threadId: "leaf", turn: { id: "leaf-turn", status: "completed" } })
+  gate.resolve()
+  expect((await buffered).activity).toEqual([])
+  expect(app.agents.busy(a.projectId)).toBe(false)
+})
+
+it("clears worker controls on runtime loss", async () => {
+  await waitingLeaf()
+  rpc = null
+  emit({ kind: "exit" })
+  const lost = await app.live.snapshot()
+  expect(lost.pending).toEqual([])
+  expect(lost.activity).toEqual([])
+})
+
+it.each(["branch", "a"])("suspends and freshly verifies descendants when %s closes", async threadId => {
+  const before = await waitingLeaf()
+  const gate = Promise.withResolvers<void>()
+  const read = vi.mocked(child.call).getMockImplementation()!
+  vi.mocked(child.call).mockImplementation(async (method, params) => {
+    if (method === "thread/read" && (params as Target).threadId === "leaf") await gate.promise
+    return read(method, params)
+  })
+  notify("thread/closed", { threadId })
+  expect(app.requests.pending()).toEqual([])
+  expect((await app.live.snapshot()).activity).toEqual([])
+  expect(app.agents.busy(a.projectId)).toBe(true)
+  gate.resolve()
+  await vi.waitFor(() => expect(app.requests.pending()).toHaveLength(1))
+  const after = await snapshot()
+  expect(after.pending[0].token).not.toBe(before.pending[0].token)
+  expect(after.pending[0].source?.agentToken).not.toBe(before.pending[0].source?.agentToken)
+  expect(after.activity![0].agents[0].turnToken).not.toBe(before.activity![0].agents[0].turnToken)
+  expect(after.pending[0].requestId).toBe(33)
+  notify("thread/closed", { threadId: "leaf" })
+  expect(app.requests.pending()).toEqual([])
+  expect((await snapshot()).activity).toEqual([])
+})
+
+it.each(["resolved", "invalid", "closed"])("does not restore %s callbacks after ancestor closure", async reason => {
+  await waitingLeaf()
+  const gate = Promise.withResolvers<void>()
+  const read = vi.mocked(child.call).getMockImplementation()!
+  vi.mocked(child.call).mockImplementation(async (method, params) => {
+    if (method === "thread/read" && (params as Target).threadId === "leaf") {
+      await gate.promise
+      if (reason === "invalid") return {}
+    }
+    return read(method, params)
+  })
+  notify("thread/closed", { threadId: "branch" })
+  expect(app.requests.pending()).toEqual([])
+  if (reason === "resolved") notify("serverRequest/resolved", { threadId: "leaf", requestId: 33 })
+  if (reason === "closed") notify("thread/closed", { threadId: "leaf" })
+  gate.resolve()
+  await new Promise(resolve => setImmediate(resolve))
+  const result = await snapshot()
+  expect(result.pending).toEqual([])
+  if (reason === "invalid") expect(result.notices).toMatchObject([{ reason: "unassigned" }])
+  if (reason !== "resolved") expect(result.activity).toEqual([])
+})
+
+it("withdraws worker controls on loss of project access", async () => {
+  await waitingLeaf()
+  const projects = app.projects.list()
+  vi.spyOn(app.projects, "list").mockReturnValue(projects.map(p => ({ ...p, available: false })))
+  const result = await app.live.snapshot()
+  expect(result.pending).toEqual([])
+  expect(result.activity).toEqual([])
+  expect(app.requests.pending()).toEqual([])
+})
+
+it("retires the callback without replying when the worker completes", async () => {
+  await waitingLeaf()
+  const forget = vi.fn()
+  child.forget = forget
+  const error = vi.spyOn(child, "replyError")
+  notify("turn/completed", { threadId: "leaf", turn: { id: "leaf-turn", status: "completed" } })
+  expect(forget).toHaveBeenCalledWith(33)
+  expect(error).not.toHaveBeenCalled()
+  expect(app.requests.pending()).toEqual([])
+})
+
+it("removes activity and controls when fresh metadata contradicts the verified chain", async () => {
+  await waitingLeaf()
+  vi.mocked(child.call).mockResolvedValueOnce({})
+  expect(await app.agents.verify(child, "leaf", "leaf-turn")).toBeNull()
+  expect(app.agents.activity()).toEqual([])
+  expect(app.requests.pending()).toEqual([])
+})
+
+it("rechecks the latest ancestry after paired closures during verification", async () => {
+  const before = await waitingLeaf()
+  notify("thread/closed", { threadId: "branch" })
+  notify("thread/closed", { threadId: a.threadId })
+  await new Promise(resolve => setImmediate(resolve))
+  expect(app.requests.pending()).toHaveLength(1)
+  expect(app.requests.pending()[0].token).not.toBe(before.pending[0].token)
+})

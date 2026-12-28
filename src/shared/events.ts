@@ -1,3 +1,4 @@
+import { activitySchema } from "./agents.js"
 import { usageView } from "./usage.js"
 import { reviewerState } from "./reviewer.js"
 import { nameState } from "./names.js"
@@ -94,6 +95,7 @@ const prediction = z.strictObject({ target, sourceTurnId: id, text: id })
 const choiceChange = z.strictObject({ type: z.literal("choice"), target, choice: choiceSchema, fallback: z.boolean().optional() })
 export const changeSchema = z.discriminatedUnion("type", [
   ...requestEventSchema.options,
+  z.strictObject({ type: z.literal("activity"), value: activitySchema }),
   z.strictObject({ type: z.literal("usage"), value: usageView }),
   z.strictObject({ type: z.literal("noticeDismissed"), id: z.uuid() }),
   z.strictObject({ type: z.literal("name"), value: nameState }),
@@ -113,6 +115,7 @@ export type Change = z.infer<typeof changeSchema>
 export const envelopeSchema = z.strictObject({ ...cursor, change: changeSchema })
 export type Envelope = z.infer<typeof envelopeSchema>
 export const snapshotSchema = z.strictObject({
+  activity: z.array(activitySchema).default([]),
   usage: usageView.optional(),
   reviewer: reviewerState.optional(),
   selectedName: nameState.optional(),
@@ -124,7 +127,8 @@ export const snapshotSchema = z.strictObject({
   partials: z.array(target.extend({ turn: liveTurnSchema })), pending: z.array(pendingSchema),
   notices: z.array(noticeSchema).max(64), runtime: runtimeSchema, warning: z.string().nullable(),
 })
-export type Snapshot = z.infer<typeof snapshotSchema>
+type ParsedSnapshot = z.infer<typeof snapshotSchema>
+export type Snapshot = Omit<ParsedSnapshot, "activity"> & Partial<Pick<ParsedSnapshot, "activity">>
 
 export function sameTarget(a: Target | null, b: Target) {
   return a?.threadId === b.threadId && a.projectId === b.projectId
@@ -184,6 +188,11 @@ function updateTurn(previous: LiveTurn | undefined, change: Progress): LiveTurn 
 
 function applyChange(state: Snapshot, change: Change): Snapshot {
   switch (change.type) {
+    case "activity": {
+      const activity = (state.activity ?? []).filter(entry => !sameTarget(entry.target, change.value.target))
+      if (change.value.agents.length) activity.push(change.value)
+      return { ...state, activity }
+    }
     case "usage": {
       const current = state.usage
       return current && (current.epoch > change.value.epoch ||
@@ -206,11 +215,16 @@ function applyChange(state: Snapshot, change: Change): Snapshot {
         ? { ...state, prediction: { target, sourceTurnId, text } } : state
     }
     case "runtime":
-      return { ...state, runtime: change.runtime, usage: undefined, reviewer: undefined, selectedName: undefined, prediction: undefined }
+      return { ...state, runtime: change.runtime,
+        ...(change.runtime.generation !== state.runtime.generation ? { activity: [], pending: [] } : {}),
+        usage: undefined, reviewer: undefined, selectedName: undefined, prediction: undefined }
     case "projects": {
       const registered = (t: Target) => change.projects.some(p => p.id === t.projectId)
+      const accessible = (t: Target) => change.projects.some(p => p.id === t.projectId && p.available)
       const selected = !state.target || registered(state.target)
       return { ...state, projects: change.projects, summaries: state.summaries.filter(registered),
+        activity: state.activity?.filter(group => accessible(group.target)),
+        pending: state.pending.filter(p => !p.source || accessible(p)),
         unread: state.unread.filter(registered),
         partials: state.partials.filter(registered), notices: state.notices.filter(n => !n.target || registered(n.target)),
         reviewer: selected ? state.reviewer : undefined, selectedName: selected ? state.selectedName : undefined, target: selected ? state.target : null, turns: selected ? state.turns : { items: [], next: null } }

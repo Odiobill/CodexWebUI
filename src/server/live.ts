@@ -75,7 +75,7 @@ export function createLive(app: FastifyInstance, db: DatabaseSync, origin: strin
   const acknowledge = db.prepare("UPDATE completions SET unread = 0 WHERE projectId = ? AND threadId = ? AND turnId = ?")
   let state: Snapshot = {
     generation: randomUUID(), seq: 0, target: null, projects: [], summaries: [], unread: [], next: {},
-    turns: { items: [], next: null }, partials: [], pending: [], notices: [], runtime: app.runtime.status, warning: null,
+    turns: { items: [], next: null }, partials: [], pending: [], activity: [], notices: [], runtime: app.runtime.status, warning: null,
   }
   const buffer: { event: Envelope; bytes: number }[] = []
   let buffered = 0
@@ -103,7 +103,7 @@ export function createLive(app: FastifyInstance, db: DatabaseSync, origin: strin
   function sync() {
     const runtime = { ...app.runtime.status, generation: app.runtime.current?.generation ?? null }
     if (runtime.generation && runtime.generation !== state.generation) {
-      state = { ...state, generation: runtime.generation, seq: 0, pending: [] }
+      state = { ...state, generation: runtime.generation, seq: 0, pending: [], activity: [] }
       buffer.length = 0
       buffered = 0
     }
@@ -139,7 +139,15 @@ export function createLive(app: FastifyInstance, db: DatabaseSync, origin: strin
     if (!notice.dismissed) publish({ type: "noticeDismissed", id })
   }
 
-  const timer = setInterval(() => { sync(); broadcast() }, 1000).unref()
+  function checkProjects(projects: Snapshot["projects"]) {
+    app.agents.projects(new Set(projects.filter(p => p.available).map(p => p.id)))
+  }
+
+  const timer = setInterval(() => {
+    sync()
+    if (state.activity?.length) checkProjects(app.projects.list())
+    broadcast()
+  }, 1000).unref()
   app.addHook("preClose", async () => { clearInterval(timer) })
   app.addHook("onSend", async (req, reply, payload) => {
     if (req.method !== "GET" && reply.statusCode < 300 &&
@@ -242,8 +250,9 @@ export function createLive(app: FastifyInstance, db: DatabaseSync, origin: strin
   async function snapshot(target?: Target): Promise<Snapshot> {
     for (;;) {
       sync()
-      const start = state
       const projects = app.projects.list()
+      checkProjects(projects)
+      const start = state
       const available = projects.filter(p => p.available)
       const online = !!app.runtime.current
       try {

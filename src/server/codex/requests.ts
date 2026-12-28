@@ -145,6 +145,7 @@ export function createRequests(app: FastifyInstance) {
     for (const listener of listeners) {
       try { listener(event) } catch { console.error("Request subscriber failed") }
     }
+    if (event.type !== "unsupported") app.agents.refresh()
   }
 
   function offer(entry: Entry) {
@@ -255,6 +256,12 @@ export function createRequests(app: FastifyInstance) {
     const turnId = supplied ?? (method === mcp && active)
     // Invalid shapes cannot become controls. Attribute their warning only with live evidence.
     if (!turnId || ((!parsed || typeof parsed === "string") && !active)) return reject(rpc, requestId, "unassigned")
+    return verifyOffer(rpc, key, turnId, parsed, method === mcp)
+  }
+
+  async function verifyOffer(rpc: Rpc, key: RequestKey, turnId: string,
+    parsed: ReturnType<typeof normalize>, cancelMcp = false) {
+    const { requestId, threadId } = key
     const request = { rpc, threadId, turnId }
     admitting.set(requestId, request)
     const origin = await app.agents.verify(rpc, threadId, request.turnId)
@@ -264,11 +271,27 @@ export function createRequests(app: FastifyInstance) {
     const source = origin && app.agents.source(rpc, origin)
     if (!origin || !source) return reject(rpc, requestId, "unassigned")
     if (!parsed || typeof parsed === "string") {
-      return reject(rpc, requestId, parsed ?? "unsupportedRequest", origin.target, origin.rootTurnId, method === mcp)
+      return reject(rpc, requestId, parsed ?? "unsupportedRequest", origin.target, origin.rootTurnId, cancelMcp)
     }
     const parent = { ...key, ...origin.target }
     offer({ ...parsed, rpc, origin, key: parent,
       pending: { ...parsed.pending, ...parent, turnId: origin.rootTurnId, source } })
+  }
+
+  function reconcile(rpc: Rpc, recheck = false) {
+    for (const entry of entries()) {
+      const { origin, key, pending, command } = entry
+      if (!origin || entry.rpc !== rpc || app.agents.source(rpc, origin)) continue
+      if (!recheck || app.agents.activeTurn(rpc, origin.threadId) !== origin.turnId) {
+        expire(entry, true)
+        continue
+      }
+      // Withdraw before reading metadata. Reuse admission so resolution and duplicate IDs
+      // fence this exact callback while the ancestor chain is being checked again.
+      withdraw(entry)
+      void verifyOffer(rpc, { ...key, threadId: origin.threadId, token: randomUUID() },
+        origin.turnId, { pending, command })
+    }
   }
 
   app.runtime.onFrame((frame, rpc) => {
@@ -388,7 +411,7 @@ export function createRequests(app: FastifyInstance) {
   }
 
   return {
-    assertPending, answer, release, confirmStart, rejectStart,
+    assertPending, answer, release, reconcile, confirmStart, rejectStart,
     pending: () => Array.from(waiting.values(), e => e.pending),
     busy: (id: string) => entries().some(e => e.key.projectId === id),
     subscribe(fn: (event: RequestEvent) => void) {

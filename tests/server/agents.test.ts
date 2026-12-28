@@ -252,6 +252,7 @@ it("allows depth eight and refuses deeper workers before reading metadata", asyn
     spawn(String(i), parent)
   }
   expect(await agents.verify(rpc, "8", null)).toMatchObject({ depth: 8 })
+  await vi.advanceTimersByTimeAsync(0)
   call.mockClear()
   const result = agents.verify(rpc, "9", null)
   await vi.advanceTimersByTimeAsync(3000)
@@ -322,4 +323,35 @@ it.each([true, false])("preserves overlap quarantine under eviction pressure (li
   spawn("a")
   start("a", "turn-0")
   expect(await agents.verify(rpc, "a", null)).toBeNull()
+})
+
+it("uses distinct stable labels and omits untrusted role text", async () => {
+  const { agents, rpc, worker, spawn, start, notify } = fixture()
+  agents.root(rpc, root, "main-turn")
+  for (const id of ["first", "second"]) {
+    Object.assign(worker(id), { agentNickname: "Atlas", agentRole: "review\u202e<script>" })
+    spawn(id)
+    start(id)
+  }
+  await vi.waitFor(() => expect(agents.activity()[0]?.agents).toHaveLength(2))
+  const [first, second] = agents.activity()[0].agents
+  expect(first.label).not.toEqual(second.label)
+  expect(first.role).toBeUndefined()
+  notify("turn/completed", { threadId: "first", turn: { id: "first-turn" } })
+  expect(agents.activity()[0].agents).toEqual([second])
+})
+
+it("does not reuse a role from a prior worker turn", async () => {
+  const { agents, rpc, worker, spawn, start, notify } = fixture()
+  agents.root(rpc, root, "main-turn")
+  Object.assign(worker("one"), { agentRole: "reviewer" })
+  spawn("one")
+  start("one")
+  await agents.verify(rpc, "one", "one-turn")
+  expect(agents.activity()[0].agents[0].role).toBe("reviewer")
+  notify("turn/completed", { threadId: "one", turn: { id: "one-turn" } })
+  worker("one")
+  start("one", "next")
+  await agents.verify(rpc, "one", "next")
+  expect(agents.activity()[0].agents[0].role).toBeUndefined()
 })

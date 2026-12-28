@@ -24,7 +24,7 @@ export function buildApp(config: Config, db: DatabaseSync, options: {
   const app = Fastify()
   installAuth(app, db, config)
   installPreviewShell(app)
-  installProjects(app, db, id => app.turns.busy(id) || !!options.busy?.(id))
+  installProjects(app, db, id => app.turns.busy(id) || app.agents.busy(id) || !!options.busy?.(id))
   const runtime = new Runtime(config)
   app.decorate("runtime", runtime)
   installHistory(app, db, config.origin, options.verifiedPredictions)

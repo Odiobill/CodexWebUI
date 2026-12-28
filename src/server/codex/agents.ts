@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto"
 import type { FastifyInstance } from "fastify"
 import { z } from "zod"
+import type { Activity } from "../../shared/agents.js"
 import type { Target } from "../../shared/api.js"
 import type { Registration } from "../projects.js"
 import type { Frame, Rpc } from "./transport.js"
@@ -13,9 +14,11 @@ export type AgentOrigin = {
   parentId: string
   rootTurnId: string
   agentToken: string
+  role?: string
 }
 
 const id = z.string().min(1).max(256)
+const closed = z.object({ threadId: id })
 const turn = z.object({ threadId: id, turn: z.object({ id, status: z.string().optional() }) })
 const spawn = z.object({ threadId: id, turnId: id, item: z.discriminatedUnion("type", [
   z.object({ type: z.literal("collabAgentToolCall"), tool: z.literal("spawnAgent"), status: z.literal("completed"),
@@ -26,14 +29,19 @@ const source = z.strictObject({ thread_spawn: z.object({ parent_thread_id: id, d
 const workerSource = z.union([z.strictObject({ subAgent: source }), z.strictObject({ subagent: source })])
 const metadata = z.object({ thread: z.object({
   id, sessionId: id, cwd: z.string(), parentThreadId: id.nullable(), source: z.unknown(),
+  agentRole: z.unknown().optional(),
   archived: z.literal(false).optional(), ephemeral: z.literal(false).optional(),
 }) })
 
-type Root = { target: Target; turnId: string; registration: Promise<Registration | null> }
-type Link = { label: string; parentId: string; parentTurn: string; token: string; root?: Root; witnessed?: boolean; conflict?: boolean }
+type Root = { status: Activity["parent"]; target: Target; turnId: string; registration: Promise<Registration | null> }
+type Link = {
+  label: string; parentId: string; parentTurn: string; token: string
+  checked?: string; root?: Root; witnessed?: boolean; conflict?: boolean; rechecking?: boolean
+}
 
 function generation(rpc: Rpc) {
-  return { rpc, sequence: 0, roots: new Map<string, Root>(), links: new Map<string, Link>(),
+  return { rpc, scheduled: false, scanning: false, sequence: 0, roots: new Map<string, Root>(), links: new Map<string, Link>(),
+    verified: new Map<string, { origin: AgentOrigin; turnToken: string }>(), published: new Map<string, Activity>(),
     completed: new Set<string>(), retained: new Map<string, number>(),
     active: new Map<string, Set<string>>(), reads: 0, waiting: new Map<() => void, string>() }
 }
@@ -100,6 +108,8 @@ export function createAgents(app: FastifyInstance) {
     const conflicting = g.links.get(target.threadId)
     if (conflicting) {
       conflicting.conflict = true
+      app.requests?.reconcile(rpc)
+      refresh()
       return
     }
     // A linked worker keeps its own reference to the original confirmed turn.
@@ -107,9 +117,11 @@ export function createAgents(app: FastifyInstance) {
     g.retained.delete(target.threadId)
     g.roots.delete(target.threadId)
     if (g.roots.size >= 128) g.roots.delete(g.roots.keys().next().value!)
-    g.roots.set(target.threadId, { target, turnId,
+    g.roots.set(target.threadId, { target, turnId, status: "working",
       registration: app.projects.requireRegistration(target.projectId).catch(() => null) })
     for (const link of g.links.values()) if (link.parentId === target.threadId) witness(g, link)
+    refresh()
+    schedule(g)
     g.waiting.forEach((_, check) => check())
   }
 
@@ -125,11 +137,29 @@ export function createAgents(app: FastifyInstance) {
     if (frame.kind !== "notification") return
     const g = state(rpc)
     if (!g) return
-    if (frame.method === "turn/started" || frame.method === "turn/completed") {
+    if (frame.method === "thread/closed") {
+      const threadId = closed.safeParse(frame.params).data?.threadId
+      if (!threadId) return
+      for (const [id, link] of g.links) {
+        const evidence = chain(g, id)
+        if (!evidence || !(evidence.path.has(threadId) || evidence.owner.target.threadId === threadId)) continue
+        // Keep the ancestry, but fence all previous checks and browser confirmations.
+        link.rechecking = id !== threadId && (link.rechecking || g.verified.has(id))
+        link.token = randomUUID()
+        link.checked = undefined
+      }
+      for (const turnId of g.active.get(threadId) ?? []) rememberCompletion(g, threadId, turnId)
+      g.active.delete(threadId)
+      app.requests?.release(rpc, threadId)
+    } else if (frame.method === "turn/started" || frame.method === "turn/completed") {
       const event = turn.safeParse(frame.params).data
       if (!event) return
       const { threadId, turn: value } = event
-      if (g.roots.has(threadId)) return
+      const owner = g.roots.get(threadId)
+      if (owner) {
+        if (owner.turnId === value.id && frame.method === "turn/completed") finishRoot(rpc, threadId, value.id, value.status)
+        return
+      }
       const key = JSON.stringify([threadId, value.id])
       if (frame.method === "turn/started" && value.status === "inProgress") {
         if (g.completed.has(key) || !retain(g, threadId)) return
@@ -144,8 +174,8 @@ export function createAgents(app: FastifyInstance) {
         }
         for (const link of g.links.values()) if (link.parentId === threadId) witness(g, link)
       } else if (frame.method === "turn/completed") {
-        if (g.completed.size >= 256) g.completed.delete(g.completed.values().next().value!)
-        g.completed.add(key)
+        app.requests?.release(rpc, threadId, value.id)
+        rememberCompletion(g, threadId, value.id)
         const turns = g.active.get(threadId)
         if (turns?.delete(value.id) && !turns.size) g.active.delete(threadId)
       }
@@ -166,7 +196,55 @@ export function createAgents(app: FastifyInstance) {
         g.links.set(child, link)
       }
     } else return
+    app.requests?.reconcile(rpc, frame.method === "thread/closed")
+    refresh()
+    schedule(g)
     g.waiting.forEach((_, check) => check())
+  }
+
+  function rememberCompletion(g: Generation, threadId: string, turnId: string) {
+    if (g.completed.size >= 256) g.completed.delete(g.completed.values().next().value!)
+    g.completed.add(JSON.stringify([threadId, turnId]))
+  }
+
+  function projects(available: Set<string>) {
+    const g = current
+    if (!g || g.rpc !== app.runtime.current) return
+    let changed = false
+    for (const [id, owner] of g.roots) {
+      if (!available.has(owner.target.projectId)) g.roots.delete(id)
+    }
+    for (const link of g.links.values()) {
+      if (link.root && !available.has(link.root.target.projectId) && !link.conflict) {
+        link.conflict = true
+        changed = true
+      }
+    }
+    if (changed) {
+      app.requests.reconcile(g.rpc)
+      refresh()
+    }
+  }
+
+  // Check idle workers too. Yield to callbacks and reserve at most one read for background work.
+  function schedule(g: Generation) {
+    if (g.scheduled || g.scanning) return
+    g.scheduled = true
+    setImmediate(async () => {
+      g.scheduled = false
+      g.scanning = true
+      while (current === g && app.runtime.current === g.rpc) {
+        const candidate = [...g.links].find(([id, link]) => {
+          const active = uniqueTurn(g, id)
+          return active && link.checked !== active && chain(g, id)
+        })
+        if (!candidate) break
+        const [id, link] = candidate
+        link.checked = uniqueTurn(g, id)!
+        await verify(g.rpc, id, link.checked)
+      }
+      g.scanning = false
+    })
   }
 
   function chain(g: Generation, threadId: string) {
@@ -187,6 +265,7 @@ export function createAgents(app: FastifyInstance) {
     if (!registration) return false
     const { target } = owner
     let session: string | undefined
+    let role: string | undefined
     const threads = [target.threadId, ...Array.from(path.keys()).reverse()]
     for (const [depth, threadId] of threads.entries()) {
       if (!live()) return false
@@ -213,10 +292,15 @@ export function createAgents(app: FastifyInstance) {
         const info = ("subAgent" in parsed ? parsed.subAgent : parsed.subagent).thread_spawn
         if (thread.parentThreadId !== link.parentId || info.parent_thread_id !== link.parentId ||
           info.depth !== depth) return false
+        if (depth === path.size && typeof thread.agentRole === "string" && thread.agentRole.length <= 64 &&
+          /^[\p{L}\p{N} _-]+$/u.test(thread.agentRole)) {
+          role = thread.agentRole.trim() || undefined
+        }
       }
     }
     const now = await app.projects.requireRegistration(target.projectId)
-    return now.path === registration.path && now.inode === registration.inode && now.device === registration.device
+    if (now.path !== registration.path || now.inode !== registration.inode || now.device !== registration.device) return false
+    return { role }
   }
 
   async function verify(rpc: Rpc, threadId: string, turnId: string | null, onBusy?: () => void): Promise<AgentOrigin | null> {
@@ -231,9 +315,25 @@ export function createAgents(app: FastifyInstance) {
       return null
     }
     return new Promise(resolve => {
+      let checked: Link | undefined
+      let checkedToken: string | undefined
+      let busy = false
       let checking = false
       let done = false
       const finish = (result: AgentOrigin | null) => {
+        if (done) return
+        if (checked && checked.token === checkedToken && current === g && rpc === app.runtime.current) {
+          checked.rechecking = false
+          if (!result && !busy && g.verified.get(threadId)?.origin.turnId === expected) {
+            checked.token = randomUUID()
+            app.requests?.reconcile(rpc)
+            refresh()
+          }
+        }
+        if (result && g.verified.get(threadId)?.origin.turnId !== result.turnId) {
+          g.verified.set(threadId, { origin: result, turnToken: randomUUID() })
+          refresh()
+        }
         done = true
         clearTimeout(timer)
         g.waiting.delete(check)
@@ -251,12 +351,26 @@ export function createAgents(app: FastifyInstance) {
         checking = true
         const { path, owner } = evidence
         const link = path.get(threadId)!
+        checked = link
+        checkedToken = link.token
+        link.checked = active
         const live = () => !done && current === g && rpc === app.runtime.current &&
-          uniqueTurn(g, threadId) === active && chain(g, threadId)?.owner === owner
-        void validate(g, evidence, live, onBusy).then(valid => finish(valid && live() ? {
-          target: owner.target, rootTurnId: owner.turnId, threadId, turnId: active, depth: path.size,
-          parentId: link.parentId, agentToken: link.token,
-        } : null), () => finish(null))
+          link.token === checkedToken && uniqueTurn(g, threadId) === active && chain(g, threadId)?.owner === owner
+        void validate(g, evidence, live, () => {
+          busy = true
+          onBusy?.()
+        }).catch(() => null).then(valid => {
+          // A second ancestor can close mid-read. Require a complete fresh pass
+          // within the original timeout, without accepting the previous proof.
+          if (!done && checkedToken !== link.token && link.rechecking) {
+            checking = false
+            return check()
+          }
+          finish(valid && live() ? {
+            target: owner.target, rootTurnId: owner.turnId, threadId, turnId: active, depth: path.size,
+            parentId: link.parentId, agentToken: link.token, role: valid.role,
+          } : null)
+        })
       }
       g.waiting.set(check, threadId)
       check()
@@ -278,5 +392,54 @@ export function createAgents(app: FastifyInstance) {
     return g && uniqueTurn(g, threadId)
   }
 
-  return { root, observe, verify, source, activeTurn }
+  function finishRoot(rpc: Rpc, threadId: string, turnId: string, status?: string) {
+    const owner = state(rpc)?.roots.get(threadId)
+    if (!owner || owner.turnId !== turnId) return
+    owner.status = status === "completed" || status === "interrupted" || status === "failed" ? status : "unknown"
+    refresh()
+  }
+
+  function activity() {
+    const g = current
+    if (!g || g.rpc !== app.runtime.current) return []
+    const waiting = new Set(app.requests?.pending().map(p => p.source?.agentToken))
+    const groups = new Map<string, Activity>()
+    for (const { origin, turnToken } of g.verified.values()) {
+      const details = source(g.rpc, origin)
+      if (!details) continue
+      const { target } = origin
+      const parent = g.roots.get(target.threadId)?.status ?? "unknown"
+      const group: Activity = groups.get(target.threadId) ?? { target, parent, agents: [] }
+      group.agents.push({ ...details, turnToken, role: origin.role,
+        state: waiting.has(details.agentToken) ? "waiting" : "working" })
+      groups.set(target.threadId, group)
+    }
+    return [...groups.values()]
+  }
+
+  function refresh() {
+    const g = current
+    if (!g || g.rpc !== app.runtime.current) return
+    for (const [id, { origin }] of g.verified) if (!source(g.rpc, origin)) g.verified.delete(id)
+    const next = new Map(activity().map(value => [value.target.threadId, value]))
+    for (const [id, value] of g.published) {
+      if (!next.has(id)) app.live.publish({ type: "activity", value: { ...value, agents: [] } })
+    }
+    for (const [id, value] of next) {
+      if (JSON.stringify(value) !== JSON.stringify(g.published.get(id))) app.live.publish({ type: "activity", value })
+    }
+    g.published = next
+  }
+
+  function busy(projectId: string) {
+    const g = current
+    if (!g || g.rpc !== app.runtime.current) return false
+    for (const [id, link] of g.links) {
+      if ((g.verified.has(id) || link.rechecking) && uniqueTurn(g, id) &&
+        chain(g, id)?.owner.target.projectId === projectId) return true
+    }
+    return false
+  }
+
+  return { root, observe, verify, source, activeTurn, activity, refresh, finishRoot, busy, projects }
 }

@@ -177,6 +177,7 @@ export function createTurns(app: FastifyInstance, operations: ReturnType<typeof 
   async function release(current: Work, status?: string) {
     if (work.get(current.threadId) !== current) return
     work.delete(current.threadId)
+    if (current.turnId) app.agents.finishRoot(current.rpc, current.threadId, current.turnId, status)
     app.requests.release(current.rpc, current.threadId)
     if (current.rpc === app.runtime.current && current.observation) announce(current)
     if (app.runtime.current === current.rpc) {

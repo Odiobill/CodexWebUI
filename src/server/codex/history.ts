@@ -305,7 +305,47 @@ export function createHistory(current: () => Rpc | null, requireRegistration: (i
     return candidate
   }
 
+  // Preview authorization needs native finality, without resuming the thread,
+  // hydrating attachments or entering the unbounded transcript paginator.
+  async function finalMessage(target: Target, turnId: string, itemId: string, rpc = connection(), initial?: Registration) {
+    const project = initial ?? await requireRegistration(target.projectId)
+    await check(target, rpc, project)
+    const { threadId } = target
+    let budget = 20
+    async function find<T>(load: (cursor: string | null) => Promise<{ data: T[]; next: string | null }>,
+      match: (value: T) => boolean): Promise<T> {
+      let cursor: string | null = null
+      const seen = new Set<string>()
+      while (budget-- > 0 && current() === rpc) {
+        const response = await load(cursor)
+        const found = response.data.find(match)
+        if (found) return found
+        cursor = response.next
+        if (!cursor || seen.has(cursor)) break
+        seen.add(cursor)
+      }
+      throw unknown()
+    }
+    const turn = await find(cursor => page(rpc, "thread/turns/list",
+      { threadId, cursor, sortDirection: "desc", itemsView: "full", limit: 1 }, nativeTurn), t => t.id === turnId)
+    if (turn.status === "inProgress") throw unknown()
+    let item = !turn.itemsView || turn.itemsView === "full" ? turn.items.find(i => i.id === itemId) : undefined
+    if (!item && turn.itemsView && turn.itemsView !== "full") {
+      const row = await find(cursor => page(rpc, "thread/items/list",
+        { threadId, turnId, cursor, sortDirection: "asc", limit: 1 }, entry), row => {
+        if (row.turnId !== turnId) throw unknown()
+        return row.item.id === itemId
+      })
+      item = row.item
+    }
+    if (!item || item.type !== "agentMessage" || typeof item.text !== "string") throw unknown()
+    await recheck(project)
+    if (rpc !== current()) throw unknown()
+    return item.text
+  }
+
   return {
+    finalMessage,
     check,
     checkStarted,
     async locate(threadId: string, rpc: Rpc, projects: { id: string, path: string, available: boolean }[]) {

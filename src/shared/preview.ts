@@ -44,3 +44,9 @@ export function parsePreviews(text: string): PreviewBlock[] {
   }
   return blocks
 }
+
+const id = z.string().min(1).max(256)
+export const previewRequest = z.strictObject({
+  projectId: id, threadId: threadComponent, turnId: id, itemId: id, occurrence: z.int().nonnegative(),
+})
+export type PreviewRequest = z.infer<typeof previewRequest>

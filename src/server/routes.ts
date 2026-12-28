@@ -1,3 +1,6 @@
+import { previewRequest } from "../shared/preview.js"
+import { openPreview } from "./previews.js"
+import { PreviewError } from "./preview-file.js"
 import { readInstalled } from "./codex/plugins.js"
 import { webVersion } from "./version.js"
 import { usageRequest } from "../shared/usage.js"
@@ -93,6 +96,19 @@ export function installHistory(app: FastifyInstance, db: DatabaseSync, origin: s
         return reply.code(error.statusCode).send({ code: "project", message: error.message, retryable: false })
       }
       throw error
+    })
+    routes.post("/api/previews/open", async (request, reply) => {
+      reply.header("X-Content-Type-Options", "nosniff").header("Referrer-Policy", "no-referrer")
+      const input = previewRequest.safeParse(request.body)
+      if (!input.success) return reply.code(400).send({ code: "invalid" })
+      const valid = () => app.auth.valid(request.session!.id)
+      try {
+        return await openPreview(app, input.data, valid)
+      } catch (error) {
+        if (!valid()) return reply.code(401).send({ code: "session" })
+        const code = error instanceof PreviewError ? error.code : "unavailable"
+        return reply.code(code === "unavailable" ? 404 : 409).send({ code })
+      }
     })
     routes.get("/api/about", async () => ({ webVersion, cliVersion: app.runtime.current?.cliVersion ?? null }))
     routes.post("/api/plugins/installed", async request => {

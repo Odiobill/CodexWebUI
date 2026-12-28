@@ -457,3 +457,14 @@ it("uses the first input including image-only titles in selected metadata", asyn
   const snap = await app.live.snapshot({ projectId, threadId: entry.id })
   expect(snap.selectedName?.title).toBe("Image")
 })
+
+it("resolves completed assistant text without taking a writer and stops repeated cursors", async () => {
+  const target = { projectId, threadId: "pwa" }
+  expect(await app.history.finalMessage(target, "first", "first-reply")).toBe("Response")
+  expect(resumedIds).toEqual([])
+  const call = rpc.call.bind(rpc)
+  const loop = vi.spyOn(rpc, "call").mockImplementation(async (m, p) =>
+    m === "thread/turns/list" ? { data: [], nextCursor: "loop" } : call(m, p))
+  await expect(app.history.finalMessage(target, "first", "first-reply")).rejects.toThrow()
+  expect(loop.mock.calls.filter(([m]) => m === "thread/turns/list")).toHaveLength(2)
+})

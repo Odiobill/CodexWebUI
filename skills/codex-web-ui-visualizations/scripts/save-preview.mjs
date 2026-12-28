@@ -14,6 +14,15 @@ async function pin(path, flags, mode) {
 }
 const child = (parent, name) => "/proc/self/fd/" + parent.fd + "/" + name
 
+async function verify(output, size) {
+  for (const { path, handle } of handles.toReversed()) {
+    const entry = await lstat(path, { bigint: true })
+    const actual = await handle.stat({ bigint: true })
+    requireSafe(entry.ino === actual.ino && entry.dev === actual.dev)
+    if (handle === output) requireSafe(actual.isFile() && actual.nlink === 1n && actual.size === BigInt(size))
+  }
+}
+
 async function save() {
   const thread = process.env.CODEX_THREAD_ID
   const title = process.argv[2]
@@ -44,15 +53,12 @@ async function save() {
     catch (error) { if (error.code !== "EEXIST") throw error }
     dir = await pin(path, flags)
   }
+  await verify()
   const output = await pin(child(dir, file), fs.O_WRONLY | fs.O_CREAT | fs.O_EXCL, 0o600)
+  await verify(output, 0)
   await output.writeFile(bytes)
   await output.sync()
-  for (const { path, handle } of handles.toReversed()) {
-    const entry = await lstat(path, { bigint: true })
-    const actual = await handle.stat({ bigint: true })
-    requireSafe(entry.ino === actual.ino && entry.dev === actual.dev)
-    if (handle === output) requireSafe(actual.isFile() && actual.nlink === 1n && actual.size === BigInt(size))
-  }
+  await verify(output, size)
   return line
 }
 try {

@@ -36,3 +36,5 @@ HTML
 Copy the single successful stdout line exactly into a standalone, top-level paragraph in the final assistant message. Leave blank lines around it. Keep the description outside that paragraph. A code fence, quotation, list, link, path or legacy visualize reference will not activate the card.
 
 Run the helper again for every revision. Never overwrite, delete or commit preview files. If the helper fails, use text and report the limitation. Do not invent a marker or replace a missing file.
+
+Use a trusted project directory. The helper rechecks paths before creating and writing a file and after syncing it. A concurrent local writer can still move a directory between these checks.

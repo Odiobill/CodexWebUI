@@ -304,3 +304,23 @@ it("retires interrupted playback and recovers a closed device on Preview", async
   expect(replacement.sources).toHaveLength(1)
   closeSounds()
 })
+
+it("drops an alert if the device suspends and resumes during decoding", async () => {
+  const { context, sources } = audio()
+  const pending = Promise.withResolvers<object>()
+  context.decodeAudioData.mockReturnValueOnce(pending.promise)
+  const value = { ...readSounds(), sound: "default" as const }
+  const alert = playAlert(value)
+  expect(context.decodeAudioData).toHaveBeenCalledOnce()
+  context.state = "suspended"
+  context.onstatechange?.()
+  context.state = "running"
+  context.onstatechange?.()
+  pending.resolve({})
+  await alert
+  expect(sources).toHaveLength(0)
+  expect(soundStatus()).toMatch(/Preview/)
+  await playSound(value)
+  expect(sources[0].start).toHaveBeenCalledOnce()
+  closeSounds()
+})

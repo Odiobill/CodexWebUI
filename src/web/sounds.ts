@@ -36,6 +36,7 @@ let context: AudioContext | undefined
 let decoded: Promise<AudioBuffer> | undefined
 let active: AudioBufferSourceNode | undefined
 let sequence = 0
+let pendingAlert: number | undefined
 const unavailable = "Sound couldn’t play. Use Preview to try again."
 let failure = ""
 const listeners = new Set<() => void>()
@@ -82,7 +83,7 @@ async function play(value: SoundPrefs, preview: boolean) {
       decoded = undefined
       const device = context = new AudioContext()
       device.onstatechange = () => {
-        if (context === device && active && device.state !== "running") {
+        if (context === device && (active || pendingAlert === sequence) && device.state !== "running") {
           stopSounds()
           status(unavailable)
         }
@@ -101,6 +102,7 @@ async function play(value: SoundPrefs, preview: boolean) {
         throw error
       })
     }
+    if (!preview) pendingAlert = current
     const buffer = await decoded
     if (current !== sequence) return
     if (audio.state !== "running" || Date.now() >= expired) throw new Error()
@@ -116,7 +118,10 @@ async function play(value: SoundPrefs, preview: boolean) {
     status("")
   } catch {
     if (current === sequence) status(unavailable)
-  } finally { clearTimeout(timer) }
+  } finally {
+    if (pendingAlert === current) pendingAlert = undefined
+    clearTimeout(timer)
+  }
 }
 
 export function soundsTemporary() { return temporary !== undefined }

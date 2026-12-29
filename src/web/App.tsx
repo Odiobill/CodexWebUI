@@ -17,6 +17,8 @@ import { lastSelection, storage, useSession } from "./session"
 import { useUsage } from "./useUsage"
 import { createSoundNotifier } from "./notifications"
 import { useWorkspace } from "./workspace"
+import { artifactId } from "../shared/artifacts"
+import { ArtifactReader } from "./ArtifactReader"
 import "./theme.css"
 
 function linkedTarget(): Target | undefined {
@@ -32,12 +34,22 @@ function link(target?: Target) {
 }
 
 export function App() {
-  const auth = useSession()
+  if (!location.pathname.startsWith("/artifacts/")) return <SessionView />
+  const id = artifactId.safeParse(location.pathname.slice("/artifacts/".length)).data
+  if (!id || location.href !== location.origin + "/artifacts/" + id) {
+    return <main className="empty" role="alert">Invalid artifact link</main>
+  }
+  return <SessionView id={id} />
+}
+
+function SessionView({ id }: { id?: string }) {
+  const auth = useSession(id)
   const [theme, setTheme] = useState(() => storage("theme") ?? "system")
   useEffect(() => { document.documentElement.dataset.theme = theme }, [theme])
   useEffect(() => {
-    if (!auth.session && !auth.pending && !auth.error) saveOutstanding([])
-  }, [auth.session, auth.pending, auth.error])
+    if (!id && !auth.session && !auth.pending && !auth.error) saveOutstanding([])
+  }, [id, auth.session, auth.pending, auth.error])
+  if (id && auth.session) return <ArtifactReader id={id} />
   if (auth.session) return <WorkspaceView logout={auth.logout} error={auth.error} theme={theme}
     appearance={value => { storage("theme", value); setTheme(value) }} />
   return <main className="login">

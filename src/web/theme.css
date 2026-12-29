@@ -398,3 +398,31 @@ dialog.preview-card.expanded { position: fixed; inset: 0; width: 100%; height: 1
 .settings-content > label.row input[type=checkbox] { accent-color: var(--a); width: 18px; height: 18px; flex-shrink: 0 }
 .title-tools { flex-wrap: wrap; gap: 4px; color: var(--a) }
 .title-note { margin-top: 6px; color: var(--sub); font-size: 13px }
+
+.artifact-reader header { height: auto; padding-block: 12px; text-align: left; flex-wrap: wrap }
+.artifact-reader header small { color: var(--sub) }
+.artifact-actions { gap: 4px; flex-wrap: wrap; font-size: 13px }
+.artifact-actions button { min-height: 38px; padding-inline: 10px; color: var(--sub) }
+.artifact-actions a { border-radius: 8px; text-decoration: none; gap: 7px }
+.artifact-actions a:hover { background: #086859 }
+.artifact-reader article {
+  width: min(100%, 840px); margin-inline: auto; padding: 28px clamp(18px, 5vw, 48px) 80px;
+  overflow: auto; overflow-wrap: anywhere; font-size: 16px; line-height: 1.7;
+}
+.artifact-reader article :is(h1,h2,h3,h4) { line-height: 1.3; letter-spacing: -.025em }
+.artifact-reader article a { color: var(--a) }
+.artifact-reader article blockquote { border-left: 3px solid var(--line); padding-left: 18px; margin-inline: 0; color: var(--sub) }
+.artifact-reader :not(pre) > code { background: var(--fog); border-radius: 5px; padding: 2px 5px }
+.artifact-reader pre { overflow-x: auto; overscroll-behavior-x: contain; font: 14px/1.65 "Adwaita Mono", monospace }
+.artifact-reader article > pre { white-space: pre-wrap; margin: 0 }
+.artifact-reader iframe { flex: 1; min-height: 0; border: 0; background: white }
+.artifact-zoom { justify-content: center; padding: 4px }
+.artifact-zoom button { width: 44px; height: 44px }
+.artifact-image { overflow: auto; flex: 1; background: var(--rail) }
+.artifact-image img { display: block; margin-inline: auto }
+@media (max-width: 600px) {
+  .artifact-reader header > .fill { flex-basis: 100% }
+  .artifact-actions { width: 100%; justify-content: flex-end }
+  .artifact-actions button, .artifact-actions a { min-height: 44px; padding-inline: 8px }
+  .artifact-actions button:first-child:not(.copy) { margin-right: auto }
+}

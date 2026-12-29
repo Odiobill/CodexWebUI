@@ -50,7 +50,7 @@ export function usePreview(available: boolean, generation?: string | null) {
 export type PreviewController = ReturnType<typeof usePreview>
 export const PreviewScope = createContext<PreviewController | null>(null)
 
-function Frame({ html }: { html: string }) {
+export function Frame({ html }: { html: string }) {
   const frame = useRef<HTMLIFrameElement>(null)
   const [failed, setFailed] = useState(false)
   useLayoutEffect(() => {

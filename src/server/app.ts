@@ -4,6 +4,7 @@ import { resolve } from "node:path"
 import type { DatabaseSync } from "node:sqlite"
 import fastifyStatic from "@fastify/static"
 import Fastify, { type FastifyInstance } from "fastify"
+import { artifactId } from "../shared/artifacts.js"
 import { installArtifacts } from "./artifacts.js"
 import { installAuth } from "./auth.js"
 import { Runtime } from "./codex/transport.js"
@@ -19,6 +20,7 @@ declare module "fastify" {
 
 export function buildApp(config: Config, db: DatabaseSync, options: {
   busy?: (id: string) => boolean
+  webRoot?: string
   runtime?: boolean
   verifiedPredictions?: boolean
 } = {}): FastifyInstance {
@@ -44,7 +46,18 @@ export function buildApp(config: Config, db: DatabaseSync, options: {
     if (!db.isOpen) reply.code(503)
     return { ready: db.isOpen }
   })
-  const root = resolve(import.meta.dirname, "../../dist/web")
+  const root = options.webRoot ?? resolve(import.meta.dirname, "../../dist/web")
+  app.get<{ Params: { id: string } }>("/artifacts/:id", async (request, reply) => {
+    const { id } = request.params
+    reply.header("Cache-Control", "no-store").header("Referrer-Policy", "no-referrer")
+      .header("X-Content-Type-Options", "nosniff")
+    if (request.url !== "/artifacts/" + id || (id !== "loading" && !artifactId.safeParse(id).success)) {
+      return reply.code(404).send()
+    }
+    return reply.type("text/html").send(id === "loading"
+      ? '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Loading…</title><p>Loading artifact…</p>'
+      : await readFile(resolve(root, "index.html"), "utf8"))
+  })
   app.get("/sw.js", async (_request, reply) => {
     const files = await readdir(resolve(root, "assets"))
     const assets = files.filter(name => /^[\w-]+-[\w-]{8}\.(js|css)$/.test(name)).sort().map(name => "/assets/" + name)

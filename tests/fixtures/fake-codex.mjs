@@ -222,6 +222,23 @@ for await (const line of input) {
     respond({ thread: findThread(params.threadId) })
   } else if (thread && method === "thread/unsubscribe") {
     respond({ status: "unsubscribed" })
+  } else if (thread && ["thread/turns/list", "thread/items/list"].includes(method) &&
+      params.threadId === thread.id && existsSync(process.argv[1] + ".artifacts")) {
+    const history = Array.from({ length: 21 }, (_, i) => ({
+      id: "recent-" + i, status: "completed", items: [{ type: "agentMessage", id: "note-" + i, text: "Recent " + i }],
+    }))
+    history.push({ id: "documents", status: "completed", items: [
+      ...Array.from({ length: 21 }, (_, i) => ({ type: "commandExecution", id: "step-" + i, command: "pwd" })),
+      { type: "agentMessage", id: "documents-answer", text: readFileSync(process.argv[1] + ".artifacts", "utf8") },
+    ] })
+    if (turns.has(thread.id)) history.unshift(turns.get(thread.id))
+    if (params.sortDirection === "asc") history.reverse()
+    const rows = method === "thread/items/list"
+      ? history.filter(t => !params.turnId || t.id === params.turnId).flatMap(t => t.items.map(item => ({ turnId: t.id, item })))
+      : history.map(t => params.itemsView === "notLoaded" ? { ...t, itemsView: "notLoaded", items: [] } : t)
+    const offset = Number(params.cursor || 0)
+    const end = offset + params.limit
+    respond({ data: rows.slice(offset, end), nextCursor: end < rows.length ? String(end) : null })
   } else if (thread && method === "thread/turns/list" && turns.has(params.threadId)) {
     respond({ data: [turns.get(params.threadId)] })
   } else if (thread && method === "thread/turns/list" && params.threadId !== thread.id) {

@@ -20,13 +20,26 @@ A single systemd user service serves the app and runs Codex App Server over stdi
 - Expand **Usage** above the connection indicator for remaining limits and local reset times. **Settings → Subscription** shows the same data in detail. A reset triggers a check. Wait for fresh usage before assuming the limit has renewed.
 - Open the **Settings** gear from the sidebar or phone drawer. Appearance stays on this device. Installed plugins shows the service profile’s inventory. About separates server connectivity from Codex availability. **Review** returns to pending work without answering it.
 - Scroll wide assistant tables sideways and use **Copy table** for the Markdown source.
-- Open trusted [interactive previews](#optional-interactive-previews) explicitly. Older path-based references remain unavailable.
+- Open [project files](#project-files) from completed answers. Run [interactive previews](#optional-interactive-previews) only when you trust them.
 - Review delegated agents and their pending requests in the parent conversation, including after switching devices. Review each decision individually. **Stop agent** interrupts the selected worker’s current turn. Wait for all workers to settle before handing the thread to the CLI.
 - Choose an owner-wide default in **Settings → Permissions**. The composer checkbox sets an explicit per-conversation choice. Its menu offers **Use Settings default** to inherit again. A mixed checkbox means native routing is unknown. Changes apply on the next normal send. Codex may still ask for approval.
 - In **Settings → Notifications**, select **Default** for a chime or **Boop** for a soft spoken notification and use **Preview** to check playback. Sounds start muted, apply to this browser and require the app to stay open. Background playback depends on the browser.
 - Prompt predictions and AI title generation are unavailable in production. Rename conversations with the header pencil.
 
 Read the [0.3.0 design](docs/superpowers/specs/2026-12-28-codex-web-ui-0.3.0-design.md) and [upgrade instructions](docs/operations.md#upgrade-and-rollback) before upgrading an existing installation.
+
+## Project files
+
+Select a supported file link in a completed assistant answer, including an older conversation. The reader opens in a new tab and leaves the chat and draft in place. If the browser blocks the tab, choose **Open artifact**. Use **Copy link** to reopen the same address on another device. Only the signed-in owner can read or download files. Signing in at a bookmark returns you to that file.
+
+| File | Reader | Limit |
+| --- | --- | --- |
+| UTF-8 Markdown (`.md`, `.markdown`) and plain text (`.txt`) | Rendered Markdown with **Source** toggle, or plain text | 2 MiB |
+| Static PNG, JPEG and WebP | Image with zoom | 10 MiB and 40 megapixels |
+| PDF, HTML (`.html`, `.htm`), CSV and conventional single-disk ZIP | Download only. Open PDFs in your device viewer. | 25 MiB |
+| Interactive preview card | **Open in new tab**, then **Open preview** for the verified revision | 5 MiB |
+
+Reload an ordinary file to read its latest saved contents. **Download** also reads the current file. Heading and line references open the whole document. Local links inside a document are inactive. For a fixed preview, changing or deleting the file makes the bookmark unavailable. See [artifact access and retention](docs/operations.md#artifact-access-and-retention) for restrictions and troubleshooting.
 
 ## Build and test
 

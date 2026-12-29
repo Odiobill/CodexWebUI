@@ -84,6 +84,8 @@ Expect `Linger=yes`, a private listener and `{"ready":true}`. Readiness checks t
 
 Adapt the [Caddy site block](../deploy/Caddyfile.example) to your DNS name. Validate the merged configuration before reloading the proxy. Use a valid TLS certificate. Forward the whole site, including the WebSocket upgrade at `/api/live`, with the original Origin header. Disable proxy caching for private data and avoid logging request bodies, cookies, headers or query strings. Allow space for 40 MiB of uploads plus multipart overhead.
 
+Exclude both `/artifacts/` and `/api/artifacts/` from proxy caches and redact the entire request target for those prefixes in access logs, error logs and tracing. Check the original request line and any recorded referrer as well. Suppressing query strings alone leaves the bookmark ID in the path. On staging, open and download a synthetic artifact and confirm that no identifier appears in the logs.
+
 **Bridge networking.** A container's loopback reaches the container. For a bridged proxy, map a host name such as `host.docker.internal` to `host-gateway` in the proxy's container configuration. Check the address it resolves to from inside that container. Bind the app's `HOST` to the corresponding private host bridge IP, set the proxy upstream to `host.docker.internal:8787` and restrict access to the intended proxy with the host firewall. Verify `/ready` from the proxy network and check that other machines and unrelated containers cannot connect directly. Keep port 8787 unpublished.
 
 After a configuration change, finish all turns, run `systemctl --user daemon-reload` for unit edits and `systemctl --user restart codex-web-ui.service` to apply the change. Check `https://your-host/ready`, then sign in and confirm an authenticated WebSocket upgrade returns 101. A 403 on a same-site send or upgrade usually warrants checking `ORIGIN` and forwarding. Confirm the raw listener is unreachable from outside the private boundary.
@@ -110,9 +112,19 @@ Sessions expire 30 days after login. Revocation or expiry closes the affected li
 - Use one writer per conversation. Finish the turn, use **Copy thread ID**, then run `codex resume THREAD_ID` in the same project. Codex may take about 60 seconds after `thread/unsubscribe` to release the writer. Wait and retry. Close the CLI session before reopening the thread on the web.
 - Send up to four still PNG, JPEG or WebP images per message, each up to 10 MiB and 40 megapixels. The 40 MiB cumulative limit per turn includes **Steer**. Runtime limits may be tighter. Very large native history can still exceed the 64 MiB Codex frame limit. Inspect that history in the CLI. For a live image placeholder, refresh the authenticated conversation to load inline image data when available. External image URLs and file paths stay unavailable.
 
+## Artifact access and retention
+
+Each owner-only bookmark requires a live connection. Every read, download and preview activation verifies the original assistant reference, thread membership and project directory. Removing or replacing a registration invalidates its bookmarks. A deleted file, a changed link or an unverifiable thread can also make a bookmark unavailable. Check the registration and original message before asking for a fresh link.
+
+A dedicated lookup can use up to 100 RPC pages in 10 seconds. At most two scans run per App Server. A timed-out call can occupy a slot until it settles. If verification fails temporarily, check Codex connectivity and retry. Very old answers or large turns can exceed the budget repeatedly. Inline previews keep their separate 20-page limit.
+
+Use project-relative links or absolute paths inside the registered root. See the [file types and limits](../README.md#project-files). The reader rejects traversal, queries, symlinks, hard links, hidden components, dependency directories and common credential or key names. It excludes SVG, animated images, logs, source and configuration formats. ZIP support requires a conventional single-disk central directory. Split and ZIP64 archives are unsupported. The service checks archive structure without unpacking entries. Filename and content checks cannot detect every secret or unsafe download.
+
+Ordinary bookmarks follow saved file changes. For an [interactive preview](#interactive-previews), retain the original revision unchanged and create a separate revision for edits. Each new visit requires consent before scripts run. The database stores bookmark IDs, message coordinates and target digests. It contains no archived file bytes, raw artifact paths or message text in the bookmark table. Back up project files and any required preview revisions separately.
+
 ## Upgrade and rollback
 
-Use an independent SSH session for a separately approved rollout. Opening 0.2.0 state with 0.3.0 migrates schema 7 to schema 8. This adds owner preferences while preserving explicit per-conversation reviewer choices. Before running any new command that opens application state, retain the matching 0.2.0 build and an integrity-checked schema 7 backup. Use that pair for rollback.
+Use an independent SSH session for a separately approved rollout. The artifact build migrates schema 8 to schema 9 on first open, adding bookmark mappings and invalidation on registration changes. A schema 7 installation first applies the schema 8 owner preferences migration. Before any new command opens application state, retain the previous build and a matching integrity-checked backup for rollback.
 
 Prepare and test the new revision in a separate checkout. Record the current revision, unit and environment. Finish active turns and wait for delegated workers to settle, then stop the service before changing code or data. Run each step individually and stop on any error or integrity result other than `ok`. The example uses the default state directory and the SQLite CLI. Adjust both backup and restore paths for a custom `STATE_DIR`.
 
@@ -128,7 +140,7 @@ sqlite3 "$backup/state.sqlite" 'PRAGMA integrity_check; PRAGMA user_version'
 printf '%s\n' "$backup"
 ```
 
-Require a successful backup and results of `ok` and `7` for a 0.2.0 backup. Keep the backup private and record its location. Retain the old checkout for rollback. Put the new build at the unit's working directory, reload systemd if the unit changed, start with `systemctl --user start codex-web-ui.service` and repeat the health and sign-in checks. Opening the database applies migrations.
+Require a successful backup and results of `ok` and the expected source version (`8` for the pre-artifact 0.3.0 build or `7` for 0.2.0). Keep the backup private and record its location. Retain the old checkout for rollback. Put the new build at the unit's working directory, reload systemd if the unit changed, start with `systemctl --user start codex-web-ui.service` and repeat the health and sign-in checks. After startup, verify that `sqlite3 "$db" 'PRAGMA user_version'` reports `9`. Restoring an older backup loses any bookmark mappings created since that backup.
 
 After upgrading, refresh each open browser tab and installed app before sending messages or answering approvals. Check that About shows 0.3.0. An old client cannot send a normal turn against a newer saved reviewer revision. An old page may still show obsolete controls. Reopen the conversation and check the current pending request before deciding.
 

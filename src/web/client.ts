@@ -16,7 +16,11 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
   const headers = new Headers(init.headers)
   if (typeof init.body === "string" && !headers.has("content-type")) headers.set("content-type", "application/json")
   if (token && !["GET", "HEAD"].includes(init.method?.toUpperCase() ?? "GET")) headers.set("x-csrf-token", token)
-  const response = await fetch(path, { ...init, headers, credentials: "same-origin", mode: "same-origin",
+  // WebKit sends Origin: null on reader POSTs under the document's no-referrer policy.
+  // Keep the required Origin while omitting the bookmark from Referer.
+  const readerPost = init.method === "POST" && location.pathname.startsWith("/artifacts/")
+  const response = await fetch(path, { ...init, ...(readerPost && { referrerPolicy: "strict-origin" }),
+    headers, credentials: "same-origin", mode: "same-origin",
     cache: "no-store", redirect: "error" })
   if (!response.ok) {
     if (response.status === 401 && token && token === csrfToken) window.dispatchEvent(new Event("sessionexpired"))

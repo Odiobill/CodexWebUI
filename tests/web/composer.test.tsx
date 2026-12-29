@@ -20,6 +20,7 @@ const lookups: string[] = []
 const preferences: unknown[] = []
 let savePreference: (body: object) => Promise<Response>
 let defaultReviewer: string | undefined
+let prediction: () => Promise<Response>
 let mobile: boolean
 let turns: LiveTurn[]
 let data: Snapshot
@@ -48,7 +49,7 @@ beforeEach(() => {
     summaries: [{ ...target, title: "Existing", updatedAt: 123, state: "idle", unread: false }],
     next: {}, turns: { items: [], next: null }, partials: [], pending: [], notices: [], unread: [],
     reviewer: { choice: null, revision: 0, observed: null, availability: "unknown" },
-    preferences: { reviewer: { choice: null, revision: 0 }, naming: { enabled: false, revision: 0 } },
+    preferences: { reviewer: { choice: null, revision: 0 }, predictions: { enabled: false, revision: 0 }, naming: { enabled: false, revision: 0 } },
     runtime: { generation: "g", message: "Connected" }, warning: null,
   }
   vi.stubGlobal("matchMedia", () => ({ matches: mobile, addEventListener() {}, removeEventListener() {} }))
@@ -71,6 +72,7 @@ beforeEach(() => {
       lookups.push(id)
       return lookup(id)
     }
+    if (url === "/api/threads/suggest-prompt") return prediction()
     if (url.includes("/threads/")) return Response.json({ items: turns, next: null })
     if (new Headers(init.headers).get("x-csrf-token") !== "secret") return fail(403)
     const body = JSON.parse(String(init.body))
@@ -946,5 +948,30 @@ it("leaves Tab navigation unchanged and keeps generation out of unsent drafts", 
   expect(input()).not.toHaveFocus()
   expect(input()).toHaveValue("Draft")
   expect(screen.queryByLabelText("Rename conversation")).toBeNull()
+  expect(posts).toHaveLength(0)
+})
+
+it("requests a prediction deliberately, ignores late output and accepts with Tab without sending", async () => {
+  turns = [{ id: "last", state: "completed", items: [] }]
+  data.titlesAvailable = true
+  data.selectedName = { ...target, title: "Existing", nativeName: null }
+  data.preferences!.predictions.enabled = true
+  const late = Promise.withResolvers<Response>()
+  const generate = vi.fn(() => late.promise)
+  prediction = generate
+  render(<App />)
+  await open(/Existing/)
+  expect(generate).not.toHaveBeenCalled()
+  await click("Suggest prompt")
+  type("My draft")
+  await act(async () => late.resolve(Response.json({ status: "suggested", text: "Late" })))
+  expect(input()).toHaveValue("My draft")
+  type("")
+  expect(screen.queryByLabelText("Accept suggested prompt")).toBeNull()
+  prediction = async () => Response.json({ status: "suggested", text: "Could you add tests?" })
+  await click("Suggest prompt")
+  await screen.findByLabelText("Accept suggested prompt")
+  fireEvent.keyDown(input(), { key: "Tab" })
+  expect(input()).toHaveValue("Could you add tests?")
   expect(posts).toHaveLength(0)
 })

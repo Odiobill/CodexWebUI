@@ -330,13 +330,13 @@ it("recognizes only explicit reviewer policy rejections and redacts the message"
   }
 })
 
-it("keeps standard initialization and native predictions off on an unverified runtime", async () => {
+it("keeps sampling and predictions unavailable on an unrecognized API-key connection", async () => {
   await app.runtime.retry()
   const rpc = app.runtime.current!
   const { hello, optionalCalls } = await rpc.call("fixture/optional", {}) as {
     hello: { params: unknown }, optionalCalls: { method: string }[]
   }
-  expect(hello.params).not.toHaveProperty("capabilities.experimentalApi")
+  expect(hello.params).toHaveProperty("capabilities.experimentalApi", true)
   expect(optionalCalls.filter(c => c.method.startsWith("thread/sample"))).toHaveLength(0)
   expect(optionalCalls.filter(c => c.method.startsWith("thread/prediction"))).toHaveLength(0)
   expect(rpc.sample).toBeUndefined()

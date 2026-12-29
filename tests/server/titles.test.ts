@@ -45,14 +45,19 @@ beforeEach(async () => {
   turn = { id: "last", status: "completed", items: [] }
   rpc = {
     generation: "test",
+    async checkSubscription() { return true },
     sample(params) {
       calls.push(["thread/sample", params])
       return { id: 44, result: sample.promise }
     },
     async call(method, params) {
       calls.push([method, params])
+      if (method === "config/read") return { config: { model_provider: "openai" } }
+      if (method === "model/list") return { data: ["luna", "terra"].map(model => ({
+        model, defaultReasoningEffort: "low", supportedReasoningEfforts: [{ reasoningEffort: "low" }],
+      })) }
       if (method === "thread/resume") thread.status.type = "idle"
-      const native = { ...thread, id: "old", updatedAt: 1, ephemeral: false, preview: "First message" }
+      const native = { modelProvider: "openai", ...thread, id: "old", updatedAt: 1, ephemeral: false, preview: "First message" }
       if (method === "thread/list") return { data: [native] }
       if (method === "thread/turns/list") return { data: [turn] }
       if (method === "thread/unsubscribe") return { status: "unsubscribed" }
@@ -622,4 +627,65 @@ it.each([
   sample.resolve({ ...response('{"title":null}'), sourceTurnId: "topic" })
   await complete("topic", "Buon pomeriggio, controlla i backup", "Le copie durano trenta giorni")
   expect(sampled()).toEqual(["topic"])
+})
+
+const predict = () => post({ ...input(), sourceTurnId: "last", revision: 1 }, "/api/threads/suggest-prompt")
+
+it("requires a current opt-in and returns a private, source-bound suggestion without naming or sending", async () => {
+  expect((await predict()).json().status).toBe("unavailable")
+  app.preferences.set({ key: "predictions", enabled: true, model: "terra", revision: 0 })
+  expect((await post({ ...input(), sourceTurnId: "other", revision: 1 }, "/api/threads/suggest-prompt")).json().status).toBe("stale")
+  expect(methods()).not.toContain("thread/sample")
+  sample.resolve(response('{"prompt":"Can you add a regression test?"}'))
+  expect((await predict()).json()).toEqual({ status: "suggested", text: "Can you add a regression test?" })
+  expect(calls).toContainEqual(["thread/sample", expect.objectContaining({ model: "terra", expectedTurnId: "last" })])
+  expect(methods()).not.toContain("thread/name/set")
+  expect(methods()).not.toContain("turn/start")
+})
+
+it("cancels a prediction on withdrawal and ignores late output", async () => {
+  app.preferences.set({ key: "predictions", enabled: true, revision: 0 })
+  const pending = predict()
+  await vi.waitFor(() => expect(methods()).toContain("thread/sample"))
+  await post({ key: "predictions", enabled: false, revision: 1 }, "/api/preferences")
+  expect((await pending).json().status).toBe("stale")
+  expect(calls).toContainEqual(["thread/sample/cancel", { requestId: 44 }])
+  sample.resolve(response('{"prompt":"Late text"}'))
+})
+
+it("uses the chosen title model and refuses to substitute a missing model", async () => {
+  app.preferences.set({ key: "naming", enabled: true, revision: 0, model: "missing" })
+  expect((await post(input())).json().status).toBe("unavailable")
+  expect(methods()).not.toContain("thread/sample")
+  app.preferences.set({ key: "naming", enabled: true, revision: 1, model: "luna" })
+  sample.resolve(response())
+  expect((await post(input())).json().status).toBe("suggested")
+  expect(calls).toContainEqual(["thread/sample", expect.objectContaining({ model: "luna" })])
+})
+
+it("rejects threads using another model provider before resuming them", async () => {
+  Object.assign(thread, { modelProvider: "other" })
+  sample.resolve(response())
+  expect((await post(input())).json().status).not.toBe("suggested")
+  expect(methods()).not.toContain("thread/resume")
+})
+
+it.each([undefined, async () => false])("fails closed if the subscription cannot be verified (%s)", async check => {
+  rpc.checkSubscription = check
+  sample.resolve(response())
+  expect((await post(input())).json().status).toBe("unavailable")
+  expect(methods()).not.toContain("thread/sample")
+})
+
+it.each(['{"prompt":null,"prompt":"Override"}', '{"prompt":"password=1234"}', '{"prompt":"Ask","tool":true}'])(
+  "discards unsafe or malformed predictions (%s)", async text => {
+    app.preferences.set({ key: "predictions", enabled: true, revision: 0 })
+    sample.resolve(response(text))
+    expect((await predict()).json()).toEqual({ status: "unavailable" })
+  })
+
+it("rejects unknown model selections without updating the owner preference", async () => {
+  const result = await post({ key: "naming", revision: 0, enabled: true, model: "missing" }, "/api/preferences")
+  expect(result.statusCode).toBe(400)
+  expect(app.preferences.get().naming).toEqual({ enabled: false, revision: 0 })
 })

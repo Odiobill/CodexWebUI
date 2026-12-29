@@ -443,3 +443,8 @@ dialog.preview-card.expanded { position: fixed; inset: 0; width: 100%; height: 1
   .artifact-actions button, .artifact-actions a { min-height: 44px; padding-inline: 8px }
   .artifact-actions button:first-child:not(.copy) { margin-right: auto }
 }
+
+.conversation-option { border-top: 1px solid var(--edge); padding: 20px 0 }
+.conversation-option select { max-width: 62%; min-width: 0 }
+.prompt-action { flex-wrap: wrap; margin-bottom: 4px; font-size: 13px; color: var(--sub) }
+.prompt-action button { color: var(--a); background: var(--sel); padding: 7px 10px; border-radius: 8px }

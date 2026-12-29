@@ -16,7 +16,7 @@ const thread = z.object({
   id: z.string().min(1), cwd: z.string(), source: z.unknown(), updatedAt: z.int(),
   name: z.string().nullish(), preview: z.string(), parentThreadId: z.string().nullish(),
   ephemeral: z.boolean(), archived: z.boolean().optional(),
-  model: z.string().nullish(), reasoningEffort: z.string().nullish(),
+  modelProvider: z.string().nullish(), model: z.string().nullish(), reasoningEffort: z.string().nullish(),
   status: z.object({
     type: z.enum(["notLoaded", "idle", "active", "systemError"]),
     activeFlags: z.array(z.string()).optional(),
@@ -488,7 +488,7 @@ export function createHistory(current: () => Rpc | null, requireRegistration: (i
       try {
         const reading = check(target, rpc, project)
         const candidate = await (stopped ? Promise.race([reading, stopped.then(() => undefined)]) : reading)
-        if (!candidate || candidate.name !== expectedName || !ownsLease() || !valid()) return
+        if (!candidate || candidate.modelProvider !== "openai" || candidate.name !== expectedName || !ownsLease() || !valid()) return
         if (automatic && candidate.source !== "appServer") return
         if (automatic && candidate.status.type === "active") return null
         if (candidate.status.type === "notLoaded") {
@@ -502,7 +502,7 @@ export function createHistory(current: () => Rpc | null, requireRegistration: (i
           const { thread: resumed } = await loaded.result
           if (!ownsLease() || resumed.id !== threadId || !belongs(resumed, project.path) || resumed.status.type !== "idle") return
           lease.owns = true
-          if (!valid()) return
+          if (resumed.modelProvider !== "openai" || !valid()) return
         } else if (candidate.status.type !== "idle") return
         acquired = true
         return {
@@ -512,7 +512,7 @@ export function createHistory(current: () => Rpc | null, requireRegistration: (i
             const latest = await page(rpc, "thread/turns/list",
               { threadId, sortDirection: "desc", itemsView: subject ? "full" : "notLoaded", limit: 1 }, nativeTurn)
             const source = await check(target, rpc, project)
-            if ((automatic && source.source !== "appServer") || source.status.type !== "idle" || source.name !== expectedName || !valid() ||
+            if (source.modelProvider !== "openai" || (automatic && source.source !== "appServer") || source.status.type !== "idle" || source.name !== expectedName || !valid() ||
               !ownsLease() || latest.data.length !== 1) return
             const turn = latest.data[0]
             if (turn.status !== "completed") return

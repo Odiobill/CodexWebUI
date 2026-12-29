@@ -143,7 +143,10 @@ test("keeps private names, messages and worker details out of URLs, logs, storag
   await page.getByLabel("Title", { exact: true }).fill("ConfidentialName")
   await page.getByRole("button", { name: "Save", exact: true }).click()
   await expect(page.getByRole("heading", { name: "ConfidentialName" })).toBeVisible()
+  // The live name can arrive before the save response closes the modal.
+  await expect(page.getByRole("dialog")).toHaveCount(0)
   await page.getByLabel("Message Codex").fill("ConfidentialMessage")
+  await expect(page.getByLabel("Message Codex")).toHaveValue("ConfidentialMessage")
   await page.getByRole("button", { name: "Send message" }).click()
   await expect(page.getByRole("button", { name: "Steer" })).toBeVisible()
   const child = fixture.app.runtime.current!

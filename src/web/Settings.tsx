@@ -4,7 +4,7 @@ import { resolveReviewer, type Reviewer, type ReviewerState } from "../shared/re
 import { reviewerLabel } from "./ReviewerControl"
 import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import { ArrowLeft, Bell, MessagesSquare, ShieldCheck, ChevronRight, CircleHelp, Info, Package, Palette, RefreshCw, ChartNoAxesColumn } from "lucide-react"
-import type { Target } from "../shared/api"
+import { modelOptionsSchema, type ModelOptions, type Target } from "../shared/api"
 import { sameTarget } from "../shared/events"
 import { inventorySchema, aboutSchema, type Inventory, type About } from "../shared/installation"
 import type { Workspace } from "./workspace"
@@ -163,38 +163,68 @@ export function Permissions({ settings, current, save, offline }: PermissionProp
   </>
 }
 
-function Conversations({ naming, available, offline, save }: Pick<PermissionProps, "offline" | "save"> & {
-  naming?: OwnerSettings["naming"]
+function Conversations({ settings, available, offline, save }: Pick<PermissionProps, "offline" | "save"> & {
+  settings?: OwnerSettings
   available: boolean
 }) {
   const [saving, setSaving] = useState(false)
   const [failed, setFailed] = useState(false)
-  async function toggle() {
-    if (!naming || saving || offline || (!available && !naming.enabled)) return
-    setSaving(true)
-    setFailed(false)
-    try { await save({ key: "naming", revision: naming.revision, enabled: !naming.enabled }) }
-    catch { setFailed(true) }
-    finally { setSaving(false) }
+  const [models, setModels] = useState<ModelOptions["models"]>()
+  useEffect(() => {
+    if (offline || !available) return
+    const controller = new AbortController()
+    void request("/api/models", { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]) })
+      .then(data => modelOptionsSchema.parse(data).models).catch(() => [])
+      .then(rows => { if (!controller.signal.aborted) setModels(rows) })
+    return () => controller.abort()
+  }, [offline, available])
+
+  function control(key: "naming" | "predictions", label: string, modelLabel: string, detail: string) {
+    const value = settings?.[key]
+    const disabled = !value || saving || offline
+    const missing = value?.model && !models?.some(m => m.model === value.model)
+    async function update(enabled: boolean, model?: string | null) {
+      if (!value || disabled) return
+      setSaving(true)
+      setFailed(false)
+      try { await save({ key, revision: value.revision, enabled, model }) }
+      catch { setFailed(true) }
+      finally { setSaving(false) }
+    }
+    return <section className="conversation-option">
+      <label className="row"><strong className="fill">{label}</strong>
+        <input type="checkbox" checked={!!value?.enabled} aria-describedby={key + "-info experiment-info"}
+          disabled={disabled || (!value?.enabled && (!available || !!missing))}
+          onChange={event => void update(event.target.checked)} />
+      </label>
+      <p id={key + "-info"}>{detail}</p>
+      <label className="row"><span className="fill">{modelLabel}</span>
+        <select aria-label={modelLabel} disabled={disabled || !available} value={value?.model ?? ""}
+          onChange={event => void update(!!value?.enabled, event.target.value || null)}>
+          <option value="">Same as conversation</option>
+          {missing && <option disabled value={value?.model ?? ""}>{value?.model} (unavailable)</option>}
+          {models?.map(m => <option key={m.model} value={m.model}>{m.name}</option>)}
+        </select>
+      </label>
+      {missing && models && <p role="status">Choose an available model to resume generation.</p>}
+    </section>
   }
   return <>
-    <label className="row"><strong className="fill">Automatically name new conversations</strong>
-      <input type="checkbox" checked={!!naming?.enabled} aria-describedby="naming-info"
-        disabled={offline || saving || !naming || (!available && !naming.enabled)} onChange={() => void toggle()} />
-    </label>
-    <div id="naming-info">
-      <p>When you turn this on, Codex can name a new Web UI conversation once during its first three successful exchanges.
-        This applies across devices. Existing conversations and names you choose stay unchanged.</p>
-      <p>Using conversation context to generate titles may incur additional subscription usage.</p>
-      {offline || !naming ? <p>Reconnect to change this setting.</p>
-        : !available && <p>Title generation is unavailable because this Codex connection hasn’t been verified for it.</p>}
+    <div id="experiment-info">
+      <strong>Experimental features · Off by default</strong>
+      <p>These settings apply across devices. Codex receives conversation context and project instructions.
+        Generated text can be inaccurate or expose private details. Tools or hooks may run during generation.</p>
+      <p>Requests may incur additional subscription usage. Switching models can reduce cache reuse and use more quota.</p>
     </div>
+    {offline || !settings ? <p>Reconnect to change these settings.</p>
+      : !available ? <p>Generation is unavailable. It requires a supported Codex CLI signed in with ChatGPT.</p>
+      : models?.length === 0 && <p>Model list unavailable. You can still use the conversation model.</p>}
+    {control("naming", "Automatically name new conversations", "Title model",
+      "Codex can save one title during the first three successful exchanges in a new Web UI conversation. Existing titles and manual names stay unchanged.")}
+    {control("predictions", "Prompt predictions", "Prediction model",
+      "Choose Suggest prompt after a reply. Press Tab or tap the suggestion to edit it. You decide whether to send it.")}
     {saving && <p role="status">Saving…</p>}
     {failed && <p role="alert">Could not confirm the change. Review the current setting before trying again.</p>}
-    <label className="row"><strong className="fill">Prompt predictions</strong>
-      <input type="checkbox" disabled checked={false} aria-describedby="prediction-info" />
-    </label>
-    <p id="prediction-info">Off. The connected Codex version doesn’t support prompt predictions.</p>
   </>
 }
 
@@ -241,7 +271,7 @@ export function Settings(props: Props) {
           ? <Permissions settings={workspace.snapshot.preferences} current={props.current}
               offline={workspace.connection !== "connected"} save={savePreference} />
           : <p role="status">Approval preferences unavailable. Reconnect to refresh.</p>)}
-        {detail === "conversations" && <Conversations naming={workspace.snapshot?.preferences?.naming}
+        {detail === "conversations" && <Conversations key={workspace.snapshot?.runtime.generation} settings={workspace.snapshot?.preferences}
           available={!!workspace.snapshot?.titlesAvailable && !!workspace.snapshot.runtime.generation}
           offline={workspace.connection !== "connected"} save={savePreference} />}
         {detail === "notifications" && <NotificationSettings />}

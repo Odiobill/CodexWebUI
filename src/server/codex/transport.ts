@@ -1,4 +1,3 @@
-import { verifiedSampling } from "./sampling.js"
 import { parseCliVersion } from "../version.js"
 import { spawn } from "node:child_process"
 import { randomUUID } from "node:crypto"
@@ -15,7 +14,8 @@ export interface Rpc {
   readonly cliVersion?: string | null
   readonly generation: string
   call(method: string, params: unknown): Promise<unknown>
-  sample?(params: { threadId: string; expectedTurnId: string; prompt: string; disableMcp: true }): {
+  checkSubscription?(): Promise<boolean>
+  sample?(params: { model?: string; threadId: string; expectedTurnId: string; prompt: string; disableMcp: true }): {
     id: number; result: Promise<unknown>
   }
   forget?(id: Id): void
@@ -94,21 +94,22 @@ class Connection implements Rpc {
   async initialize() {
     const timeout = setTimeout(() => this.stop(), 15000)
     try {
-      const sampling = verifiedSampling()
-      const capabilities = sampling ? { experimentalApi: true, requestAttestation: false } : undefined
+      // Negotiation is connection-wide. Enabling a feature must never restart an active turn.
+      const capabilities = { experimentalApi: true, requestAttestation: false }
       const hello = initialized.parse(await this.call("initialize", { clientInfo, capabilities }))
       this.cliVersion = parseCliVersion(hello.userAgent)
       this.send({ method: "initialized" })
       const state = account.parse(await this.call("account/read", { refreshToken: false }))
       if (state.requiresOpenaiAuth && !state.account) throw new Error(login)
       if (this.ended || this.draining) throw lost(false)
-      if (sampling) this.sample = ({ threadId, expectedTurnId, prompt }) => {
+      if (this.cliVersion !== "0.172.0" || state.account?.type !== "chatgpt") return this
+      this.sample = ({ threadId, expectedTurnId, prompt, model }) => {
         if (!this.sample) throw new Error("Sampling unavailable")
         if (this.samples.size >= 2) throw new Error("Sampling busy")
-        const { id, result } = this.request("thread/sample", { threadId, expectedTurnId, prompt, disableMcp: true })
+        const { id, result } = this.request("thread/sample", { threadId, expectedTurnId, prompt, model, disableMcp: true })
         this.samples.add(id)
         return { id, result: result.catch(error => {
-          if (error.code === -32600 || error.code === -32601) this.sample = undefined
+          if (error.code === -32601) this.sample = undefined
           throw error
         }).finally(() => { this.samples.delete(id) }) }
       }
@@ -143,6 +144,12 @@ class Connection implements Rpc {
       this.dispatch(frame)
       start = end + 1
     }
+  }
+
+  async checkSubscription() {
+    const state = account.parse(await this.call("account/read", { refreshToken: false }))
+    if (state.account?.type !== "chatgpt") this.sample = undefined
+    return !!this.sample
   }
 
   private dispatch(frame: ReturnType<typeof decode>) {

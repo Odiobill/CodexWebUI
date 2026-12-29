@@ -89,6 +89,13 @@ const migrations = [
       DELETE FROM artifacts WHERE projectId=NEW.id;
     END;
   `,
+  `
+    ALTER TABLE owner_settings ADD COLUMN naming_model TEXT;
+    ALTER TABLE owner_settings ADD COLUMN predictions_model TEXT;
+    ALTER TABLE owner_settings ADD COLUMN predictions_enabled INTEGER NOT NULL DEFAULT 0 CHECK (predictions_enabled IN (0,1));
+    ALTER TABLE owner_settings ADD COLUMN predictions_revision INTEGER NOT NULL DEFAULT 0 CHECK (predictions_revision >= 0);
+    UPDATE owner_settings SET naming_enabled=0, naming_revision=naming_revision+1 WHERE naming_enabled=1;
+  `,
 ]
 
 function migrate(db: DatabaseSync) {

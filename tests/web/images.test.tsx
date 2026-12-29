@@ -11,7 +11,7 @@ const workspace: Workspace = {
   connection: "connected", refresh: vi.fn(), loadTurns: vi.fn(), loadThreads: vi.fn(),
   snapshot: { generation: "g", seq: 1, target, pending: [], summaries: [], partials: [], unread: [],
     reviewer: { choice: null, revision: 0, observed: null, availability: "unknown" },
-    preferences: { reviewer: { choice: null, revision: 0 }, naming: { enabled: false, revision: 0 } },
+    preferences: { reviewer: { choice: null, revision: 0 }, predictions: { enabled: false, revision: 0 }, naming: { enabled: false, revision: 0 } },
     runtime: { generation: "g", message: "" }, warning: null, turns: { items: [], next: null }, next: {}, notices: [],
     projects: [{ id: "p", name: "Kit", path: "/test", available: true }] },
 }

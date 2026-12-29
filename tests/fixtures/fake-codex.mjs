@@ -12,7 +12,7 @@ let first
 const send = frame => process.stdout.write(JSON.stringify(frame) + "\n")
 const fixture = process.argv[1] + ".e2e"
 const thread = existsSync(fixture) && {
-  id: "backup", sessionId: "backup", parentThreadId: null, cwd: readFileSync(fixture, "utf8"), source: "cli", updatedAt: Math.floor(Date.now() / 1000),
+  id: "backup", modelProvider: "openai", sessionId: "backup", parentThreadId: null, cwd: readFileSync(fixture, "utf8"), source: "cli", updatedAt: Math.floor(Date.now() / 1000),
   name: "Backup dry run " + "long-title-".repeat(10), ephemeral: false, status: { type: "idle" },
   preview: "Add a dry-run flag so I can preview which backups would be deleted.",
 }
@@ -43,7 +43,8 @@ for await (const line of input) {
     hello = { method, params }
     clientVersion = params.clientInfo.version
     initializations++
-    respond({ codexHome: "/fake", platformFamily: "unix", platformOs: "linux", userAgent: "fake" })
+    respond({ codexHome: "/fake", platformFamily: "unix", platformOs: "linux", userAgent: "fake",
+      ...existsSync(process.argv[1] + ".subscription") && { userAgent: "codex_web_ui/0.172.0" } })
   } else if (method === "initialized") {
     initialized = true
   } else if (!initialized) {
@@ -51,6 +52,8 @@ for await (const line of input) {
   } else if (method === "thread/sample") {
     if (!hello.params.capabilities?.experimentalApi || params.threadId === "unsupported") {
       send({ id, error: { code: -32601, message: "unsupported" } })
+    } else if (params.threadId === "stale") {
+      send({ id, error: { code: -32600, message: "stale" } })
     } else if (params.threadId !== "hold") {
       respond({ sourceTurnId: params.expectedTurnId, responseId: "response", text: "ok",
         inputTokens: null, cachedInputTokens: null, outputTokens: null })
@@ -65,7 +68,7 @@ for await (const line of input) {
   } else if (method === "account/read") {
     const local = existsSync(process.argv[1] + ".local")
     const missing = existsSync(process.argv[1] + ".missing")
-    const result = { requiresOpenaiAuth: !local, account: missing || local ? null : { type: "apiKey" } }
+    const result = { requiresOpenaiAuth: !local, account: missing || local ? null : { type: existsSync(process.argv[1] + ".subscription") ? "chatgpt" : "apiKey" } }
     if (existsSync(process.argv[1] + ".flood")) {
       for (let i = 0; i < 257; i++) send({ method: "progress" })
     }

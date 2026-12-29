@@ -87,11 +87,16 @@ afterEach(async () => {
 })
 
 it("keeps stable authorized links across restart and reads current bytes", async () => {
-  db.exec("DROP TRIGGER IF EXISTS invalidate_artifacts; DROP TABLE IF EXISTS artifacts; PRAGMA user_version=8")
+  db.exec(`DROP TRIGGER IF EXISTS invalidate_artifacts; DROP TABLE IF EXISTS artifacts;
+    ALTER TABLE owner_settings DROP COLUMN naming_model;
+    ALTER TABLE owner_settings DROP COLUMN predictions_enabled;
+    ALTER TABLE owner_settings DROP COLUMN predictions_revision;
+    ALTER TABLE owner_settings DROP COLUMN predictions_model;
+    PRAGMA user_version=8`)
   await restart()
   const [first, second] = await Promise.all([bookmark(), bookmark()])
   expect(first).toBe(second)
-  expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(9)
+  expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(10)
   const plan = await bookmark({ occurrence: 1, expectedDigest: await targetDigest("file", "plan.txt") })
   expect(plan).not.toBe(first)
   expect((await get(plan)).json()).toEqual({ name: "plan.txt", kind: "text", text: "Next" })

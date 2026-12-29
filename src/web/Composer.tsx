@@ -2,6 +2,7 @@ import { useLayoutEffect, useReducer, useRef, useState } from "react"
 import { ArrowUp, Info, Square } from "lucide-react"
 import { sameTarget, siblingWarning } from "../shared/events"
 import { createDrafts, type ComposerProps } from "./drafts"
+import { usePrediction } from "./usePrediction"
 import { Attachments, Previews } from "./Attachments"
 import { ReviewerControl } from "./ReviewerControl"
 import { ModelPicker } from "./ModelPicker"
@@ -36,11 +37,22 @@ export function Composer(props: ComposerProps) {
     (a.target.threadId !== threadId || (!activeTurnId && hasInput)))
   const latest = snapshot?.turns.items[0]
   const prediction = snapshot?.prediction
-  const suggestion = ready && !activeTurnId && !busy && !draft.text && !draft.files.length && prediction && threadId &&
+  const setting = snapshot?.preferences?.predictions
+  const name = snapshot?.selectedName
+  const canPredict = !!(ready && visible && setting?.enabled && snapshot?.titlesAvailable && !activeTurnId &&
+    !busy && !needsReview && !draft.text && !draft.files.length && threadId && latest?.state === "completed" &&
+    name && sameTarget(name, { projectId, threadId }) && !snapshot.pending.some(p => sameTarget(p, name)))
+  const manual = usePrediction(canPredict && name && latest && setting ? {
+    projectId, threadId: name.threadId, expectedName: name.nativeName, sourceTurnId: latest.id,
+    revision: setting.revision, generation: snapshot!.runtime.generation!,
+  } : undefined)
+  const nativeSuggestion = ready && !activeTurnId && !busy && !draft.text && !draft.files.length && prediction && threadId &&
     sameTarget(prediction.target, { projectId, threadId }) && latest?.state === "completed" &&
     latest.id === prediction.sourceTurnId && latest.id !== draft.touched ? prediction.text : undefined
+  const suggestion = manual.text ?? nativeSuggestion
   function accept() {
     if (!suggestion || composing.current) return
+    manual.dismiss()
     touch(latest?.id)
     edit(suggestion)
     editor.current?.focus()
@@ -86,16 +98,23 @@ export function Composer(props: ComposerProps) {
       onDrop={event => add(event.dataTransfer, event)}>
       {draft.imageError && <div className="delivery" role="alert">{draft.imageError}</div>}
       <Previews {...attachments} />
+      {canPredict && !suggestion && <div className="row prompt-action">
+        <button type="button" onClick={manual.pending ? manual.dismiss : () => {
+          manual.generate()
+          editor.current?.focus()
+        }}>{manual.pending ? "Cancel prediction" : "Suggest prompt"}</button>
+        <span role="status">{manual.pending ? "Thinking…" : manual.notice}</span>
+      </div>}
       {suggestion && <button className="tip" aria-label="Accept suggested prompt" tabIndex={-1} onClick={accept}>
         <span className="cut">{suggestion}</span><kbd>Tab</kbd><kbd>Tap</kbd></button>}
       <textarea key={JSON.stringify([projectId, threadId])} ref={editor} aria-label="Message Codex"
         placeholder={suggestion ? "" : threadId ? "Ask for follow-up changes" : "Message Codex"} autoComplete="off"
         value={draft.text} rows={1} onChange={event => { touch(latest?.id); edit(event.target.value) }}
-        onCompositionStart={() => { composing.current = true; touch(latest?.id) }}
+        onCompositionStart={() => { manual.dismiss(); composing.current = true; touch(latest?.id) }}
         onCompositionEnd={() => { composing.current = false }}
         onKeyDown={event => {
           if (event.nativeEvent.isComposing || event.keyCode === 229 || composing.current) return
-          if (event.key === "Escape") touch(latest?.id)
+          if (event.key === "Escape") { manual.dismiss(); touch(latest?.id) }
           if (event.key === "Tab" && !event.shiftKey && suggestion) { event.preventDefault(); accept(); return }
           if (event.key !== "Enter" || event.shiftKey || matchMedia("(max-width: 720px), (pointer: coarse)").matches) return
           event.preventDefault()

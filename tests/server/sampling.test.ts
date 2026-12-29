@@ -2,17 +2,13 @@ import { applyEnvelope } from "../../src/shared/events.js"
 import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, expect, it } from "vitest"
 import { buildApp } from "../../src/server/app.js"
 import { readConfig } from "../../src/server/config.js"
 import { openStore } from "../../src/server/store.js"
 import { samplingAvailable, cancelSample, sampleText } from "../../src/server/codex/sampling.js"
 import type { Rpc } from "../../src/server/codex/transport.js"
 import { pwdScope } from "../fixtures/approval.js"
-
-vi.mock(import("../../src/server/codex/sampling.js"), async original => ({
-  ...await original(), verifiedSampling: () => true,
-}))
 
 let root: string
 let db: ReturnType<typeof openStore>
@@ -25,6 +21,7 @@ beforeEach(async () => {
   const codexPath = join(root, "fake.mjs")
   copyFileSync(new URL("../fixtures/fake-codex.mjs", import.meta.url), codexPath)
   writeFileSync(codexPath + ".e2e", root)
+  writeFileSync(codexPath + ".subscription", "")
   const config = readConfig({ ORIGIN: "https://example.test", STATE_DIR: join(root, "state"), CODEX_PATH: codexPath })
   db = openStore(config.stateDir)
   app = buildApp(config, db)
@@ -130,4 +127,12 @@ it("keeps the selected conversation intact on capability loss within a generatio
   })
   expect(changed.titlesAvailable).toBe(false)
   expect(changed.selectedAlias).toBe("verified")
+})
+
+it("forwards a dedicated model and keeps sampling available after a stale source", async () => {
+  await expect(rpc.sample!({ ...input, threadId: "stale" }).result).rejects.toMatchObject({ code: -32600 })
+  await rpc.sample!({ ...input, threadId: "ok", model: "luna" }).result
+  expect(await rpc.call("fixture/optional", {})).toMatchObject({ optionalCalls: [
+    { method: "thread/sample" }, { params: { model: "luna" } },
+  ] })
 })

@@ -69,7 +69,7 @@ it("confirms only entering automatic review and preserves the revision on cancel
   const confirm = vi.fn(() => false)
   vi.stubGlobal("confirm", confirm)
   const save = vi.fn(async () => {})
-  const settings = { reviewer: { choice: null, revision: 7 }, naming: { enabled: false, revision: 2 } }
+  const settings = { reviewer: { choice: null, revision: 7 }, predictions: { enabled: false, revision: 0 }, naming: { enabled: false, revision: 2 } }
   const view = render(<Permissions settings={settings} save={save} />)
   const [native, manual, automatic] = screen.getAllByRole("radio")
   expect(native).toBeChecked()
@@ -96,7 +96,7 @@ it("places Permissions after Appearance and disables offline edits", () => {
   const page = settings("permissions")
   const workspace = page.props.workspace as Workspace
   workspace.connection = "offline"
-  workspace.snapshot!.preferences = { reviewer: { choice: "user", revision: 2 }, naming: { enabled: false, revision: 0 } }
+  workspace.snapshot!.preferences = { reviewer: { choice: "user", revision: 2 }, predictions: { enabled: false, revision: 0 }, naming: { enabled: false, revision: 0 } }
   render(page)
   expect(screen.getByText("Appearance").closest("button")?.nextElementSibling).toHaveTextContent("Permissions")
   expect(screen.getByRole("radio", { checked: true })).toBeDisabled()
@@ -161,9 +161,13 @@ it("keeps predictions off and allows withdrawing unavailable naming across devic
   const page = settings("conversations")
   const workspace = page.props.workspace as Workspace
   const snapshot = workspace.snapshot!
-  snapshot.preferences = { reviewer: { choice: null, revision: 1 }, naming: { enabled: false, revision: 3 } }
+  snapshot.preferences = { reviewer: { choice: null, revision: 1 }, predictions: { enabled: false, revision: 0 }, naming: { enabled: false, revision: 3 } }
   const edits: unknown[] = []
   vi.stubGlobal("fetch", async (path: string, init: RequestInit) => {
+    if (path === "/api/models") return Response.json({
+      models: [{ model: "luna", name: "Luna", efforts: ["low"], defaultEffort: "low" }],
+      effective: { model: "luna", effort: "low" }, fallback: false,
+    })
     edits.push([path, JSON.parse(String(init.body))])
     return Response.json(snapshot.preferences)
   })
@@ -180,6 +184,11 @@ it("keeps predictions off and allows withdrawing unavailable naming across devic
   expect(screen.getByText(/additional subscription usage/)).toBeVisible()
   snapshot.titlesAvailable = true
   view.rerender(<Settings {...page.props} />)
+  expect(screen.getByText(/experimental features/i)).toBeVisible()
+  expect(screen.getByText(/tools.*hooks/i)).toBeVisible()
+  expect(predictions).toBeEnabled()
+  await screen.findAllByRole("option", { name: "Luna" })
+  expect(screen.getByLabelText("Prediction model")).toHaveValue("")
   fireEvent.click(automatic)
   await vi.waitFor(() => expect(automatic).toBeEnabled())
   expect(edits).toEqual([["/api/preferences", { key: "naming", revision: 3, enabled: true }]])

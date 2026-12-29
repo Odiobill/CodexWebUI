@@ -14,6 +14,14 @@ export type RenameResult = z.infer<typeof renameResult>
 
 export const cancelTitleInput = targetSchema.extend({ requestId: z.uuid() })
 export const suggestTitleInput = cancelTitleInput.extend({ expectedName: z.string().nullable() })
+export const suggestPromptInput = suggestTitleInput.extend({
+  sourceTurnId: z.string().min(1), revision: z.int().nonnegative(),
+})
+export const promptResult = z.discriminatedUnion("status", [
+  z.strictObject({ status: z.literal("suggested"), text: z.string().min(1).max(320) }),
+  z.strictObject({ status: z.enum(["abstained", "unavailable", "stale", "busy"]) }),
+])
+export type PromptResult = z.infer<typeof promptResult>
 export const titleResult = z.discriminatedUnion("status", [
   z.strictObject({ status: z.literal("suggested"), title: z.string() }),
   z.strictObject({ status: z.enum(["abstained", "unavailable", "stale", "busy"]) }),

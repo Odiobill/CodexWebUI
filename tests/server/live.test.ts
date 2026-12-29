@@ -1050,7 +1050,7 @@ it("broadcasts only committed preference edits and recovers a lost reply from a 
   expect((await post({ key: "naming", enabled: true, revision: 0 })).statusCode).toBe(409)
   const race = await Promise.all([post(edit), post(edit), post({ key: "naming", enabled: false, revision: 0 })])
   expect(race.map(r => r.statusCode).sort()).toEqual([200, 200, 409])
-  const committed = { reviewer: { choice: "user", revision: 1 }, naming: { enabled: false, revision: 1 } }
+  const committed = { reviewer: { choice: "user", revision: 1 }, predictions: { enabled: false, revision: 0 }, naming: { enabled: false, revision: 1 } }
   expect((await snapshot()).preferences).toEqual(committed)
   const { applyEnvelope } = await import("../../src/shared/events.js")
   for (const device of [laptop, phone]) {
@@ -1059,8 +1059,8 @@ it("broadcasts only committed preference edits and recovers a lost reply from a 
   }
   const state = await snapshot()
   const merged = applyEnvelope(state, { generation: state.generation, seq: state.seq + 1,
-    change: { type: "preferences", value: { reviewer: { choice: null, revision: 0 }, naming: { enabled: true, revision: 2 } } } })
-  expect(merged.preferences).toEqual({ reviewer: committed.reviewer, naming: { enabled: true, revision: 2 } })
+    change: { type: "preferences", value: { reviewer: { choice: null, revision: 0 }, predictions: { enabled: false, revision: 0 }, naming: { enabled: true, revision: 2 } } } })
+  expect(merged.preferences).toEqual({ reviewer: committed.reviewer, predictions: { enabled: false, revision: 0 }, naming: { enabled: true, revision: 2 } })
 })
 
 async function cues(device: Awaited<ReturnType<typeof connect>>) {

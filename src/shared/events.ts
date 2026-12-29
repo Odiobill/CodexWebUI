@@ -209,6 +209,7 @@ function applyChange(state: Snapshot, change: Change): Snapshot {
       const next = change.value
       return { ...state, preferences: {
         reviewer: current && current.reviewer.revision >= next.reviewer.revision ? current.reviewer : next.reviewer,
+        predictions: current && current.predictions.revision >= next.predictions.revision ? current.predictions : next.predictions,
         naming: current && current.naming.revision >= next.naming.revision ? current.naming : next.naming,
       } }
     }

@@ -149,7 +149,7 @@ export function RenameConversation({ value, ready, titlesAvailable, source, gene
       }}>Undo</button>}
     </div>
     <div className="title-note" role="status">{blocked || (generating ? "Generating…" : notice ||
-      "Generating a title uses conversation context and may count toward your usage limits.")}</div>
+      "Experimental. Generating a title uses conversation context and may count toward your usage limits. Tools or hooks may run. Check for private details before saving.")}</div>
     <div className="row actions">
       <button onClick={close}>Cancel</button>
       <button className="primary" disabled={disabled} onClick={save}>{review ? "Save over newer name" : "Save"}</button>

@@ -14,7 +14,7 @@ import { targetSchema } from "../shared/api.js"
 import type { DatabaseSync } from "node:sqlite"
 import { createNames } from "./codex/names.js"
 import { createTitles } from "./codex/titles.js"
-import { cancelTitleInput, suggestTitleInput, renameInput } from "../shared/names.js"
+import { cancelTitleInput, suggestTitleInput, suggestPromptInput, renameInput } from "../shared/names.js"
 import { createOperations } from "./operations.js"
 import { answerSchema, readSchema, snapshotQuerySchema } from "../shared/events.js"
 import { dismissSchema } from "../shared/notices.js"
@@ -148,8 +148,15 @@ export function installHistory(app: FastifyInstance, db: DatabaseSync, origin: s
       const input = preferenceEditSchema.safeParse(request.body)
       if (!input.success) throw new HistoryError(400, "Invalid preference edit")
       if (!app.auth.valid(request.session!.id)) throw new HistoryError(401, "Session expired")
+      if (input.data.key !== "reviewer" && input.data.model) {
+        const { model } = input.data
+        if (!(await turns.choices()).models.some(row => row.model === model)) {
+          throw new HistoryError(400, "Model unavailable. Refresh and choose again.")
+        }
+        if (!app.auth.valid(request.session!.id)) throw new HistoryError(401, "Session expired")
+      }
       const value = app.preferences.set(input.data)
-      if (input.data.key === "naming") app.titles.revokeAll()
+      if (input.data.key !== "reviewer") app.titles.revokeAll(input.data.key)
       app.live.publish({ type: "preferences", value })
       return value
     })
@@ -171,6 +178,16 @@ export function installHistory(app: FastifyInstance, db: DatabaseSync, origin: s
       const session = request.session!.id
       const valid = () => app.auth.valid(session)
       const result = await app.titles.suggest(target, expectedName, requestId, valid, session)
+      if (!valid()) throw new HistoryError(401, "Session expired")
+      return result
+    })
+    routes.post("/api/threads/suggest-prompt", async request => {
+      const input = suggestPromptInput.safeParse(request.body)
+      if (!input.success) throw new HistoryError(400, "Invalid prediction request")
+      const { expectedName, requestId, sourceTurnId, revision, ...target } = input.data
+      const session = request.session!.id
+      const valid = () => app.auth.valid(session)
+      const result = await app.titles.predict(target, expectedName, requestId, valid, session, { sourceTurnId, revision })
       if (!valid()) throw new HistoryError(401, "Session expired")
       return result
     })

@@ -4,6 +4,8 @@ If `.local/AGENTS.md` exists in this checkout, read it first for host-specific s
 
 ## Start here
 
+See the [roadmap](docs/roadmap.md) for proposed releases, slice IDs and handoffs between chats.
+
 This is a self-hosted PWA for one developer on one Linux server. The first release is implemented. Its central use case is starting a task on desktop, closing every browser, then continuing the same conversation on a phone without repeating an action.
 
 - [README](README.md) covers setup and test commands. [Operations](docs/operations.md) covers installation, release checks, upgrades and recovery.

@@ -2,7 +2,7 @@
 
 Start a Codex task on a Linux VPS, close your laptop, and pick up the conversation from your phone. Codex Web UI is a self-hosted web app for one developer and one server.
 
-[Install and operate the service](docs/operations.md) · [First-release design](docs/superpowers/specs/2026-12-27-codex-web-ui-design.md) · [Interactive design mockup](docs/superpowers/specs/2026-12-27-workspace-mockup.html)
+[Install and operate the service](docs/operations.md) · [Roadmap and chat briefs](docs/roadmap.md) · [First-release design](docs/superpowers/specs/2026-12-27-codex-web-ui-design.md) · [Interactive design mockup](docs/superpowers/specs/2026-12-27-workspace-mockup.html)
 
 ![Desktop and mobile views of the design mockup](docs/assets/workspace.png)
 

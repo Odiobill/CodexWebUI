@@ -926,12 +926,14 @@ it("clears a draft override using the keyboard and follows Settings again", asyn
   expect(posts[0]).not.toHaveProperty("draftReviewer")
 })
 
-it("shows that a next-turn override leaves current work unchanged", async () => {
+it("keeps next-turn guidance in the checkbox description without a visible reminder", async () => {
   turns = [active]
   data.reviewer = { choice: "auto_review", revision: 1, observed: null, availability: "unknown" }
   render(<App />)
   await open(/Existing/)
-  expect(screen.getByText(/Current turn unchanged/)).toBeVisible()
+  expect(reviewer()).toBeChecked()
+  expect(reviewer()).toHaveAccessibleDescription(/Next turn.*Active work keeps its current reviewer/)
+  expect(screen.queryByText(/Current turn unchanged/)).not.toBeInTheDocument()
 })
 
 it("leaves Tab navigation unchanged and keeps generation out of unsent drafts", async () => {

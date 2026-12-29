@@ -96,9 +96,6 @@ export function ReviewerControl({ state, global, ready, active, saving, onChange
           </button>)}
       </div>}
     </div>
-    {status ? <div className="delivery picker-note" role="status">{status}</div>
-      : active && override && state.observed !== override && <div className="delivery picker-note" role="status">
-        Current turn unchanged · Next turn · {reviewerLabel(override)}
-      </div>}
+    {status && <div className="delivery picker-note" role="status">{status}</div>}
   </>
 }

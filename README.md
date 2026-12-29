@@ -14,7 +14,7 @@ A single systemd user service serves the app and runs Codex App Server over stdi
 
 **Access grants the ability to direct Codex with the permissions of your Linux account.** Use a private listener behind one HTTPS origin. Set the owner password and manage device sessions over SSH. Configure Codex sign-in, project trust, plugins and permissions in the CLI.
 
-## Using 0.4.1
+## Using 0.5.0
 
 - Choose **New chat** beside a project. After the first send, the header pencil renames that native conversation. Enter saves and Escape cancels. If another device changed the title, review both versions before saving yours.
 - Expand **Usage** above the connection indicator for remaining limits and local reset times. **Settings → Subscription** shows the same data in detail. A reset triggers a check. Wait for fresh usage before assuming the limit has renewed.

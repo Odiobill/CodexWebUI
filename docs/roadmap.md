@@ -1,6 +1,6 @@
-# Codex Web UI roadmap after 0.4.0
+# Codex Web UI roadmap after 0.5.0
 
-**AS1 is complete.** Keep stdio pending stronger recovery evidence. Voice transcription is shelved by owner choice to keep the service lightweight. IM1 remains eligible.
+**0.5.0 includes experimental conversation assistance.** Both features start off. AS1 is complete. Keep stdio pending stronger recovery evidence. Voice transcription is shelved by owner choice to keep the service lightweight. IM1 remains eligible.
 
 Baseline recorded 2026-12-29 at `39bd803` · Web UI 0.4.0 · SQLite schema 9 · target Codex CLI 0.172.0. The owner confirmed 0.4.0 is running. Check the current checkout and installed CLI before starting each slice.
 
@@ -12,12 +12,13 @@ At the end, update the row below with the outcome and a relative link to the evi
 
 ## Proposed sequence
 
-Priorities reflect the owner's choices. Versions and slice boundaries are proposals. Group slices under one minor release when they deliver a usable feature together. Reserve 0.4.x for maintenance. Move an independent feature forward if another is blocked.
+Priorities reflect the owner's choices. Versions and slice boundaries are proposals. Group slices under one minor release when they deliver a usable feature together. Reserve 0.5.x for maintenance. Move an independent feature forward if another is blocked.
 
 | ID | Priority | Candidate | Outcome | Requires | Status |
 | --- | --- | --- | --- | --- | --- |
 | [AS1](#as1) | P0 | Research | Restart feasibility decision | 0.4.0 | [No-go for AS2](research/app-server-lifecycle.md) |
 | [CC1](superpowers/plans/2026-12-29-compact-commands.md) | Maintenance | 0.4.1 | Compact long commands in chat | 0.4.0 | [Implemented](../src/web/Conversation.tsx) |
+| [CA1](superpowers/plans/2026-12-29-conversation-assistance.md) | Feature | 0.5.0 | Experimental Conversation Assistance | 0.4.1 | [Implemented](../src/web/Settings.tsx) |
 | [VO1](#vo1) | P1 | Research | Transcription route and privacy decision | 0.4.0 | [Research complete, shelved](research/voice-transcription.md) |
 | [VO2](#vo2) | Deferred | Unscheduled | Dictate an editable draft | Owner reopens VO1 | Shelved |
 | [IM1](#im1) | P1 | 0.6.0 | See linked project images inline | 0.4.0 | Ready |
@@ -30,7 +31,7 @@ Priorities reflect the owner's choices. Versions and slice boundaries are propos
 | [AS2](#as2) | P2 | 0.10.0 candidate | Optional independent transport and recovery | AS1 viable | Blocked by AS1 |
 | [AS3](#as3) | P2 | 0.10.0 candidate | Rehearse service lifecycle and rollback | AS2 verified | Conditional |
 
-AS1 does not block the P1 work. IM1 can move into 0.5.0 while voice is shelved. FI1 and DI2 are separate because today's file and a historical patch can disagree. Neither requires a Git panel. The independent service stays P2 even if AS1 succeeds.
+AS1 does not block the P1 work. IM1 remains the next candidate for 0.6.0. FI1 and DI2 are separate because today's file and a historical patch can disagree. Neither requires a Git panel. The independent service stays P2 even if AS1 succeeds.
 
 ## Starting points and acceptance criteria
 
@@ -154,3 +155,4 @@ Use `deploy/codex-web-ui.service` and [operations](operations.md) as the baselin
 | 2026-12-29 | VO1 | [Prefer offline server transcription](research/voice-transcription.md) at `69cf189`, CLI 0.172.0. No standalone draft transcription RPC found. | VO2 deferred pending owner agreement, physical phone checks and performance evidence. IM1 next eligible. |
 | 2026-12-29 | VO1 follow-up | [Voice transcription shelved](research/voice-transcription.md) by owner choice. | Keep the architecture lightweight. No whisper.cpp integration or VO2 work planned. |
 | 2026-12-29 | CC1 | [Compact command display](../tests/e2e/compact-commands.spec.ts) for 0.4.1 based on `69cf189`. Command text and output expand independently. | Physical phone unverified. Deployment is separate. IM1 remains eligible. |
+| 2026-12-29 | CA1 | [Experimental conversation assistance](research/conversation-assistance.md) for 0.5.0 at `8697f60`. Automatic titles and on-demand prompt predictions use the Codex subscription. | Schema 10 requires a pre-upgrade backup. Tool isolation and quota savings remain unverified. Deployment and physical device checks are separate. IM1 is next. |

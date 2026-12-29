@@ -4,7 +4,7 @@ This service runs as the ordinary Linux user who runs Codex over SSH. Anyone sig
 
 ## Release identity and compatibility
 
-The original release is **0.1.0**. Its package, root lockfile entries and App Server client incorrectly reported `1.0.0`. The **0.1.1** patch corrected those identifiers. Check the installed CLI with `codex --version`. This development build targets **Codex CLI 0.172.0** and negotiates experimental App Server methods at connection startup, even when both conversation features are off. Changing either setting never restarts Codex. Verify approval compatibility on staging before changing CLI versions.
+The original release is **0.1.0**. Its package, root lockfile entries and App Server client incorrectly reported `1.0.0`. The **0.1.1** patch corrected those identifiers. Check the installed CLI with `codex --version`. **Codex Web UI 0.5.0** targets **Codex CLI 0.172.0** and negotiates experimental App Server methods at connection startup, even when both conversation features are off. Changing either setting never restarts Codex. Verify approval compatibility on staging before changing CLI versions.
 
 Every command approval must include an explicit, nonempty `availableDecisions` list. The web UI rejects the whole request if the list is missing or any choice or scope is unsupported. Terminal input (`writeStdin`) is unsupported because the callback cannot reliably identify the exact input and destination. Check CLI compatibility when a warning appears. The standard generated 0.172.0 types omit the decision list. Experimental types include it and the standard runtime has supplied it. Recheck experimental command menus and reviewer routing on staging. An unmatched request, including one from an untracked child thread, cannot be assigned safely. Inspect the work before any retry. Dismissing a warning never grants permission.
 
@@ -130,7 +130,7 @@ Ordinary bookmarks follow saved file changes. For an [interactive preview](#inte
 
 Use an independent SSH session for a separately approved rollout. Before any new command opens application state, retain the previous build and a matching integrity-checked backup for rollback.
 
-This checkout upgrades the released 0.4.1 schema 9 to schema 10. The version label alone cannot distinguish builds. Two builds reported 0.3.0, one before artifact support and one after. Record the installed Git revision, set `db` to the configured SQLite file and run `sqlite3 -readonly "$db" 'PRAGMA user_version'`.
+Version 0.5.0 upgrades the 0.4.1 database from schema 9 to schema 10. Back up the database before first launch. Rolling back to 0.4.1 requires its matching backup. Two builds reported 0.3.0, one before artifact support and one after. Record the installed Git revision, set `db` to the configured SQLite file and run `sqlite3 -readonly "$db" 'PRAGMA user_version'`.
 
 - **Schema 9** upgrades to 10 on first open. Both experiments start off with no model override. Existing names, bookmarks and reviewer choices are retained.
 - **Schema 8** first upgrades to 9, adding bookmark mappings and invalidation on registration changes.
@@ -152,7 +152,7 @@ printf '%s\n' "$backup"
 
 Require a successful backup and results of `ok` and the expected source version (`9` with artifact support, `8` for the original 0.3.0 or `7` for 0.2.0). Keep the backup private and record its location. Retain the old checkout for rollback. Put the new build at the unit's working directory, reload systemd if the unit changed, start with `systemctl --user start codex-web-ui.service` and repeat the health and sign-in checks. After startup, verify that `sqlite3 "$db" 'PRAGMA user_version'` reports `10`. Restoring an older backup loses any bookmark mappings created since that backup.
 
-After upgrading, refresh each open browser tab and installed app before sending messages or answering approvals. Check that About shows 0.4.1. An old client cannot send a normal turn against a newer saved reviewer revision. An old page may still show obsolete controls. Reopen the conversation and check the current pending request before deciding.
+After upgrading, refresh each open browser tab and installed app before sending messages or answering approvals. Check that About shows 0.5.0. An old client cannot send a normal turn against a newer saved reviewer revision. An old page may still show obsolete controls. Reopen the conversation and check the current pending request before deciding.
 
 To roll back, stop the service again. Preserve the failed state separately, restore the previous checkout, unit and environment, then restore the matching SQLite backup. This reverts application metadata, including password and session records. Reset the password **before** restarting to invalidate any restored sessions. Do not copy or edit private Codex storage.
 
@@ -206,11 +206,11 @@ Record these results before rollout. Synthetic browser tests and earlier 0.1.1 c
 - With authorization, compare usage windows, reset refresh, account changes and installed plugin versions against the staging profile. Test missing optional data, narrow tables, hidden unread work, draft attachments and return focus. Avoid saving private responses.
 - Verify preview identity on fresh and resumed turns in the staging project. Check isolation, file replacement, revocation and offline reload. Rehearse a schema 6 backup, upgrade and rollback on temporary state.
 
-### Additional 0.4.1 release evidence
+### Additional 0.5.0 release evidence
 
 Record the build revision, CLI version, date, results and any outstanding checks. Keep the earlier manual checks above open until exercised on authorized staging.
 
-- [ ] **Automation.** On Node.js 24, run `npm run check`, `npm test`, `npm run build` and `npm run test:e2e` in order. Record type-check status, unit counts and skips, build status and results for Chromium and mobile WebKit. Confirm the synthetic handshake and About identify Web UI 0.4.1, including About while disconnected. Rehearse restoring a disposable backup with the matching previous build. Open a separate copy with the candidate and check schema 10, reviewer preferences and any existing bookmark mappings.
+- [ ] **Automation.** On Node.js 24, run `npm run check`, `npm test`, `npm run build` and `npm run test:e2e` in order. Record type-check status, unit counts and skips, build status and results for Chromium and mobile WebKit. Confirm the synthetic handshake and About identify Web UI 0.5.0, including About while disconnected. Rehearse restoring a disposable backup with the matching previous build. Open a separate copy with the candidate and check schema 10, reviewer preferences and any existing bookmark mappings.
 - [ ] **Commands.** On desktop and phone, expand a multiline command and check that its output opens independently. Verify that pending approval prompts show the complete command.
 - [ ] **Artifacts.** On staging, reopen a synthetic bookmark on a second device without disturbing a draft or active turn. Check download, fresh preview consent, rejection of a replaced preview and sign-out. Verify [proxy cache exclusions and log redaction](#terminate-https-at-the-proxy).
 - [ ] **Native delegation and permissions.** On disposable staging verify both delegation modes, nested workers, siblings answered independently, parent interruption and follow-up, and actual ancestor closure behavior. Check one native reply per decision and one interruption for the selected worker. Verify native command menus, rule and permission scopes, and reviewer inheritance and restrictions across two devices. Finish parent and worker activity before sequential CLI handoff.

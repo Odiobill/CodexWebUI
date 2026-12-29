@@ -62,7 +62,9 @@ function unknown() {
   return new HistoryError(404, "Unknown thread")
 }
 
-async function call<T>(rpc: Rpc, method: string, params: object, schema: z.ZodType<T>) {
+type Reader = Pick<Rpc, "call">
+
+async function call<T>(rpc: Reader, method: string, params: object, schema: z.ZodType<T>) {
   try {
     return schema.parse(await rpc.call(method, params))
   } catch (error) {
@@ -78,7 +80,7 @@ async function call<T>(rpc: Rpc, method: string, params: object, schema: z.ZodTy
   }
 }
 
-async function page<T>(rpc: Rpc, method: string, params: object, item: z.ZodType<T>): Promise<{ data: T[]; next: string | null }> {
+async function page<T>(rpc: Reader, method: string, params: object, item: z.ZodType<T>): Promise<{ data: T[]; next: string | null }> {
   const schema = z.object({ data: z.array(item), nextCursor: z.string().nullish() })
   const { data, nextCursor } = await call(rpc, method, params, schema)
   return { data, next: nextCursor ?? null }
@@ -244,6 +246,7 @@ function identity({ id, path, source, device, inode }: Registration) {
 }
 
 export function createHistory(current: () => Rpc | null, requireRegistration: (id: string) => Promise<Registration>) {
+  const artifactScans = new WeakMap<Rpc, number>()
   const cursors = new Map<string, { scope: string; value: string }>()
   const pending = new Map<string, Promise<void>>()
   type Reservations = Map<string, "held" | "releasing">
@@ -301,7 +304,7 @@ export function createHistory(current: () => Rpc | null, requireRegistration: (i
   }
 
   // Only for first-send recovery after the operation ledger confirms this exact target.
-  async function checkStarted(target: Target, rpc = connection(), project?: Registration) {
+  async function checkStarted(target: Target, rpc: Reader = connection(), project?: Registration) {
     const { projectId, threadId } = target
     const initial = project ?? await requireRegistration(projectId)
     const result = await call(rpc, "thread/read", { threadId, includeTurns: false }, metadata)
@@ -310,7 +313,7 @@ export function createHistory(current: () => Rpc | null, requireRegistration: (i
     return result.thread
   }
 
-  async function check(target: Target, rpc = connection(), project?: Registration) {
+  async function check(target: Target, rpc: Reader = connection(), project?: Registration) {
     const { projectId, threadId } = target
     const initial = project ?? await requireRegistration(projectId)
     const candidate = await checkStarted(target, rpc, initial)
@@ -359,6 +362,84 @@ export function createHistory(current: () => Rpc | null, requireRegistration: (i
     await recheck(project)
     if (rpc !== current()) throw unknown()
     return item.text
+  }
+
+  async function artifactMessage(target: Target, turnId: string, itemId: string, rpc: Rpc, initial: Registration,
+    prepare?: (text: string) => Promise<void>): Promise<string> {
+    if (initial.id !== target.projectId) throw unknown()
+    const active = artifactScans.get(rpc) ?? 0
+    const exhausted = () => new HistoryError(503, "Artifact history limit reached. Retry shortly.", true)
+    if (active >= 2) throw exhausted()
+    artifactScans.set(rpc, active + 1)
+    const deadline = performance.now() + 10_000
+    const timeout = Promise.withResolvers<never>()
+    let expired = false
+    const timer = setTimeout(() => {
+      expired = true
+      timeout.reject(exhausted())
+    }, 10_000)
+    function validate() {
+      if (expired || performance.now() >= deadline) throw exhausted()
+      if (current() !== rpc) throw new HistoryError(503, "Codex restarted. Retry shortly.", true)
+    }
+    let remaining = 100
+    const bounded: Reader = {
+      async call(method, params) {
+        validate()
+        if (method.endsWith("/list") && remaining-- <= 0) throw exhausted()
+        const result = await rpc.call(method, params)
+        validate()
+        return result
+      },
+    }
+    async function find<T>(method: string, params: object, schema: z.ZodType<T>, match: (value: T) => boolean) {
+      let cursor: string | null = null
+      const seen = new Set<string>()
+      do {
+        const result: { data: T[]; next: string | null } = await page(bounded, method, { ...params, cursor }, schema)
+        if (result.next !== null && (!result.next || seen.has(result.next))) throw unknown()
+        const found = result.data.find(match)
+        if (found) return found
+        cursor = result.next
+        if (cursor) seen.add(cursor)
+      } while (cursor)
+      throw unknown()
+    }
+    async function scan() {
+      await check(target, bounded, initial)
+      const { threadId } = target
+      const turn = await find("thread/turns/list",
+        { threadId, sortDirection: "desc", limit: 20, itemsView: "notLoaded" }, nativeTurn, t => t.id === turnId)
+      if (turn.status === "inProgress") throw unknown()
+      let item
+      if (turn.itemsView === "full" || (!turn.itemsView && turn.items.length)) {
+        item = turn.items.find(i => i.id === itemId)
+      } else {
+        const row = await find("thread/items/list", { threadId, turnId, limit: 1, sortDirection: "asc" }, entry, row => {
+          if (row.turnId !== turnId) throw unknown()
+          return row.item.id === itemId
+        })
+        item = row.item
+      }
+      if (!item || item.type !== "agentMessage" || typeof item.text !== "string") throw unknown()
+      validate()
+      await prepare?.(item.text)
+      await check(target, bounded, initial)
+      validate()
+      return item.text
+    }
+    // A caller can time out while stdio is still serving its request.
+    // Keep that slot until the outstanding work has actually finished.
+    const work = scan().catch(error => {
+      if (error instanceof HistoryError && error.message === "Item pagination unavailable") {
+        throw new HistoryError(503, "Artifact history could not be verified. Retry shortly.", true)
+      }
+      throw error
+    }).finally(() => {
+      clearTimeout(timer)
+      artifactScans.set(rpc, artifactScans.get(rpc)! - 1)
+    })
+    return Promise.race([work, timeout.promise])
   }
 
   return {
@@ -450,6 +531,7 @@ export function createHistory(current: () => Rpc | null, requireRegistration: (i
         if (!acquired) void release().catch(() => {})
       }
     },
+    artifactMessage,
     finalMessage,
     check,
     checkStarted,

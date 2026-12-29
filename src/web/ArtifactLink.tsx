@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useRef, useState } from "react"
 import { ExternalLink } from "lucide-react"
 import { artifactRequest, artifactResolution, targetDigest, type ArtifactRequest } from "../shared/artifacts"
 import { ApiError, request } from "./client"
@@ -33,11 +33,13 @@ export function ArtifactLink(props: Props): React.JSX.Element {
 }
 
 function Control({ input, target, children }: Props) {
+  const resolving = useRef(false)
   const [pending, setPending] = useState(false)
   const [fallback, setFallback] = useState("")
   const [error, setError] = useState("")
   async function open() {
-    if (pending) return
+    if (resolving.current) return
+    resolving.current = true
     const finish = openPlaceholder()
     setPending(true)
     setFallback("")
@@ -55,7 +57,10 @@ function Control({ input, target, children }: Props) {
       setError(e instanceof ApiError && e.status === 413 ? "Artifact is too large."
         : e instanceof ApiError && e.status === 415 ? "Unsupported artifact."
         : "Could not verify this artifact. Try again.")
-    } finally { setPending(false) }
+    } finally {
+      resolving.current = false
+      setPending(false)
+    }
   }
   return <>
     <button className="artifact-link" type="button" disabled={pending} title="Open in new tab" onClick={open}>

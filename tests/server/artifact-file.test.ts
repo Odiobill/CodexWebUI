@@ -138,3 +138,24 @@ it("refuses spoofed or broken downloads, mismatched images and APNG", async () =
     await expect(readArtifact(root, name)).rejects.toMatchObject({ statusCode: 415 })
   }
 })
+
+it.each([["a.pdf", "%PDF-1.7\njunk%%EOF"], ["a.png", Buffer.concat([png, png.subarray(-12)])]] as const)(
+  "rejects a misplaced end marker in %s", async (name, data) => {
+    writeFileSync(join(path, name), data)
+    await expect(readArtifact(root, name)).rejects.toMatchObject({ statusCode: 415 })
+  })
+
+it("sanitizes the download name and accepts a ZIP with a data descriptor", async () => {
+  writeFileSync(join(path, "a<b>.md"), "text")
+  expect((await readArtifact(root, "a<b>.md")).name).toBe("a_b_.md")
+  const local = Buffer.from(zip.subarray(0, 32))
+  const central = Buffer.from(zip.subarray(32))
+  local.writeUInt16LE(8, 6)
+  local.fill(0, 14, 26)
+  central.writeUInt16LE(8, 8)
+  const descriptor = Buffer.concat([Buffer.from("504b0708", "hex"), central.subarray(16, 28)])
+  central.writeUInt32LE(local.length + descriptor.length, central.length - 6)
+  const data = Buffer.concat([local, descriptor, central])
+  writeFileSync(join(path, "stream.zip"), data)
+  expect((await readArtifact(root, "stream.zip")).bytes).toEqual(data)
+})

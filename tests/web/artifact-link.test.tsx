@@ -86,3 +86,23 @@ it.each(["bad id", "failure", "navigated"])("reports %s in chat and closes only 
   expect(tab.location.replace).not.toHaveBeenCalled()
   expect(screen.getByRole("button")).toBeEnabled()
 })
+
+it("ignores reentrant activation while opening the placeholder", async () => {
+  const tab = placeholder()
+  vi.mocked(window.open).mockImplementationOnce(() => {
+    fireEvent.click(screen.getByRole("button"))
+    return null
+  })
+  click()
+  await screen.findByRole("link")
+  expect(window.open).toHaveBeenCalledOnce()
+  expect(fetch).toHaveBeenCalledOnce()
+  expect(tab.location.replace).not.toHaveBeenCalled()
+})
+
+it.each([[413, "Artifact is too large."], [415, "Unsupported artifact."]] as const)("explains a %s rejection", async (status, text) => {
+  placeholder()
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({ message: "/sensitive" }, { status }))
+  click()
+  expect(await screen.findByRole("alert")).toHaveTextContent(text)
+})

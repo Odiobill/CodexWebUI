@@ -237,7 +237,7 @@ for await (const line of input) {
       ? history.filter(t => !params.turnId || t.id === params.turnId).flatMap(t => t.items.map(item => ({ turnId: t.id, item })))
       : history.map(t => params.itemsView === "notLoaded" ? { ...t, itemsView: "notLoaded", items: [] } : t)
     const offset = Number(params.cursor || 0)
-    const end = offset + params.limit
+    const end = offset + (params.limit ?? rows.length)
     respond({ data: rows.slice(offset, end), nextCursor: end < rows.length ? String(end) : null })
   } else if (thread && method === "thread/turns/list" && turns.has(params.threadId)) {
     respond({ data: [turns.get(params.threadId)] })

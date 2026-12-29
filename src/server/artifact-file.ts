@@ -23,7 +23,10 @@ function validateStaticPng(bytes: Buffer) {
     const type = bytes.toString("latin1", offset + 4, offset + 8)
     if (["acTL", "fcTL", "fdAT"].includes(type)) throw new ArtifactFileError(415)
     offset += 12 + bytes.readUInt32BE(offset)
-    if (type === "IEND" && offset === bytes.length) return
+    if (type === "IEND") {
+      if (offset === bytes.length) return
+      throw new ArtifactFileError(415)
+    }
   }
   throw new ArtifactFileError(415)
 }
@@ -72,7 +75,7 @@ function validZip(data: Buffer) {
 function downloadMime(ext: string, bytes: Buffer) {
   if (ext === ".pdf") {
     if (!/^%PDF-\d\.\d[\r\n]/.test(bytes.toString("latin1", 0, 10)) ||
-      !/%%EOF\s*$/.test(bytes.subarray(-1024).toString("latin1"))) throw new ArtifactFileError(415)
+      !/[\r\n]%%EOF\s*$/.test(bytes.subarray(-1024).toString("latin1"))) throw new ArtifactFileError(415)
     return "application/pdf"
   }
   if (ext === ".zip") {
@@ -111,6 +114,7 @@ export async function readArtifact(root: Registration, target: string): Promise<
     }
     return { name, mime, bytes }
   } catch (error) {
+    if (error instanceof ArtifactFileError) throw error
     throw new ArtifactFileError(error instanceof ImageError ? error.statusCode : 415)
   }
 }

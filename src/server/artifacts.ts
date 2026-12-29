@@ -23,8 +23,9 @@ async function prepare(root: Registration, input: ArtifactRequest, text: string)
   }
   const target = fileLinks(text)[occurrence]?.target
   if (!target || await targetDigest(kind, target) !== expectedDigest) throw new ArtifactFileError()
-  const file = await readArtifact(root, target)
-  return { ...file, kind: classify(target) }
+  const fileKind = classify(target)
+  if (!fileKind) throw new ArtifactFileError()
+  return { ...await readArtifact(root, target), kind: fileKind }
 }
 
 function failure(reply: FastifyReply, status: 400 | 401 | 404 | 413 | 415 | 503) {

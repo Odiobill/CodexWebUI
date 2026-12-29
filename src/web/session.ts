@@ -91,8 +91,17 @@ export function useSession(artifactId?: string) {
       // The session lifetime exceeds the browser's maximum timeout.
       else timer = window.setTimeout(check, Math.min(remaining, 2 ** 31 - 1))
     }
+    function onVisibilityChange() {
+      if (document.hidden) return
+      window.clearTimeout(timer)
+      check()
+    }
     check()
-    return () => window.clearTimeout(timer)
+    document.addEventListener("visibilitychange", onVisibilityChange)
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange)
+      window.clearTimeout(timer)
+    }
   }, [artifactId, session])
 
   async function logout() {

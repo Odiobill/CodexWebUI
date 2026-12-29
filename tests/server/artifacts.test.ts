@@ -9,6 +9,7 @@ import * as reader from "../../src/server/artifact-file.js"
 import type { Rpc } from "../../src/server/codex/transport.js"
 import { readConfig } from "../../src/server/config.js"
 import { openStore } from "../../src/server/store.js"
+import { previewLimit } from "../../src/shared/preview.js"
 import { targetDigest, type ArtifactRequest } from "../../src/shared/artifacts.js"
 
 const origin = "https://example.test"
@@ -205,4 +206,23 @@ it("renders a validated image but keeps ordinary HTML download-only", async () =
   expect(download.rawPayload).toEqual(Buffer.from(html))
   expect(download.headers["content-disposition"]).toMatch(/^attachment;/)
   expect(download.headers["content-security-policy"]).toContain("default-src 'none'")
+})
+
+it.each([413, 415])("reports %s for an invalid preview before bookmarking", async status => {
+  const bytes = status === 413 ? Buffer.alloc(previewLimit + 1) : Buffer.from([255])
+  writeFileSync(preview, bytes)
+  const invalid = JSON.stringify({ ...JSON.parse(marker), sha256: createHash("sha256").update(bytes).digest("hex") })
+  text = text.replace(marker, invalid)
+  const result = await resolve({ kind: "preview", expectedDigest: await targetDigest("preview", invalid) })
+  expect(result.statusCode).toBe(status)
+  expect(result.json().retryable).toBe(false)
+})
+
+it("reports a retryable history outage without exposing upstream details", async () => {
+  const id = await bookmark()
+  vi.spyOn(rpc!, "call").mockRejectedValueOnce(new Error("private upstream error"))
+  const result = await get(id)
+  expect(result.statusCode).toBe(503)
+  expect(result.json().retryable).toBe(true)
+  expect(result.body).not.toContain("private upstream error")
 })

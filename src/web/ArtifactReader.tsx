@@ -65,16 +65,16 @@ export function ArtifactReader({ id }: { id: string }): React.JSX.Element {
         <a className="primary row" href={api + "/download"} download><Download size={16} />Download</a>
       </div>
     </header>
-    {(view.kind === "markdown" || view.kind === "text") && <article>
+    {(view.kind === "markdown" || view.kind === "text") && <article><div>
       {view.kind === "markdown" && !source ? <AssistantMarkdown text={view.text} /> : <pre>{view.text}</pre>}
-    </article>}
+    </div></article>}
     {view.kind === "image" && <>
       <div className="row artifact-zoom">
         <button aria-label="Zoom out" disabled={zoom <= 25} onClick={() => setZoom(zoom - 25)}><ZoomOut /></button>
         <output>{zoom}%</output>
         <button aria-label="Zoom in" disabled={zoom >= 400} onClick={() => setZoom(zoom + 25)}><ZoomIn /></button>
       </div>
-      <div className="artifact-image" tabIndex={0}><img alt={view.name} src={view.dataUrl} style={{ width: zoom + "%" }} /></div>
+      <div className="artifact-image" role="region" aria-label={view.name} tabIndex={0}><img alt={view.name} src={view.dataUrl} style={{ width: zoom + "%" }} /></div>
     </>}
     {view.kind === "download" && <div className="empty">Download this file to open it on your device.</div>}
     {view.kind === "preview" && (html !== undefined ? <Frame html={html} /> :

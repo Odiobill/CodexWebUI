@@ -118,7 +118,7 @@ Each owner-only bookmark requires a live connection. Every read, download and pr
 
 A dedicated lookup can use up to 100 RPC pages in 10 seconds. At most two scans run per App Server. A timed-out call can occupy a slot until it settles. If verification fails temporarily, check Codex connectivity and retry. Very old answers or large turns can exceed the budget repeatedly. Inline previews keep their separate 20-page limit.
 
-Use project-relative links or absolute paths inside the registered root. See the [file types and limits](../README.md#project-files). The reader rejects traversal, queries, symlinks, hard links, hidden components, dependency directories and common credential or key names. It excludes SVG, animated images, logs, source and configuration formats. ZIP support requires a conventional single-disk central directory. Split and ZIP64 archives are unsupported. The service checks archive structure without unpacking entries. Filename and content checks cannot detect every secret or unsafe download.
+Use project-relative links or absolute paths inside the registered root. The link parser checks every component of an absolute path, including the project root and its ancestors. If the project sits under a hidden or blocked directory such as `.worktrees`, absolute links remain inactive. Use project-relative links there. See the [file types and limits](../README.md#project-files). The reader rejects traversal, queries, symlinks, hard links, hidden components, dependency directories and common credential or key names. It excludes SVG, animated images, logs, source and configuration formats. ZIP support requires a conventional single-disk central directory. Split and ZIP64 archives are unsupported. The service checks archive structure without unpacking entries. Filename and content checks cannot detect every secret or unsafe download.
 
 Ordinary bookmarks follow saved file changes. For an [interactive preview](#interactive-previews), retain the original revision unchanged and create a separate revision for edits. Each new visit requires consent before scripts run. The database stores bookmark IDs, message coordinates and target digests. It contains no archived file bytes, raw artifact paths or message text in the bookmark table. Back up project files and any required preview revisions separately.
 
@@ -151,7 +151,7 @@ To roll back, stop the service again. Preserve the failed state separately, rest
 cd "$HOME/CodexWebUI"
 sqlite3 "$db" ".restore '$backup/state.sqlite'"
 sqlite3 "$db" 'PRAGMA integrity_check; PRAGMA user_version'
-# Continue only after verifying ok and schema 7 for the restored 0.2.0 build.
+# Verify ok and the restored schema before continuing (8 for pre-artifact 0.3.0 or 7 for 0.2.0).
 node --env-file="$HOME/.config/codex-web-ui/environment" dist/server/owner.js password
 systemctl --user daemon-reload
 systemctl --user start codex-web-ui.service

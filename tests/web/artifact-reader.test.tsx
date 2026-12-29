@@ -2,6 +2,7 @@
 import "@testing-library/jest-dom/vitest"
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import { request } from "../../src/web/client"
 import { App } from "../../src/web/App"
 
 const path = "/artifacts/" + "a".repeat(32)
@@ -27,7 +28,7 @@ afterEach(() => {
 })
 
 async function login() {
-  const input = screen.getByLabelText("Owner password")
+  const input = await screen.findByLabelText("Owner password")
   await waitFor(() => expect(input).toBeEnabled())
   fireEvent.change(input, { target: { value: "password" } })
   fireEvent.click(screen.getByText("Sign in"))
@@ -117,6 +118,7 @@ it("zooms a raster image", async () => {
     .mockResolvedValueOnce(Response.json({ name: "drawing.png", kind: "image", dataUrl: "data:image/png;base64,AAAA" }))
   render(<App />)
   const image = await screen.findByAltText("drawing.png")
+  expect(screen.getByRole("region", { name: "drawing.png" })).toContainElement(image)
   const width = image.style.width
   fireEvent.click(screen.getByRole("button", { name: "Zoom in" }))
   expect(image.style.width).not.toBe(width)
@@ -168,4 +170,23 @@ it("cancels a pending open on pagehide and ignores its late result after restore
   await act(async () => pending.resolve(Response.json({ html: "<script>run()</script>" })))
   expect(document.querySelector("iframe")).toBeNull()
   expect(screen.getByText("Open preview")).toBeEnabled()
+})
+
+it("checks expiry when the reader becomes visible after timers were suspended", async () => {
+  vi.useFakeTimers()
+  try {
+    await act(async () => { render(<App />) })
+    expect(screen.getByText(file.text)).toBeVisible()
+    vi.setSystemTime(session.expiresAt + 1)
+    fireEvent(document, new Event("visibilitychange"))
+    expect(screen.queryByText(file.text)).toBeNull()
+    expect(screen.getByLabelText("Owner password")).toBeEnabled()
+  } finally { vi.useRealTimers() }
+})
+
+it("keeps the document referrer policy on GET and sends only the origin on reader POST", async () => {
+  await request(api)
+  await request(api + "/open", { method: "post" })
+  expect(fetcher.mock.calls[0][1]?.referrerPolicy).toBeUndefined()
+  expect(fetcher.mock.calls[1][1]?.referrerPolicy).toBe("strict-origin")
 })

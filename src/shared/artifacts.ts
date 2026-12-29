@@ -24,12 +24,13 @@ export type ArtifactView = z.infer<typeof artifactView>
 export type FileLink = { start: number; end: number; occurrence: number; target: string }
 const parser = unified().use(remarkParse).use(remarkGfm)
 const directory = /^(?:node_modules|vendor|bower_components|venv)$/i
-const sensitive = /(?:^|\.)(?:credentials|secrets|id_rsa|id_ed25519|pem|key|p12|pfx)(?:\.|$)/i
+const sensitive = /(?:^|\.)(?:credentials|secrets|id_rsa|id_ed25519)(?:\.|$)/i
+const keyExtension = /\.(?:pem|key|p12|pfx)(?:\.|$)/i
 
 export function classify(target: string): "markdown" | "text" | "image" | "download" | null {
   if (/^[a-z][a-z\d+.-]*:|[\\?#%\p{Cc}\p{Cf}\p{Cs}]/iu.test(target)) return null
   const parts = target.replace(/^\//, "").split("/")
-  if (parts.some(part => !part || part.startsWith(".") || directory.test(part) || sensitive.test(part))) return null
+  if (parts.some(part => !part || part.startsWith(".") || directory.test(part) || sensitive.test(part) || keyExtension.test(part))) return null
   const ext = /\.([a-z]+)$/i.exec(parts.at(-1)!)?.[1].toLowerCase()
   switch (ext) {
     case "md": case "markdown": return "markdown"

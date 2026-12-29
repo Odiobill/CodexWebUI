@@ -46,3 +46,12 @@ test("request requires a digest and strictly scoped coordinates", async () => {
   expect(await targetDigest("preview", JSON.stringify({ title: marker.title, sha256: marker.sha256, file: marker.file, v: marker.v }))).toBe(await targetDigest("preview", canonical))
   expect(await targetDigest("file", canonical)).not.toBe(await targetDigest("preview", canonical))
 })
+
+test.each(["key.md", "docs/key/spec.md", "key.decisions.md", "pem.md", "p12.md", "pfx.md"])("allows ordinary %s stems", target => {
+  expect(classify(target)).toBe("markdown")
+})
+
+test("numbers only safe links, even around backslashes and blocked absolute ancestors", () => {
+  const links = fileLinks("[unsafe](a\\b.md) [A](a.md) [hidden](/repo/.worktrees/test/a.md) [B](b.md)")
+  expect(links.map(({ occurrence, target }) => [occurrence, target])).toEqual([[0, "a.md"], [1, "b.md"]])
+})

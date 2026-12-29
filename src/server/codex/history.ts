@@ -68,6 +68,7 @@ async function call<T>(rpc: Reader, method: string, params: object, schema: z.Zo
   try {
     return schema.parse(await rpc.call(method, params))
   } catch (error) {
+    if (error instanceof HistoryError) throw error
     const category = error instanceof Error && "category" in error ? error.category : undefined
     if (category === "unknown_thread") throw unknown()
     if (category === "active_writer") {
@@ -364,8 +365,7 @@ export function createHistory(current: () => Rpc | null, requireRegistration: (i
     return item.text
   }
 
-  async function artifactMessage(target: Target, turnId: string, itemId: string, rpc: Rpc, initial: Registration,
-    prepare?: (text: string) => Promise<void>): Promise<string> {
+  async function artifactMessage(target: Target, turnId: string, itemId: string, rpc: Rpc, initial: Registration): Promise<string> {
     if (initial.id !== target.projectId) throw unknown()
     const active = artifactScans.get(rpc) ?? 0
     const exhausted = () => new HistoryError(503, "Artifact history limit reached. Retry shortly.", true)
@@ -422,9 +422,7 @@ export function createHistory(current: () => Rpc | null, requireRegistration: (i
         item = row.item
       }
       if (!item || item.type !== "agentMessage" || typeof item.text !== "string") throw unknown()
-      validate()
-      await prepare?.(item.text)
-      await check(target, bounded, initial)
+      await recheck(initial)
       validate()
       return item.text
     }

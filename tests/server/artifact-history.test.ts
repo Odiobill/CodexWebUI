@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest"
-import { createHistory } from "../../src/server/codex/history.js"
+import { createHistory, HistoryError } from "../../src/server/codex/history.js"
 import type { Rpc } from "../../src/server/codex/transport.js"
 
 const target = { projectId: "project", threadId: "thread" }
@@ -8,7 +8,14 @@ const thread = { id: "thread", cwd: project.path, source: "cli", updatedAt: 0, p
   ephemeral: false, status: { type: "idle" } }
 const message = { type: "agentMessage", id: "item", text: "final answer" }
 const turn = { id: "turn", status: "completed", items: [], itemsView: "notLoaded" }
-const retry = { statusCode: 503, retryable: true }
+const missing = { statusCode: 404, retryable: false, message: "Unknown thread" }
+const limit = { statusCode: 503, retryable: true, message: "Artifact history limit reached. Retry shortly." }
+const incomplete = { statusCode: 503, retryable: true, message: "Artifact history could not be verified. Retry shortly." }
+const restarted = { statusCode: 503, retryable: true, message: "Codex restarted. Retry shortly." }
+async function rejectsWith(request: Promise<string>, expected: typeof missing) {
+  await expect(request).rejects.toBeInstanceOf(HistoryError)
+  await expect(request).rejects.toMatchObject(expected)
+}
 type Script = (method: string, params: { cursor?: string | null }) => unknown
 function fixture(script: Script) {
   const call = vi.fn(async (method: string, params: Parameters<Script>[1]) => {
@@ -23,7 +30,7 @@ function fixture(script: Script) {
   const rpc = { call } as unknown as Rpc
   let current: Rpc | null = rpc
   const history = createHistory(() => current, async () => project)
-  return { call, lookup: (prepare?: (text: string) => Promise<void>) => history.artifactMessage(target, turn.id, message.id, rpc, project, prepare),
+  return { call, lookup: () => history.artifactMessage(target, turn.id, message.id, rpc, project),
     disconnect: () => { current = null } }
 }
 afterEach(() => vi.useRealTimers())
@@ -46,7 +53,7 @@ it("finds an old turn and late item with lightweight pages and read-only calls",
 it("counts the membership page and never starts page 101", async () => {
   const { call, lookup } = fixture((method, { cursor }) =>
     method === "thread/items/list" ? { data: [], nextCursor: String(Number(cursor) + 1) } : undefined)
-  await expect(lookup()).rejects.toMatchObject(retry)
+  await rejectsWith(lookup(), limit)
   expect(call.mock.calls.filter(([method]) => method.endsWith("/list"))).toHaveLength(100)
 })
 
@@ -55,10 +62,10 @@ it("retains two expired slots until their RPCs settle and starts no further page
   const pending = Promise.withResolvers<unknown>()
   let stall = true
   const { call, lookup } = fixture(method => method === "thread/read" && stall ? pending.promise : undefined)
-  const running = [lookup(), lookup()].map(request => expect(request).rejects.toMatchObject(retry))
+  const running = [lookup(), lookup()].map(request => rejectsWith(request, limit))
   await vi.advanceTimersByTimeAsync(10_000)
   await Promise.all(running)
-  await expect(lookup()).rejects.toMatchObject(retry)
+  await rejectsWith(lookup(), limit)
   expect(call).toHaveBeenCalledTimes(2)
   stall = false
   pending.resolve({ thread })
@@ -73,12 +80,10 @@ it.each([
   ["user message", (m: string) => m === "thread/items/list" ? { data: [{ turnId: "turn", item: { ...message, type: "userMessage" } }] } : undefined],
   ["active turn", (m: string) => m === "thread/turns/list" ? { data: [{ ...turn, status: "inProgress" }] } : undefined],
   ["archived", (m: string) => m === "thread/list" ? { data: [] } : undefined],
-  ["incomplete legacy summary", (m: string) => {
-    if (m === "thread/turns/list") return { data: [{ ...turn, itemsView: "summary", items: [message] }] }
-    if (m === "thread/items/list") throw Object.assign(Error(), { code: -32601 })
-  }],
+  ["missing turn", (m: string) => m === "thread/turns/list" ? { data: [] } : undefined],
+  ["missing item", (m: string) => m === "thread/items/list" ? { data: [] } : undefined],
 ] as const)("rejects %s", async (_, script) => {
-  await expect(fixture(script).lookup()).rejects.toThrow()
+  await rejectsWith(fixture(script).lookup(), missing)
 })
 
 it("accepts a complete included item and refuses a changed RPC", async () => {
@@ -86,21 +91,22 @@ it("accepts a complete included item and refuses a changed RPC", async () => {
   await expect(full.lookup()).resolves.toBe(message.text)
   expect(full.call.mock.calls.some(([m]) => m === "thread/items/list")).toBe(false)
   const changed = fixture(m => { if (m === "thread/turns/list") changed.disconnect() })
-  await expect(changed.lookup()).rejects.toThrow()
+  await rejectsWith(changed.lookup(), restarted)
 })
 
-it("revalidates membership after preparing the file", async () => {
-  let archived = false
-  const { lookup } = fixture(m => m === "thread/list" && archived ? { data: [] } : undefined)
-  await expect(lookup(async text => {
-    expect(text).toBe(message.text)
-    archived = true
-  })).rejects.toMatchObject({ statusCode: 404 })
+it("accepts a match on page 100", async () => {
+  const { lookup, call } = fixture((method, { cursor }) => {
+    if (method === "thread/items/list" && Number(cursor) < 97)
+      return { data: [], nextCursor: String(Number(cursor) + 1) }
+  })
+  await expect(lookup()).resolves.toBe(message.text)
+  expect(call.mock.calls.filter(([method]) => method.endsWith("/list"))).toHaveLength(100)
 })
 
 it("marks unavailable pagination retryable when included evidence is incomplete", async () => {
   const { lookup } = fixture(m => {
+    if (m === "thread/turns/list") return { data: [{ ...turn, itemsView: "summary", items: [message] }] }
     if (m === "thread/items/list") throw Object.assign(Error(), { code: -32601 })
   })
-  await expect(lookup()).rejects.toMatchObject(retry)
+  await rejectsWith(lookup(), incomplete)
 })

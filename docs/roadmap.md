@@ -1,6 +1,6 @@
 # Codex Web UI roadmap after 0.4.0
 
-**Start with AS1 in a fresh chat.** Find out whether a web service restart can leave Codex work running and allow safe reconnection. A documented reason to keep the current architecture is a successful outcome.
+**AS1 is complete.** Keep stdio pending stronger recovery evidence. Voice transcription is shelved by owner choice to keep the service lightweight. IM1 remains eligible.
 
 Baseline recorded 2026-12-29 at `39bd803` · Web UI 0.4.0 · SQLite schema 9 · target Codex CLI 0.172.0. The owner confirmed 0.4.0 is running. Check the current checkout and installed CLI before starting each slice.
 
@@ -16,9 +16,10 @@ Priorities reflect the owner's choices. Versions and slice boundaries are propos
 
 | ID | Priority | Candidate | Outcome | Requires | Status |
 | --- | --- | --- | --- | --- | --- |
-| [AS1](#as1) | P0 | Research | Restart feasibility decision | 0.4.0 | Ready, first |
-| [VO1](#vo1) | P1 | Research | Transcription route and privacy decision | 0.4.0 | Ready |
-| [VO2](#vo2) | P1 | 0.5.0 | Dictate an editable draft | VO1 viable | Waiting |
+| [AS1](#as1) | P0 | Research | Restart feasibility decision | 0.4.0 | [No-go for AS2](research/app-server-lifecycle.md) |
+| [CC1](superpowers/plans/2026-12-29-compact-commands.md) | Maintenance | 0.4.1 | Compact long commands in chat | 0.4.0 | [Implemented](../src/web/Conversation.tsx) |
+| [VO1](#vo1) | P1 | Research | Transcription route and privacy decision | 0.4.0 | [Research complete, shelved](research/voice-transcription.md) |
+| [VO2](#vo2) | Deferred | Unscheduled | Dictate an editable draft | Owner reopens VO1 | Shelved |
 | [IM1](#im1) | P1 | 0.6.0 | See linked project images inline | 0.4.0 | Ready |
 | [IM2](#im2) | P1 | 0.6.0 optional | See supported native image outputs | IM1 and verified CLI support | Waiting |
 | [FI1](#fi1) | P1 | 0.7.0 | Read linked source files at a line | 0.4.0 | Ready |
@@ -26,10 +27,10 @@ Priorities reflect the owner's choices. Versions and slice boundaries are propos
 | [DI2](#di2) | P1 | 0.8.0 | Review changes inside a turn | DI1 viable | Waiting |
 | [PN1](#pn1) | P2 | Research | Device support and delivery decision | 0.4.0 | Ready |
 | [PN2](#pn2) | P2 | 0.9.0 | Opt into private background alerts | PN1 viable | Waiting |
-| [AS2](#as2) | P2 | 0.10.0 candidate | Optional independent transport and recovery | AS1 viable | Conditional |
+| [AS2](#as2) | P2 | 0.10.0 candidate | Optional independent transport and recovery | AS1 viable | Blocked by AS1 |
 | [AS3](#as3) | P2 | 0.10.0 candidate | Rehearse service lifecycle and rollback | AS2 verified | Conditional |
 
-AS1 does not block the P1 work. A limitation in voice support can move IM1 into 0.5.0. FI1 and DI2 are separate because today's file and a historical patch can disagree. Neither requires a Git panel. The independent service stays P2 even if AS1 succeeds.
+AS1 does not block the P1 work. IM1 can move into 0.5.0 while voice is shelved. FI1 and DI2 are separate because today's file and a historical patch can disagree. Neither requires a Git panel. The independent service stays P2 even if AS1 succeeds.
 
 ## Starting points and acceptance criteria
 
@@ -55,6 +56,8 @@ Today Fastify owns a stdio child. Closing browsers already works. Compare that b
 Check native CLI capabilities before considering browser, local or external services. Inspect `src/web/Composer.tsx`, `src/web/drafts.ts` and `src/server/routes.ts`. Compare microphone permissions, mobile recording formats, audio destination, retention, cost, credentials and cancellation. Do not assume subscription coverage or transmit real recordings. Save the evidence and required owner choices in `docs/research/voice-transcription.md`. A path needing a new provider, credentials or expense needs explicit agreement before VO2.
 
 ### VO2
+
+**Shelved by owner choice.** Revisit only if the owner reopens dictation.
 
 **Dictate into the composer**
 
@@ -147,3 +150,7 @@ Use `deploy/codex-web-ui.service` and [operations](operations.md) as the baselin
 | Date | Slice | Outcome and evidence | Remaining risk or next step |
 | --- | --- | --- | --- |
 | 2026-12-29 | Baseline | 0.4.0 running per owner. [Artifact design](superpowers/specs/2026-12-29-artifact-urls-design.md) implemented. | Start AS1. Web service restarts can interrupt active work. |
+| 2026-12-29 | AS1 | [No-go for AS2](research/app-server-lifecycle.md) at `69cf189`, CLI 0.172.0. Unix reconnect preserved synthetic turns. Keep stdio. | Worker recovery and duplicate-free approval delivery across web restarts remain unverified. Next eligible is VO1. |
+| 2026-12-29 | VO1 | [Prefer offline server transcription](research/voice-transcription.md) at `69cf189`, CLI 0.172.0. No standalone draft transcription RPC found. | VO2 deferred pending owner agreement, physical phone checks and performance evidence. IM1 next eligible. |
+| 2026-12-29 | VO1 follow-up | [Voice transcription shelved](research/voice-transcription.md) by owner choice. | Keep the architecture lightweight. No whisper.cpp integration or VO2 work planned. |
+| 2026-12-29 | CC1 | [Compact command display](../tests/e2e/compact-commands.spec.ts) for 0.4.1 based on `69cf189`. Command text and output expand independently. | Physical phone unverified. Deployment is separate. IM1 remains eligible. |

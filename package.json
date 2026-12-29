@@ -1,6 +1,6 @@
 {
   "name": "codexwebui",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Start a Codex task on a Linux VPS, close your laptop, and pick up the conversation from your phone. Codex Web UI is a self-hosted web app for one developer and one server.",
   "scripts": {
     "test": "vitest run",

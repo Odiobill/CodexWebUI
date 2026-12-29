@@ -14,11 +14,12 @@ A single systemd user service serves the app and runs Codex App Server over stdi
 
 **Access grants the ability to direct Codex with the permissions of your Linux account.** Use a private listener behind one HTTPS origin. Set the owner password and manage device sessions over SSH. Configure Codex sign-in, project trust, plugins and permissions in the CLI.
 
-## Using 0.4.0
+## Using 0.4.1
 
 - Choose **New chat** beside a project. After the first send, the header pencil renames that native conversation. Enter saves and Escape cancels. If another device changed the title, review both versions before saving yours.
 - Expand **Usage** above the connection indicator for remaining limits and local reset times. **Settings → Subscription** shows the same data in detail. A reset triggers a check. Wait for fresh usage before assuming the limit has renewed.
 - Open the **Settings** gear from the sidebar or phone drawer. Appearance stays on this device. Installed plugins shows the service profile’s inventory. About separates server connectivity from Codex availability. **Review** returns to pending work without answering it.
+- Long or multiline commands show a one-line preview. Choose **Expand** to read the command and **Collapse** to fold it again. Open the status line separately to see available output. Approval prompts still show the full command.
 - Scroll wide assistant tables sideways and use **Copy table** for the Markdown source.
 - Open [project files](#project-files) from completed answers. Run [interactive previews](#optional-interactive-previews) only when you trust them.
 - Review delegated agents and their pending requests in the parent conversation, including after switching devices. Review each decision individually. **Stop agent** interrupts the selected worker’s current turn. Wait for all workers to settle before handing the thread to the CLI.

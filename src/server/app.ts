@@ -4,6 +4,7 @@ import { resolve } from "node:path"
 import type { DatabaseSync } from "node:sqlite"
 import fastifyStatic from "@fastify/static"
 import Fastify, { type FastifyInstance } from "fastify"
+import { installArtifacts } from "./artifacts.js"
 import { installAuth } from "./auth.js"
 import { Runtime } from "./codex/transport.js"
 import type { Config } from "./config.js"
@@ -28,6 +29,7 @@ export function buildApp(config: Config, db: DatabaseSync, options: {
   const runtime = new Runtime(config)
   app.decorate("runtime", runtime)
   installHistory(app, db, config.origin, options.verifiedPredictions)
+  installArtifacts(app, db)
   app.addHook("onClose", () => runtime.close())
   if (options.runtime) {
     app.addHook("onReady", async () => { void runtime.retry() })

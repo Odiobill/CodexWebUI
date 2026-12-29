@@ -73,6 +73,22 @@ const migrations = [
     ) STRICT;
     INSERT INTO owner_settings VALUES (1,NULL,0,0,0);
   `,
+  `
+    CREATE TABLE artifacts (
+      id TEXT PRIMARY KEY,
+      projectId TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      threadId TEXT NOT NULL, turnId TEXT NOT NULL, itemId TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK (kind IN ('file','preview')),
+      occurrence INTEGER NOT NULL CHECK (occurrence >= 0),
+      expectedDigest TEXT NOT NULL,
+      UNIQUE (projectId,threadId,turnId,itemId,kind,occurrence,expectedDigest)
+    ) STRICT;
+    CREATE TRIGGER invalidate_artifacts AFTER UPDATE OF device,inode,path,source ON projects
+    WHEN OLD.device <> NEW.device OR OLD.inode <> NEW.inode OR OLD.path <> NEW.path OR OLD.source <> NEW.source
+    BEGIN
+      DELETE FROM artifacts WHERE projectId=NEW.id;
+    END;
+  `,
 ]
 
 function migrate(db: DatabaseSync) {

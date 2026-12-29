@@ -9,7 +9,8 @@ it("migrates version six and persists reviewers independently of models until pr
   const dir = mkdtempSync(join(tmpdir(),"review-"))
   let db = openStore(dir)
   try {
-    db.exec("DROP TABLE owner_settings; DROP TRIGGER invalidate_reviewers; DROP TABLE reviewer_choices; PRAGMA user_version=6")
+    db.exec(`DROP TRIGGER invalidate_artifacts; DROP TABLE artifacts;
+      DROP TABLE owner_settings; DROP TRIGGER invalidate_reviewers; DROP TABLE reviewer_choices; PRAGMA user_version=6`)
     db.prepare("INSERT INTO projects VALUES (?,?,?,?,?,?)").run("p","A",dir,dir,"1","2")
     db.close()
     db = openStore(dir)

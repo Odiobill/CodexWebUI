@@ -11,6 +11,16 @@ export const artifactRequest = previewRequest.extend({
 })
 export type ArtifactRequest = z.infer<typeof artifactRequest>
 export const artifactId = z.string().regex(/^[A-Za-z0-9_-]{32}$/)
+export const artifactResolution = z.strictObject({ id: artifactId })
+export const artifactOpen = z.strictObject({ html: z.string() })
+const name = z.string().min(1)
+export const artifactView = z.discriminatedUnion("kind", [
+  z.strictObject({ name, kind: z.enum(["markdown", "text"]), text: z.string() }),
+  z.strictObject({ name, kind: z.literal("image"), dataUrl: z.string().regex(/^data:image\/(png|jpeg|webp);base64,/) }),
+  z.strictObject({ name, kind: z.enum(["download", "preview"]) }),
+])
+export type ArtifactView = z.infer<typeof artifactView>
+
 export type FileLink = { start: number; end: number; occurrence: number; target: string }
 const parser = unified().use(remarkParse).use(remarkGfm)
 const directory = /^(?:node_modules|vendor|bower_components|venv)$/i

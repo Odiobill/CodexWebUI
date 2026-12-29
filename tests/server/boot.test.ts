@@ -19,7 +19,7 @@ it("boots twice on one private state directory", async () => {
     const app = buildApp(config, db)
     try {
       const secondVersion = db.prepare("PRAGMA user_version").get()?.user_version
-      expect(firstVersion).toBe(8)
+      expect(firstVersion).toBe(9)
       expect(secondVersion).toBe(firstVersion)
       expect(db.prepare("PRAGMA foreign_keys").get()?.foreign_keys).toBe(1)
       expect(statSync(config.stateDir).mode & 0o777).toBe(0o700)

@@ -45,12 +45,13 @@ it("preserves a separate schema 6 backup when upgrading to the current schema", 
   const saved = join(root, "backup.sqlite")
   let db = openStore(root)
   try {
-    db.exec("DROP TABLE IF EXISTS owner_settings; DROP TRIGGER invalidate_reviewers; DROP TABLE reviewer_choices; PRAGMA user_version=6")
+    db.exec(`DROP TRIGGER invalidate_artifacts; DROP TABLE artifacts;
+      DROP TABLE IF EXISTS owner_settings; DROP TRIGGER invalidate_reviewers; DROP TABLE reviewer_choices; PRAGMA user_version=6`)
     db.exec("INSERT INTO owner VALUES (1, 'synthetic')")
     await backup(db, saved)
     db.close()
     db = openStore(root)
-    expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(8)
+    expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(9)
     expect(db.prepare("SELECT password_hash FROM owner").get()?.password_hash).toBe("synthetic")
     db.exec("DELETE FROM owner")
     db.close()
@@ -71,7 +72,7 @@ it("upgrades schema 7 without changing explicit reviewer choices", async () => {
   let db = openStore(root)
   const choices = () => db.prepare("SELECT choice,revision FROM reviewer_choices ORDER BY threadId").all()
   try {
-    db.exec(`DROP TABLE IF EXISTS owner_settings; PRAGMA user_version=7;
+    db.exec(`DROP TRIGGER invalidate_artifacts; DROP TABLE artifacts; DROP TABLE IF EXISTS owner_settings; PRAGMA user_version=7;
       INSERT INTO owner VALUES(1,'synthetic');
       INSERT INTO projects VALUES('p','project','source','/example','1','2');
       INSERT INTO reviewer_choices VALUES('p','a','auto_review',2),('p','b','user',3),('p','c',NULL,4);`)
@@ -80,7 +81,7 @@ it("upgrades schema 7 without changing explicit reviewer choices", async () => {
     await backup(db, saved)
     db.close()
     db = openStore(root)
-    expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(8)
+    expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(9)
     expect(createPreferences(db).get()).toEqual({ reviewer: { choice: null, revision: 0 }, naming: { enabled: false, revision: 0 } })
     expect(choices()).toEqual(original)
     expect(db.prepare("SELECT * FROM owner").get()).toMatchObject({ password_hash: "synthetic" })
@@ -99,7 +100,7 @@ it("upgrades schema 7 without changing explicit reviewer choices", async () => {
     expect(choices()).toEqual(original)
     db.close()
     db = openStore(restore)
-    expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(8)
+    expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(9)
     expect(choices()).toEqual(original)
   } finally {
     if (db.isOpen) db.close()

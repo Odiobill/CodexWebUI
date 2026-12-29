@@ -20,7 +20,7 @@ import { answerSchema, readSchema, snapshotQuerySchema } from "../shared/events.
 import { dismissSchema } from "../shared/notices.js"
 import { createLive } from "./live.js"
 import { createRequests } from "./codex/requests.js"
-import { createTurns } from "./codex/turns.js"
+import { assistanceModels, createTurns } from "./codex/turns.js"
 import multipart from "@fastify/multipart"
 import type { FastifyInstance, FastifyRequest } from "fastify"
 import { decodeImages, fieldBytes, ImageError, multipartLimits } from "./images.js"
@@ -144,13 +144,23 @@ export function installHistory(app: FastifyInstance, db: DatabaseSync, origin: s
       if (!app.auth.valid(request.session!.id)) throw new HistoryError(401, "Session expired")
       return value
     })
+    async function availableModels() {
+      const rpc = app.runtime.current
+      if (!rpc?.sample) throw new HistoryError(409, "Conversation assistance is unavailable.")
+      const sample = rpc.sample
+      const result = await assistanceModels(rpc)
+      if (rpc !== app.runtime.current || sample !== rpc.sample) throw new HistoryError(409, "Codex changed. Refresh and retry.")
+      return result
+    }
+    routes.get("/api/assistance/models", availableModels)
     routes.post("/api/preferences", async request => {
       const input = preferenceEditSchema.safeParse(request.body)
       if (!input.success) throw new HistoryError(400, "Invalid preference edit")
       if (!app.auth.valid(request.session!.id)) throw new HistoryError(401, "Session expired")
-      if (input.data.key !== "reviewer" && input.data.model) {
-        const { model } = input.data
-        if (!(await turns.choices()).models.some(row => row.model === model)) {
+      if (input.data.key !== "reviewer" && (input.data.enabled || input.data.model !== undefined)) {
+        if (!samplingAvailable(app.runtime.current)) throw new HistoryError(409, "Conversation assistance is unavailable.")
+        const { model = app.preferences.get()[input.data.key].model } = input.data
+        if (model && !(await availableModels()).models.some(row => row.model === model)) {
           throw new HistoryError(400, "Model unavailable. Refresh and choose again.")
         }
         if (!app.auth.valid(request.session!.id)) throw new HistoryError(401, "Session expired")

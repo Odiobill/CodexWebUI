@@ -164,7 +164,7 @@ it("keeps predictions off and allows withdrawing unavailable naming across devic
   snapshot.preferences = { reviewer: { choice: null, revision: 1 }, predictions: { enabled: false, revision: 0 }, naming: { enabled: false, revision: 3 } }
   const edits: unknown[] = []
   vi.stubGlobal("fetch", async (path: string, init: RequestInit) => {
-    if (path === "/api/models") return Response.json({
+    if (path === "/api/assistance/models") return Response.json({
       models: [{ model: "luna", name: "Luna", efforts: ["low"], defaultEffort: "low" }],
       effective: { model: "luna", effort: "low" }, fallback: false,
     })
@@ -199,4 +199,25 @@ it("keeps predictions off and allows withdrawing unavailable naming across devic
   fireEvent.click(automatic)
   await vi.waitFor(() => expect(automatic).toBeEnabled())
   expect(edits[1]).toEqual(["/api/preferences", { key: "naming", revision: 4, enabled: false }])
+})
+
+it("distinguishes loading, failed model discovery and a missing override on retry", async () => {
+  const page = settings("conversations")
+  const snapshot = (page.props.workspace as Workspace).snapshot!
+  snapshot.titlesAvailable = true
+  snapshot.preferences = { reviewer: { choice: null, revision: 0 }, naming: { enabled: false, revision: 0 },
+    predictions: { enabled: false, revision: 2, model: "terra" } }
+  const loading = Promise.withResolvers<Response>()
+  vi.stubGlobal("fetch", vi.fn().mockReturnValueOnce(loading.promise).mockResolvedValue(Response.json({
+    models: [{ model: "luna", name: "Luna", efforts: ["low"], defaultEffort: "low" }],
+    effective: { model: "luna", effort: "low" }, fallback: false,
+  })))
+  render(page)
+  expect(screen.queryByText("terra (unavailable)")).toBeNull()
+  loading.reject(new Error("lost"))
+  const retry = await screen.findByRole("button", { name: "Retry models" })
+  expect(screen.queryByText("terra (unavailable)")).toBeNull()
+  fireEvent.click(retry)
+  expect(await screen.findByText("terra (unavailable)")).toBeInTheDocument()
+  expect(screen.getByLabelText("Prompt predictions")).toBeDisabled()
 })

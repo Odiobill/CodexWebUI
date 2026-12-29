@@ -230,6 +230,7 @@ export function createLive(app: FastifyInstance, db: DatabaseSync, origin: strin
     }
     if (frame.kind !== "notification" || rpc !== app.runtime.current) return
     const { method, params } = frame
+    if (method === "account/updated") sync()
     const threadId = z.object({ threadId: id }).safeParse(params).data?.threadId
     const target = threadId && app.turns.target(threadId)
     if (!target) {

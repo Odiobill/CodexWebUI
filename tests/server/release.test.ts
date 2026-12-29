@@ -107,3 +107,26 @@ it("upgrades schema 7 without changing explicit reviewer choices", async () => {
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+it("requires fresh consent when upgrading a schema 9 owner with naming enabled", () => {
+  const root = mkdtempSync(join(tmpdir(), "web-consent-"))
+  let db = openStore(root)
+  try {
+    db.exec(`ALTER TABLE owner_settings DROP COLUMN naming_model;
+      ALTER TABLE owner_settings DROP COLUMN predictions_enabled;
+      ALTER TABLE owner_settings DROP COLUMN predictions_revision;
+      ALTER TABLE owner_settings DROP COLUMN predictions_model;
+      UPDATE owner_settings SET naming_enabled=1, naming_revision=5, reviewer='user', reviewer_revision=2;
+      INSERT INTO projects VALUES('p','project','source','/example','1','2');
+      INSERT INTO artifacts VALUES('bookmark','p','thread','turn','item','file',1,'digest');
+      PRAGMA user_version=9`)
+    db.close()
+    db = openStore(root)
+    expect(createPreferences(db).get()).toEqual({ reviewer: { choice: "user", revision: 2 },
+      naming: { enabled: false, revision: 6 }, predictions: { enabled: false, revision: 0 } })
+    expect(db.prepare("SELECT id FROM artifacts").get()?.id).toBe("bookmark")
+  } finally {
+    db.close()
+    rmSync(root, { recursive: true, force: true })
+  }
+})

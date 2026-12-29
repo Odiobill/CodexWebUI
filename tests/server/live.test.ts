@@ -1058,9 +1058,10 @@ it("broadcasts only committed preference edits and recovers a lost reply from a 
     expect(device.frames.reduce(applyEnvelope, initial).preferences).toEqual(committed)
   }
   const state = await snapshot()
+  state.preferences!.predictions = { enabled: true, revision: 3, model: "luna" }
   const merged = applyEnvelope(state, { generation: state.generation, seq: state.seq + 1,
     change: { type: "preferences", value: { reviewer: { choice: null, revision: 0 }, predictions: { enabled: false, revision: 0 }, naming: { enabled: true, revision: 2 } } } })
-  expect(merged.preferences).toEqual({ reviewer: committed.reviewer, predictions: { enabled: false, revision: 0 }, naming: { enabled: true, revision: 2 } })
+  expect(merged.preferences).toEqual({ reviewer: committed.reviewer, predictions: { enabled: true, revision: 3, model: "luna" }, naming: { enabled: true, revision: 2 } })
 })
 
 async function cues(device: Awaited<ReturnType<typeof connect>>) {

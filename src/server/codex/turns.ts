@@ -37,13 +37,18 @@ const modelPage = z.object({
 
 type NativeSettings = { approvalsReviewer?: unknown; model?: string | null; reasoningEffort?: string | null }
 
-async function catalog(rpc: Rpc, cwd?: string, thread?: NativeSettings, saved?: Choice): Promise<ModelOptions> {
+export function assistanceModels(rpc: Rpc) {
+  return catalog(rpc, { model_provider: "openai" })
+}
+
+async function catalog(rpc: Rpc, source?: string | { model_provider: "openai" }, thread?: NativeSettings, saved?: Choice): Promise<ModelOptions> {
   const models: ModelOptions["models"] = []
   let preferred: string | undefined
   let cursor: string | null = null
   const seen = new Set<string>()
   try {
-    const settings = config.parse(await rpc.call("config/read", { cwd, includeLayers: false })).config
+    const settings: z.infer<typeof config>["config"] = typeof source === "object" ? source
+      : config.parse(await rpc.call("config/read", { cwd: source, includeLayers: false })).config
     do {
       const page = modelPage.parse(await rpc.call("model/list", { cursor, modelProvider: settings.model_provider }))
       for (const row of page.data) {

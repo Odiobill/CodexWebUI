@@ -52,7 +52,7 @@ beforeEach(async () => {
     },
     async call(method, params) {
       calls.push([method, params])
-      if (method === "config/read") return { config: { model_provider: "openai" } }
+      if (method === "config/read") return { config: { model_provider: "other" } }
       if (method === "model/list") return { data: ["luna", "terra"].map(model => ({
         model, defaultReasoningEffort: "low", supportedReasoningEfforts: [{ reasoningEffort: "low" }],
       })) }
@@ -638,6 +638,7 @@ it("requires a current opt-in and returns a private, source-bound suggestion wit
   expect(methods()).not.toContain("thread/sample")
   sample.resolve(response('{"prompt":"Can you add a regression test?"}'))
   expect((await predict()).json()).toEqual({ status: "suggested", text: "Can you add a regression test?" })
+  expect(calls).toContainEqual(["model/list", { modelProvider: "openai", cursor: null }])
   expect(calls).toContainEqual(["thread/sample", expect.objectContaining({ model: "terra", expectedTurnId: "last" })])
   expect(methods()).not.toContain("thread/name/set")
   expect(methods()).not.toContain("turn/start")
@@ -675,6 +676,7 @@ it.each([undefined, async () => false])("fails closed if the subscription cannot
   sample.resolve(response())
   expect((await post(input())).json().status).toBe("unavailable")
   expect(methods()).not.toContain("thread/sample")
+  expect(methods()).not.toContain("thread/resume")
 })
 
 it.each(['{"prompt":null,"prompt":"Override"}', '{"prompt":"password=1234"}', '{"prompt":"Ask","tool":true}'])(
@@ -688,4 +690,25 @@ it("rejects unknown model selections without updating the owner preference", asy
   const result = await post({ key: "naming", revision: 0, enabled: true, model: "missing" }, "/api/preferences")
   expect(result.statusCode).toBe(400)
   expect(app.preferences.get().naming).toEqual({ enabled: false, revision: 0 })
+})
+
+it("checks stored overrides on enable and permits only withdrawal without capability", async () => {
+  app.preferences.set({ key: "predictions", model: "gone", revision: 0, enabled: false })
+  const toggle = { key: "predictions", revision: 1, enabled: true }
+  expect((await post(toggle, "/api/preferences")).statusCode).toBe(400)
+  const list = await app.inject({ url: "/api/assistance/models", headers })
+  expect(list.statusCode).toBe(200)
+  expect(methods()).not.toContain("config/read")
+  rpc.sample = undefined
+  expect((await post({ ...toggle, enabled: false, model: "luna" }, "/api/preferences")).statusCode).toBe(409)
+  expect((await post({ ...toggle, enabled: false }, "/api/preferences")).statusCode).toBe(200)
+})
+
+it("cancels a pending prediction on account change", async () => {
+  app.preferences.set({ key: "predictions", enabled: true, revision: 0 })
+  const pending = predict()
+  await vi.waitFor(() => expect(methods()).toContain("thread/sample"))
+  emit({ kind: "notification", method: "account/updated", params: {} })
+  expect((await pending).json().status).toBe("stale")
+  expect(methods()).toContain("thread/sample/cancel")
 })

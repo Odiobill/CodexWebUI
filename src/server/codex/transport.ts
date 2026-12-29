@@ -102,17 +102,7 @@ class Connection implements Rpc {
       const state = account.parse(await this.call("account/read", { refreshToken: false }))
       if (state.requiresOpenaiAuth && !state.account) throw new Error(login)
       if (this.ended || this.draining) throw lost(false)
-      if (this.cliVersion !== "0.172.0" || state.account?.type !== "chatgpt") return this
-      this.sample = ({ threadId, expectedTurnId, prompt, model }) => {
-        if (!this.sample) throw new Error("Sampling unavailable")
-        if (this.samples.size >= 2) throw new Error("Sampling busy")
-        const { id, result } = this.request("thread/sample", { threadId, expectedTurnId, prompt, model, disableMcp: true })
-        this.samples.add(id)
-        return { id, result: result.catch(error => {
-          if (error.code === -32601) this.sample = undefined
-          throw error
-        }).finally(() => { this.samples.delete(id) }) }
-      }
+      if (state.account?.type === "chatgpt") this.enableSampling()
       return this
     } catch (error) {
       await this.close()
@@ -146,9 +136,29 @@ class Connection implements Rpc {
     }
   }
 
+  private accountEpoch = 0
+  private unsupported = false
+
+  private enableSampling() {
+    if (this.cliVersion !== "0.172.0" || this.unsupported || this.ended || this.draining) return
+    this.sample = ({ threadId, expectedTurnId, prompt, model }) => {
+      if (!this.sample) throw new Error("Sampling unavailable")
+      if (this.samples.size >= 2) throw new Error("Sampling busy")
+      const { id, result } = this.request("thread/sample", { threadId, expectedTurnId, prompt, model, disableMcp: true })
+      this.samples.add(id)
+      return { id, result: result.catch(error => {
+        if (error.code === -32601) { this.unsupported = true; this.sample = undefined }
+        throw error
+      }).finally(() => { this.samples.delete(id) }) }
+    }
+  }
+
   async checkSubscription() {
+    const epoch = this.accountEpoch
     const state = account.parse(await this.call("account/read", { refreshToken: false }))
+    if (epoch !== this.accountEpoch) return false
     if (state.account?.type !== "chatgpt") this.sample = undefined
+    else if (!this.sample) this.enableSampling()
     return !!this.sample
   }
 
@@ -160,6 +170,11 @@ class Connection implements Rpc {
         this.requests.add(frame.id)
         this.emit({ kind: "request", id: frame.id, method, params })
       } else {
+        if (method === "account/updated") {
+          this.accountEpoch++
+          this.sample = undefined
+          if (this.ready) void this.checkSubscription().catch(() => {})
+        }
         this.emit({ kind: "notification", method, params })
       }
       return

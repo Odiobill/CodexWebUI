@@ -6,8 +6,8 @@
 
 **Stack** — SQLite, Fastify, Zod, React, Vitest and Playwright.
 
-- [ ] Exercise disabled defaults, stale changes, model selection, withdrawal and upgrade in server tests. Migrate settings and merge live updates by revision.
-- [ ] Test subscription gating, override forwarding, cancellation, stale turns and invalid output. Extend the existing sampling path with a private authenticated prediction route. Keep real sends and approvals independent.
-- [ ] Test opt-ins, risk copy, editable suggestions and dismissal. Add model controls, a composer action and documentation. Verify npm check, test, build and both browser projects using fixtures only.
+- [x] Exercise disabled defaults, stale changes, model selection, withdrawal and upgrade in server tests. Migrate settings and merge live updates by revision.
+- [x] Test subscription gating, override forwarding, cancellation, stale turns and invalid output. Extend the existing sampling path with a private authenticated prediction route. Keep real sends and approvals independent.
+- [x] Test opt-ins, risk copy, editable suggestions and dismissal. Add model controls, a composer action and documentation. Verify npm check, test, build and both browser projects using fixtures only.
 
 **Review focus** — No unexpected generation, provider changes, automatic retries, late insertion or unintended approvals. Check model availability and permissions across reconnects.

@@ -169,15 +169,17 @@ function Conversations({ settings, available, offline, save }: Pick<PermissionPr
 }) {
   const [saving, setSaving] = useState(false)
   const [failed, setFailed] = useState(false)
-  const [models, setModels] = useState<ModelOptions["models"]>()
+  const [models, setModels] = useState<ModelOptions["models"] | null>()
+  const [attempt, retry] = useState(0)
   useEffect(() => {
+    setModels(undefined)
     if (offline || !available) return
     const controller = new AbortController()
-    void request("/api/models", { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]) })
-      .then(data => modelOptionsSchema.parse(data).models).catch(() => [])
+    void request("/api/assistance/models", { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]) })
+      .then(data => modelOptionsSchema.parse(data).models).catch(() => null)
       .then(rows => { if (!controller.signal.aborted) setModels(rows) })
     return () => controller.abort()
-  }, [offline, available])
+  }, [offline, available, attempt])
 
   function control(key: "naming" | "predictions", label: string, modelLabel: string, detail: string) {
     const value = settings?.[key]
@@ -202,7 +204,7 @@ function Conversations({ settings, available, offline, save }: Pick<PermissionPr
         <select aria-label={modelLabel} disabled={disabled || !available} value={value?.model ?? ""}
           onChange={event => void update(!!value?.enabled, event.target.value || null)}>
           <option value="">Same as conversation</option>
-          {missing && <option disabled value={value?.model ?? ""}>{value?.model} (unavailable)</option>}
+          {missing && <option disabled value={value?.model ?? ""}>{value?.model}{models ? " (unavailable)" : ""}</option>}
           {models?.map(m => <option key={m.model} value={m.model}>{m.name}</option>)}
         </select>
       </label>
@@ -218,7 +220,8 @@ function Conversations({ settings, available, offline, save }: Pick<PermissionPr
     </div>
     {offline || !settings ? <p>Reconnect to change these settings.</p>
       : !available ? <p>Generation is unavailable. It requires a supported Codex CLI signed in with ChatGPT.</p>
-      : models?.length === 0 && <p>Model list unavailable. You can still use the conversation model.</p>}
+      : models === undefined ? <p role="status">Loading models…</p>
+      : models === null && <div role="status">Couldn’t load the model list. <button onClick={() => retry(n => n + 1)}>Retry models</button></div>}
     {control("naming", "Automatically name new conversations", "Title model",
       "Codex can save one title during the first three successful exchanges in a new Web UI conversation. Existing titles and manual names stay unchanged.")}
     {control("predictions", "Prompt predictions", "Prediction model",
@@ -271,7 +274,7 @@ export function Settings(props: Props) {
           ? <Permissions settings={workspace.snapshot.preferences} current={props.current}
               offline={workspace.connection !== "connected"} save={savePreference} />
           : <p role="status">Approval preferences unavailable. Reconnect to refresh.</p>)}
-        {detail === "conversations" && <Conversations key={workspace.snapshot?.runtime.generation} settings={workspace.snapshot?.preferences}
+        {detail === "conversations" && <Conversations key={JSON.stringify([workspace.snapshot?.runtime.generation, usage.view.epoch])} settings={workspace.snapshot?.preferences}
           available={!!workspace.snapshot?.titlesAvailable && !!workspace.snapshot.runtime.generation}
           offline={workspace.connection !== "connected"} save={savePreference} />}
         {detail === "notifications" && <NotificationSettings />}

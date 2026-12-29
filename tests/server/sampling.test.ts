@@ -2,7 +2,7 @@ import { applyEnvelope } from "../../src/shared/events.js"
 import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { afterEach, beforeEach, expect, it } from "vitest"
+import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { buildApp } from "../../src/server/app.js"
 import { readConfig } from "../../src/server/config.js"
 import { openStore } from "../../src/server/store.js"
@@ -135,4 +135,16 @@ it("forwards a dedicated model and keeps sampling available after a stale source
   expect(await rpc.call("fixture/optional", {})).toMatchObject({ optionalCalls: [
     { method: "thread/sample" }, { params: { model: "luna" } },
   ] })
+})
+
+it("rechecks subscription availability when authentication changes mid-connection", async () => {
+  const marker = join(root, "fake.mjs.subscription")
+  rmSync(marker)
+  await rpc.call("fixture/account-changed", {})
+  await vi.waitFor(() => expect(rpc.sample).toBeUndefined())
+  expect((await app.live.snapshot()).titlesAvailable).toBe(false)
+  writeFileSync(marker, "")
+  await rpc.call("fixture/account-changed", {})
+  await vi.waitFor(() => expect(rpc.sample).toBeDefined())
+  expect((await app.live.snapshot()).titlesAvailable).toBe(true)
 })

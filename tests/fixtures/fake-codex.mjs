@@ -65,6 +65,9 @@ for await (const line of input) {
     respond(true)
   } else if (method === "fixture/optional") {
     respond({ hello, optionalCalls })
+  } else if (method === "fixture/account-changed") {
+    send({ method: "account/updated", params: {} })
+    respond({})
   } else if (method === "account/read") {
     const local = existsSync(process.argv[1] + ".local")
     const missing = existsSync(process.argv[1] + ".missing")

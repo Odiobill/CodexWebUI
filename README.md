@@ -14,7 +14,7 @@ A single systemd user service serves the app and runs Codex App Server over stdi
 
 **Access grants the ability to direct Codex with the permissions of your Linux account.** Use a private listener behind one HTTPS origin. Set the owner password and manage device sessions over SSH. Configure Codex sign-in, project trust, plugins and permissions in the CLI.
 
-## Using 0.3.0
+## Using 0.4.0
 
 - Choose **New chat** beside a project. After the first send, the header pencil renames that native conversation. Enter saves and Escape cancels. If another device changed the title, review both versions before saving yours.
 - Expand **Usage** above the connection indicator for remaining limits and local reset times. **Settings → Subscription** shows the same data in detail. A reset triggers a check. Wait for fresh usage before assuming the limit has renewed.
@@ -26,7 +26,7 @@ A single systemd user service serves the app and runs Codex App Server over stdi
 - In **Settings → Notifications**, select **Default** for a chime or **Boop** for a soft spoken notification and use **Preview** to check playback. Sounds start muted, apply to this browser and require the app to stay open. Background playback depends on the browser.
 - Prompt predictions and AI title generation are unavailable in production. Rename conversations with the header pencil.
 
-Read the [0.3.0 design](docs/superpowers/specs/2026-12-28-codex-web-ui-0.3.0-design.md) and [upgrade instructions](docs/operations.md#upgrade-and-rollback) before upgrading an existing installation.
+Read the [0.3.0 design](docs/superpowers/specs/2026-12-28-codex-web-ui-0.3.0-design.md), [artifact URL design](docs/superpowers/specs/2026-12-29-artifact-urls-design.md) and [upgrade instructions](docs/operations.md#upgrade-and-rollback) before upgrading an existing installation.
 
 ## Project files
 

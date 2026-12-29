@@ -10,7 +10,7 @@ import { readConfig } from "../../src/server/config.js"
 import { createPreferences } from "../../src/server/preferences.js"
 import { openStore } from "../../src/server/store.js"
 
-it("reports one 0.3.0 identity with and without Codex", async () => {
+it("reports one 0.4.0 identity with and without Codex", async () => {
   const root = mkdtempSync(join(tmpdir(), "web-release-"))
   const codexPath = join(root, "fixture.mjs")
   copyFileSync(new URL("../fixtures/fake-codex.mjs", import.meta.url), codexPath)
@@ -29,10 +29,10 @@ it("reports one 0.3.0 identity with and without Codex", async () => {
     const pkg = JSON.parse(readFileSync("package.json", "utf8"))
     const lock = JSON.parse(readFileSync("package-lock.json", "utf8"))
     expect([pkg.version, lock.version, lock.packages[""].version, clientInfo.version, about.webVersion])
-      .toEqual(Array(5).fill("0.3.0"))
+      .toEqual(Array(5).fill("0.4.0"))
     await app.runtime.retry()
-    expect(await app.runtime.current?.call("fixture/clientVersion", {})).toBe("0.3.0")
-    expect((await readAbout()).json().webVersion).toBe("0.3.0")
+    expect(await app.runtime.current?.call("fixture/clientVersion", {})).toBe("0.4.0")
+    expect((await readAbout()).json().webVersion).toBe("0.4.0")
   } finally {
     await app.close()
     db.close()

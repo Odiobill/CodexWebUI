@@ -39,13 +39,13 @@ async function open() {
   return rpc
 }
 
-it("identifies package, root lock entry and App Server client as 0.3.0", async () => {
+it("identifies package, root lock entry and App Server client as 0.4.0", async () => {
   const rpc = await open()
-  expect(await rpc.call("fixture/clientVersion", {})).toBe("0.3.0")
+  expect(await rpc.call("fixture/clientVersion", {})).toBe("0.4.0")
   const pkg = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"))
   const lock = JSON.parse(readFileSync(new URL("../../package-lock.json", import.meta.url), "utf8"))
   expect([pkg.version, lock.version, lock.packages[""].version, clientInfo.version])
-    .toEqual(["0.3.0", "0.3.0", "0.3.0", "0.3.0"])
+    .toEqual(["0.4.0", "0.4.0", "0.4.0", "0.4.0"])
 })
 
 it("matches split, reversed replies and invalidates on exit", async () => {

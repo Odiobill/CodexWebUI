@@ -1,3 +1,4 @@
+import { ArtifactLink } from "./ArtifactLink"
 import { createContext, useCallback, useLayoutEffect, useRef, useState } from "react"
 import { Maximize2, Minimize2, X } from "lucide-react"
 import { previewLimit, type PreviewMarker, type PreviewRequest } from "../shared/preview"
@@ -120,6 +121,7 @@ export function PreviewCard({ input, marker, controller, text }: {
       onClick={() => { fromExpand.current = false; void controller.open(input, marker, false) }}>Open preview</button>
     <button ref={expand} disabled={!controller.available} onClick={() => { fromExpand.current = true; void controller.open(input, marker, true) }}>
       <Maximize2 size={15} />Expand preview</button>
+    <ArtifactLink input={{ ...input, kind: "preview" }} target={JSON.stringify(marker)}>Open in new tab</ArtifactLink>
   </div>
   return <dialog ref={dialog} className={"preview-card" + (active.expanded ? " expanded" : "")}
     aria-label={marker.title} onCancel={e => { e.preventDefault(); dismiss() }}>

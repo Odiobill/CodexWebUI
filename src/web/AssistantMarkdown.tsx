@@ -1,3 +1,5 @@
+import { fileLinks, type FileLink } from "../shared/artifacts"
+import { ArtifactLink } from "./ArtifactLink"
 import { parsePreviews, type PreviewBlock, type PreviewRequest } from "../shared/preview"
 import { PreviewCard, PreviewScope } from "./Preview"
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from "react"
@@ -56,7 +58,8 @@ export function CopyButton({ label, text }: { label: string; text: string }) {
 }
 
 type Message = Omit<PreviewRequest, "occurrence"> & { final: boolean }
-const references = createContext<{ blocks: PreviewBlock[]; message?: Message }>({ blocks: [] })
+const references = createContext<{ blocks: PreviewBlock[]; links: Map<number, FileLink>; message?: Message }>(
+  { blocks: [], links: new Map() })
 const components: Components = {
   p: ({ node, children }) => {
     const { blocks, message } = useContext(references)
@@ -71,7 +74,17 @@ const components: Components = {
   },
   table: MarkdownTable,
   img: () => null,
-  a: ({ href, children }) => href ? <a href={href} target="_blank" rel="noopener noreferrer">{children}</a> : <>{children}</>,
+  a: ({ node, href, children }) => {
+    const { message, links } = useContext(references)
+    if (href) return <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>
+    const start = node?.position?.start.offset
+    const link = start != null && links.get(start)
+    if (!message?.final || !link || link.end !== node?.position?.end.offset) return <>{children}</>
+    const { final, ...input } = message
+    return <ArtifactLink input={{ ...input, kind: "file", occurrence: link.occurrence }} target={link.target}>
+      {children}
+    </ArtifactLink>
+  },
   pre: ({ node, children }) => {
     const code = node?.children[0]
     const value = code?.type === "element" && code.children[0]
@@ -94,7 +107,9 @@ function safeUrl(url: string, attribute: string) {
 }
 
 export function AssistantMarkdown({ text, message }: { text: string; message?: Message }) {
-  return <references.Provider value={{ blocks: parsePreviews(text), message }}><source.Provider value={text}>
+  const links = new Map<number, FileLink>()
+  if (message?.final) for (const link of fileLinks(text)) links.set(link.start, link)
+  return <references.Provider value={{ blocks: parsePreviews(text), links, message }}><source.Provider value={text}>
     <Markdown skipHtml components={components} remarkPlugins={plugins} urlTransform={safeUrl}>{text}</Markdown>
   </source.Provider></references.Provider>
 }

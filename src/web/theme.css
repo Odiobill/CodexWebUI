@@ -152,7 +152,9 @@ article {
 .chat { padding: 18px 0 16px; font-size: 15.5px; line-height: 1.55; letter-spacing: -.13px; overflow-wrap: anywhere }
 .chat section { margin-bottom: 24px }
 .chat p { margin: 0 0 12px }
-.chat a { color: var(--a) }
+.chat a, .artifact-link { color: var(--a) }
+.artifact-link { display: inline; white-space: normal; text-align: inherit; overflow-wrap: anywhere; text-decoration: underline }
+.artifact-link svg { display: inline; vertical-align: -.1em; margin-left: .2em }
 .chat-tools, .copy, .activity { color: var(--sub); font-size: 13px }
 .chat-tools { margin-bottom: 15px }
 .copy, .chat-tools button, .activity button { padding: 5px 7px }

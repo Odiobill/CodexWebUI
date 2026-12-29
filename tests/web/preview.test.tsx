@@ -124,3 +124,18 @@ it("destroys the frame when the containing assistant message changes around the 
   view.rerender(chat(marker + "\n\nRevised"))
   expect(frame.isConnected).toBe(false)
 })
+
+it("opens a standalone preview by canonical marker without activating the inline frame", async () => {
+  vi.stubGlobal("open", vi.fn(() => null))
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({ id: "p".repeat(32) }))
+  render(chat(marker.replace('{"v"', '{ "v"')))
+  fireEvent.click(screen.getByRole("button", { name: "Open in new tab" }))
+  expect(await screen.findByRole("link", { name: /Open artifact/ })).toBeVisible()
+  const canonical = marker.slice("[[codex-web-ui-preview:".length, -2)
+  expect(JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body))).toEqual({
+    ...target, turnId: "turn", itemId: "item", kind: "preview", occurrence: 0,
+    expectedDigest: createHash("sha256").update(JSON.stringify(["preview", canonical])).digest("hex"),
+  })
+  expect(document.querySelector("iframe")).toBeNull()
+  expect(screen.getByRole("button", { name: "Open preview" })).toBeEnabled()
+})

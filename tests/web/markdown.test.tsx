@@ -51,3 +51,15 @@ it("leaves fenced examples alone and reports unavailable clipboard", async () =>
   fireEvent.click(screen.getByRole("button", { name: "Copy table" }))
   expect(await screen.findByText("Copy failed")).toBeVisible()
 })
+
+it("activates only supported local links when an assistant message becomes final", () => {
+  const text = "[Plan](a.md) [config](a.json) [escape](../a.md) [site](https://example.test/) `[code](a.md)`"
+  const message = { projectId: "p", threadId: "t", turnId: "turn", itemId: "item", final: false }
+  const view = render(<AssistantMarkdown text={text} />)
+  expect(screen.queryByRole("button")).toBeNull()
+  view.rerender(<AssistantMarkdown text={text} message={message} />)
+  expect(screen.queryByRole("button")).toBeNull()
+  view.rerender(<AssistantMarkdown text={text} message={{ ...message, final: true }} />)
+  expect(screen.getByRole("button")).toHaveAccessibleName("Plan")
+  expect(screen.getByRole("link")).toHaveAttribute("href", "https://example.test/")
+})

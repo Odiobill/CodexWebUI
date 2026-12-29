@@ -39,21 +39,27 @@ function CommandActivity({ item }: { item: Item }) {
   const firstBreak = text.search(/[\r\n]/)
   const multiline = firstBreak !== -1
   const [overflow, setOverflow] = useState(false)
-  const [expanded, setExpanded] = useState(false)
+  const [expandedWidth, setExpandedWidth] = useState<number>()
+  const expanded = expandedWidth !== undefined
   const foldable = multiline || overflow
 
   useLayoutEffect(() => {
-    if (multiline || expanded) return
+    if (multiline) return
     const container = body.current!
-    const label = command.current!
-    // Compare the unwrapped command to the whole row, independent of the toggle.
-    const measure = () => setOverflow(label.scrollWidth > container.clientWidth)
+    // While expanded the label wraps. Use its width from just before expansion.
+    const measure = () => {
+      const width = expandedWidth ?? command.current?.scrollWidth
+      if (width === undefined || !container.clientWidth) return
+      const clipped = width > container.clientWidth
+      setOverflow(clipped)
+      if (!clipped) setExpandedWidth(undefined)
+    }
     measure()
     if (typeof ResizeObserver === "undefined") return
     const observer = new ResizeObserver(measure)
     observer.observe(container)
     return () => observer.disconnect()
-  }, [text, multiline, expanded, foldable, !!output])
+  }, [multiline, expandedWidth])
 
   const state = [status && activityLabel(status), exitCode != null && "Exit " + exitCode].filter(Boolean).join(" · ")
   const label = <span id={commandId} ref={command} className={expanded ? undefined : "command-preview"}>
@@ -65,14 +71,14 @@ function CommandActivity({ item }: { item: Item }) {
     <div ref={body}>
       {foldable && <div className="row command-line">
         {label}
-        <button type="button" aria-controls={commandId} aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+        <button type="button" aria-controls={commandId} aria-expanded={expanded} onClick={() => setExpandedWidth(expanded ? undefined : command.current?.scrollWidth)}>
           {expanded ? "Collapse" : "Expand"}
         </button>
       </div>}
       {output ? <details>
         <summary>{description || "Output"}</summary>
         <pre>{output}</pre>
-      </details> : <div>{description}</div>}
+      </details> : description && <div>{description}</div>}
     </div>
   </div>
 }
@@ -83,7 +89,7 @@ const TranscriptItem = memo(function TranscriptItem({ item, target, turnId, fina
     {item.text}
   </div>
   if (item.type === "agentMessage") return <AssistantMarkdown text={item.text} message={{ projectId: target.projectId, threadId: target.threadId, itemId: item.id, turnId, final }} />
-  if (item.type === "commandExecution" && item.text) return <CommandActivity item={item} />
+  if (item.type === "commandExecution" && item.text) return <CommandActivity key={item.text} item={item} />
   const description = <>{item.text || activityLabel(item.type)}{item.status && " · " + activityLabel(item.status)}
     {item.exitCode != null && " · Exit " + item.exitCode}</>
   return item.output ? <details className="activity">

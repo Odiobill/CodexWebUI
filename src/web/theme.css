@@ -174,6 +174,11 @@ article {
 .command-line { align-items: flex-start }
 .command-line > span { flex: 1; min-width: 0 }
 .command-line button { color: var(--a); font-weight: 600; margin-top: -5px }
+@media (max-width: 720px), (pointer: coarse) {
+  .command-line button { min-height: 42px; padding-inline: 12px; margin-top: -6px }
+  .command-line > span { padding-top: 5px }
+  .command-activity:has(.command-line) > svg { top: 8px }
+}
 .activity.waiting { color: var(--amber) }
 .activity.failed { color: light-dark(#b43421, #ff9788) }
 .chat summary { cursor: pointer }

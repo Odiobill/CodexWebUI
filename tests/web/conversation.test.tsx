@@ -524,3 +524,28 @@ it("never displays a matching parent file item as worker evidence", () => {
   view.rerender(chat("Add worker"))
   expect(screen.getByText("Add worker")).toBeVisible()
 })
+
+it("keeps the expanded command through completion and resets it for replacement text", () => {
+  function show(text: string, status?: string, output?: string) {
+    const turn = { ...result, items: [{ type: "commandExecution", id: "cmd", text, status, output }] }
+    return <Conversation target={target} workspace={workspace({ turns: { items: [turn], next: null } })} />
+  }
+  const script = "echo a\necho b"
+  const { rerender } = render(show(script, "inProgress"))
+  const toggle = screen.getByRole("button", { name: "Expand" })
+  expect(toggle).toHaveAttribute("aria-expanded", "false")
+  const label = document.getElementById(toggle.getAttribute("aria-controls")!)!
+  expect(label.textContent).toBe("echo a…")
+  click("Expand")
+  rerender(show(script, "completed", "result"))
+  expect(toggle).toHaveAttribute("aria-expanded", "true")
+  expect(label.textContent).toBe(script)
+  click("Collapse")
+  rerender(show(script, undefined, "result"))
+  expect(screen.getByText("Output").tagName).toBe("SUMMARY")
+  click("Expand")
+  rerender(show("pwd"))
+  expect(screen.queryByRole("button", { name: "Collapse" })).toBeNull()
+  rerender(show("echo c\necho d"))
+  expect(screen.getByRole("button", { name: "Expand" })).toBeVisible()
+})

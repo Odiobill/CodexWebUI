@@ -96,8 +96,9 @@ for await (const line of input) {
   } else if (thread && method === "fixture/command") {
     const { threadId, item } = params
     const turn = turns.get(threadId)
-    turn.items = turn.items.filter(previous => previous.id !== item.id)
-    turn.items.push(item)
+    const index = turn.items.findIndex(previous => previous.id === item.id)
+    if (index === -1) turn.items.push(item)
+    else turn.items[index] = item
     send({ method: item.status === "inProgress" ? "item/started" : "item/completed",
       params: { threadId, turnId: turn.id, item } })
     respond(true)

@@ -25,7 +25,7 @@ function formatOf(data: Buffer) {
   throw new ImageError()
 }
 
-async function validate(data: Buffer) {
+export async function validateImage(data: Buffer): Promise<"png" | "jpeg" | "webp"> {
   if (data.length > imageBytes) throw new ImageError(413)
   const format = formatOf(data)
   try {
@@ -46,7 +46,7 @@ export async function decodeImages(parts: AsyncIterable<Upload>): Promise<ImageI
   for await (const part of parts) {
     if (images.length >= imageLimit) throw new ImageError(413)
     const data = await part.toBuffer()
-    const format = await validate(data)
+    const format = await validateImage(data)
     images.push({ type: "image", url: "data:image/" + format + ";base64," + data.toString("base64") })
   }
   return images
@@ -59,6 +59,6 @@ export async function historyImage(url?: string) {
   const encoded = url.slice(prefix[0].length)
   const data = Buffer.from(encoded, "base64")
   if (data.toString("base64") !== encoded) return null
-  try { return await validate(data) === prefix[1] ? url : null }
+  try { return await validateImage(data) === prefix[1] ? url : null }
   catch { return null }
 }

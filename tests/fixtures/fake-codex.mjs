@@ -93,6 +93,14 @@ for await (const line of input) {
     respond({ thread: findThread(params.threadId) })
   } else if (thread && method === "fixture/activity") {
     respond({ usageReads, completedCommands, nativeReplies })
+  } else if (thread && method === "fixture/command") {
+    const { threadId, item } = params
+    const turn = turns.get(threadId)
+    turn.items = turn.items.filter(previous => previous.id !== item.id)
+    turn.items.push(item)
+    send({ method: item.status === "inProgress" ? "item/started" : "item/completed",
+      params: { threadId, turnId: turn.id, item } })
+    respond(true)
   } else if (thread && method === "fixture/stream") {
     const { threadId, delta } = params
     send({ method: "item/agentMessage/delta", params: { threadId, turnId: turns.get(threadId).id, itemId: "table", delta } })

@@ -1,4 +1,4 @@
-import { Component, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react"
+import { Component, memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react"
 import { PreviewScope, usePreview } from "./Preview"
 import { AssistantMarkdown, CopyButton } from "./AssistantMarkdown"
 import { LoaderCircle, Terminal } from "lucide-react"
@@ -31,12 +31,59 @@ const HistoryImage = memo(function HistoryImage({ url }: { url: string | null })
   return <img alt="Attached image" width={320} height={200} src={url} onError={() => setFailed(url)} />
 })
 
+function CommandActivity({ item }: { item: Item }) {
+  const { text, status, exitCode, output } = item
+  const commandId = useId()
+  const body = useRef<HTMLDivElement>(null)
+  const command = useRef<HTMLSpanElement>(null)
+  const firstBreak = text.search(/[\r\n]/)
+  const multiline = firstBreak !== -1
+  const [overflow, setOverflow] = useState(false)
+  const [expanded, setExpanded] = useState(false)
+  const foldable = multiline || overflow
+
+  useLayoutEffect(() => {
+    if (multiline || expanded) return
+    const container = body.current!
+    const label = command.current!
+    // Compare the unwrapped command to the whole row, independent of the toggle.
+    const measure = () => setOverflow(label.scrollWidth > container.clientWidth)
+    measure()
+    if (typeof ResizeObserver === "undefined") return
+    const observer = new ResizeObserver(measure)
+    observer.observe(container)
+    return () => observer.disconnect()
+  }, [text, multiline, expanded, foldable, !!output])
+
+  const state = [status && activityLabel(status), exitCode != null && "Exit " + exitCode].filter(Boolean).join(" · ")
+  const label = <span id={commandId} ref={command} className={expanded ? undefined : "command-preview"}>
+    {multiline && !expanded ? text.slice(0, firstBreak) + "…" : text}
+  </span>
+  const description = foldable ? state : <>{label}{state && " · " + state}</>
+  return <div className="activity command-activity">
+    {(!output || foldable) && <Terminal size={15} />}
+    <div ref={body}>
+      {foldable && <div className="row command-line">
+        {label}
+        <button type="button" aria-controls={commandId} aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+          {expanded ? "Collapse" : "Expand"}
+        </button>
+      </div>}
+      {output ? <details>
+        <summary>{description || "Output"}</summary>
+        <pre>{output}</pre>
+      </details> : <div>{description}</div>}
+    </div>
+  </div>
+}
+
 const TranscriptItem = memo(function TranscriptItem({ item, target, turnId, final }: { item: Item; target: Target; turnId: string; final: boolean }) {
   if (item.type === "userMessage") return <div className="user">
     {item.images?.map((url, i) => <HistoryImage key={i} url={url} />)}
     {item.text}
   </div>
   if (item.type === "agentMessage") return <AssistantMarkdown text={item.text} message={{ projectId: target.projectId, threadId: target.threadId, itemId: item.id, turnId, final }} />
+  if (item.type === "commandExecution" && item.text) return <CommandActivity item={item} />
   const description = <>{item.text || activityLabel(item.type)}{item.status && " · " + activityLabel(item.status)}
     {item.exitCode != null && " · Exit " + item.exitCode}</>
   return item.output ? <details className="activity">

@@ -167,6 +167,13 @@ article {
 .by { font-size: 14px; font-weight: 620; margin: 23px 0 12px }
 .by .logo { width: 24px; height: 24px; border-radius: 7px }
 .activity { margin: 6px 0; white-space: pre-wrap; min-height: 22px }
+.command-activity { position: relative; padding-inline-start: 24px }
+.command-activity > svg { position: absolute; inset-inline-start: 0; top: 3px }
+.command-activity summary { list-style-position: outside }
+.command-preview { display: inline-block; vertical-align: top; white-space: pre; max-width: 100%; overflow: hidden; text-overflow: ellipsis }
+.command-line { align-items: flex-start }
+.command-line > span { flex: 1; min-width: 0 }
+.command-line button { color: var(--a); font-weight: 600; margin-top: -5px }
 .activity.waiting { color: var(--amber) }
 .activity.failed { color: light-dark(#b43421, #ff9788) }
 .chat summary { cursor: pointer }
